@@ -6,9 +6,10 @@ A voice assistant for the Twake.ai workplace, embodied by the Beni robot. The sp
 
 - `src/`: the assistant, in TypeScript.
   - `src/conversation/` is the conversation core: the turn state machine and the ports it depends on.
-  - `src/adapters/` connects the ports to ffmpeg, the transcription service, `say`, ffplay and the terminal.
+  - `src/adapters/` connects the ports to ffmpeg, the transcription service, `say`, ffplay, the robot's daemon and the terminal.
 - `beni-voice.config.json`: the assistant's non-secret settings.
 - `transcription/`: the local speech-to-text service, in Python.
+- `scripts/robot-daemon.sh`: starts and stops the oh-my-beni daemon in mock mode.
 - `scripts/selftest.sh`: the integration self-test against real local services.
 
 ## Echo turn
@@ -17,13 +18,13 @@ The assistant runs in the terminal. For now, Beni repeats what it understood.
 
 - The presenter presses Enter, speaks, and presses Enter again.
 - The recording stays in memory and goes to the transcription service.
-- Beni repeats the transcript out loud with macOS `say`, in the voice of the session language, on the Mac speaker.
+- Beni repeats the transcript out loud with macOS `say`, in the voice of the session language, on the Mac speaker or through the robot (see [Robot output](#robot-output)).
 - When the transcript is empty or unusable, Beni says it did not understand.
 
 ### Prerequisites
 
 - Node 22.18 or later, which runs the TypeScript sources directly.
-- ffmpeg, which comes with ffplay: `brew install ffmpeg`. ffmpeg records the default input device, and ffplay plays Beni's voice from memory.
+- ffmpeg, which comes with ffplay: `brew install ffmpeg`. ffmpeg records the default input device, and ffplay plays Beni's voice from memory on the Mac.
 - The macOS voices Thomas (French) and Samantha (English).
 - The transcription service, running (see below).
 - Microphone access for your terminal app. macOS asks for it on first use, and System Settings > Privacy & Security > Microphone changes it.
@@ -35,7 +36,7 @@ npm install
 npm start
 ```
 
-At startup, beni-voice checks ffmpeg, the voice of the session language, the transcription service and the microphone. Whatever is missing is reported with how to fix it.
+At startup, beni-voice checks ffmpeg, the voice of the session language, the transcription service and the microphone, plus ffplay on the Mac or the daemon for the robot. Whatever is missing is reported with how to fix it.
 
 - Enter starts listening, as soon as the microphone is open, and Enter again ends the question.
 - While the presenter speaks, beni-voice asks the transcription service to stay warm, so that a question asked after a pause is transcribed as fast as one asked right after another. The turn never waits for this request. A failure is logged as `keep_warm_failed`. A service without warm periods, as another OpenAI-compatible service may be, is logged as `keep_warm_unavailable`.
@@ -52,6 +53,9 @@ On an M4 Pro, `say` takes 1.2 to 1.7 s to synthesize a 2 s sentence, the largest
 
 - `language`, or `BENI_LANGUAGE`: the session language, `fr` or `en`. It selects Beni's voice and spoken messages.
 - `transcription.url`, or `BENI_TRANSCRIPTION_URL`: the base URL of the transcription service.
+- `output`, or `BENI_OUTPUT`: where Beni speaks, `mac` (the default) or `robot`. The robot settings are only read for the robot:
+  - `robot.daemonUrl`, or `BENI_DAEMON_URL`: the base URL of the oh-my-beni daemon, `http://127.0.0.1:8770` by default.
+  - `robot.ttsPort`, or `BENI_TTS_PORT`: the port, on 127.0.0.1, where beni-voice serves the daemon's TTS requests, 8771 by default.
 - `logLevel`, or `BENI_LOG_LEVEL`: `info`, `warn` or `error`. Logs go to stderr as JSON lines. They carry metadata only, such as phases, durations and statuses, never what was said.
 
 ```sh
@@ -77,8 +81,62 @@ npm run e2e
 - When its microphone capture dies during a question, the command reports it and Beni says it did not understand.
 - Without ffmpeg, or without a reachable transcription service, the command refuses to start and says how to fix it.
 - After 15 s of idle each time, three French questions of 2 to 5 s go through the conversation core and the real transcription client. Each must be transcribed in under 0.3 s from the end of its recording.
+- `scripts/robot-daemon.sh` starts the mock daemon on free ports, in a temporary folder. A French question then goes through the robot output, with recording proxies between beni-voice and the daemon, and between the daemon and beni-voice's TTS endpoint:
+  - beni-voice calls exactly the daemon routes of a turn, in order, and the speech sway goes from on to off;
+  - the daemon fetches the answer's audio from beni-voice in its TTS contract format, and its log does not contain the question's key words;
+  - once the mock robot is paused, the daemon refuses to speak, the terminal says so, and no audio is fetched.
+- The command turns the robot's LEDs off at startup and on exit, and serves the audio on 127.0.0.1 only. It refuses to start without a reachable daemon, and says how to start it. On the Mac, it never contacts a daemon whose URL is set.
 
-They take about two minutes. ffplay plays to a silent audio driver during these tests, so nothing is heard. A missing microphone permission is not covered, as a test cannot revoke it.
+They take about two minutes, and the robot tests need the daemon built (see [Robot output](#robot-output)). ffplay plays to a silent audio driver during these tests, so nothing is heard. A missing microphone permission is not covered, as a test cannot revoke it.
+
+## Robot output
+
+With `"output": "robot"`, Beni speaks through the [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) daemon, which drives the robot. beni-voice uses the robot's voice and LEDs only: it never calls a motion, posture, mode, gesture, tracking, joystick or topic route. So far it has run against the daemon's mock robot only.
+
+- The LEDs are blue while Beni listens and amber while it thinks. They are left to the daemon while Beni speaks, and off at idle and on exit. The turn never waits for an LED change, and each change waits for the previous ones. Only the robot's speech waits for them all, so the daemon gets a turn's requests in order. A failure is logged as `leds_failed`.
+- Before each answer, beni-voice turns off the daemon's speech sway, which moves the whole body while the robot speaks, and reads the setting back. Beni speaks only if the setting reads off; otherwise it stays silent and the terminal says why.
+- beni-voice asks the daemon to speak with its `http` TTS provider. The daemon then fetches the audio from beni-voice's TTS endpoint, which renders it with `say`, and plays it. When the daemon speaks without fetching that audio, or refuses to speak, as a paused robot does, the terminal says so.
+- The first audio is the time from the end of the question until the answer's audio is handed to the daemon, which then plays it on the robot.
+
+A turn asked while the robot is paused still changes its LEDs, so the daemon's red pause light gives way to blue, amber, then off. The pause itself holds.
+
+### Prerequisites
+
+- The [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) repository next to this one, with its daemon built once. With Homebrew's openssl@3 and opus:
+
+```sh
+cd ../oh-my-beni
+OPENSSL_DIR="$(brew --prefix openssl@3)" \
+PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix opus)/lib/pkgconfig" \
+  cargo build --release -p beni-daemon
+```
+
+- jq and curl, for the daemon script.
+
+### Run
+
+```sh
+scripts/robot-daemon.sh start
+BENI_OUTPUT=robot npm start
+scripts/robot-daemon.sh stop
+```
+
+`scripts/robot-daemon.sh start` starts the daemon in mock mode, on 127.0.0.1 and the port of `robot.daemonUrl`, and waits until it is connected to its mock robot. `status` tells whether it runs, and `stop` stops it.
+
+- The daemon reads its TTS settings only when it starts. The script points them at beni-voice's TTS endpoint on `robot.ttsPort`, so changing that port means stopping and starting the daemon again.
+- The daemon runs with a clean environment, holding only `HOME`, `USER`, `PATH`, `TMPDIR` and its TTS settings: no key of the shell reaches it.
+- Its working folder is `.robot-daemon/`, or `BENI_DAEMON_RUN_DIR`. It keeps the daemon's settings there, the speech sway included, with its log and its socket.
+- `BENI_DAEMON_BIN` points at another daemon binary.
+- The script only ever stops the daemon it started. It refuses to start when something else listens on the daemon's port.
+
+### TTS endpoint
+
+In robot mode, beni-voice serves the daemon's HTTP TTS contract on `http://127.0.0.1:<robot.ttsPort>/v1/audio/speech`:
+
+- It takes a `POST` of JSON with `model`, `voice`, `input` and `response_format` set to `wav`, maybe with a bearer token. The audio comes from beni-voice's voices, so `model`, `voice` and the token are not used.
+- It answers WAV, as `audio/wav`.
+- Errors answer `{"error": {"message": "..."}}`, with status 400, 404, 405, 413 or 500.
+- Its log carries the status and duration of each request, never its text.
 
 ## Transcription service
 
@@ -142,7 +200,7 @@ The unit tests drive warm periods with a fake clock and a fake silent inference.
 scripts/selftest.sh
 ```
 
-It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, and macOS `say` with the voices Thomas (French) and Samantha (English). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
+It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with the voices Thomas (French) and Samantha (English), and the oh-my-beni daemon built (see [Robot output](#robot-output)). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
 
 - the service listens on 127.0.0.1 only;
 - it transcribes a French and an English question spoken by `say`, with their key words;
@@ -150,7 +208,8 @@ It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, and macOS `say` wit
 - `POST /warm` opens a warm period, which a transcription ends;
 - after 15 s of idle, with a warm period opened 3 s before, it transcribes the French question in under 0.3 s; without one, the self-test only reports the time, for reference;
 - it rejects unusable requests with a clear error;
-- the assistant's end-to-end tests pass against it (`npm run e2e`, above);
+- `scripts/robot-daemon.sh` starts the mock daemon on port 18770, or on `BENI_SELFTEST_DAEMON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
+- the assistant's end-to-end tests pass against it (`npm run e2e`, above), the robot ones against the mock daemon;
 - its log carries no transcript text.
 
 The synthetic test audio goes to a temporary folder that the self-test deletes on exit.
