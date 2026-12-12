@@ -96,9 +96,15 @@ is_under() {
   awk -v s="$1" -v budget="$2" 'BEGIN { exit !(s < budget) }'
 }
 
+# Usage: list_listening_addresses <lsof selection, all of which must match>
+# Prints each TCP address that the selected sockets listen on, once.
+list_listening_addresses() {
+  lsof -nP -a "$@" -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u
+}
+
 check_listens_on_loopback_only() {
   local addresses
-  addresses="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u)"
+  addresses="$(list_listening_addresses -iTCP:"$PORT")"
   if [ "$addresses" = "127.0.0.1:$PORT" ]; then
     pass "the service listens on 127.0.0.1 only"
   else
