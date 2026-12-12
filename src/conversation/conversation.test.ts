@@ -58,6 +58,9 @@ interface RobotScript {
   /** What the daemon reads back once asked to keep the body still; 'unreadable' fails the read. */
   readonly swayReadBack?: boolean | 'unreadable';
   readonly swayRequestError?: string;
+  readonly ledError?: string;
+  /** Each LED command waits for the promise this returns, and throws when it rejects. */
+  readonly ledsGate?: () => Promise<void>;
   readonly sayError?: string;
   /** false for a daemon that speaks without fetching the audio from beni-voice. */
   readonly fetchesAudio?: boolean;
@@ -116,6 +119,11 @@ function setUp(script: Script = {}): Beni {
     beni.timeline.push(name);
     return Promise.resolve(error === undefined ? { ok: true } : { ok: false, error });
   };
+  const ledCommand = async (name: string): Promise<BodyCommandResult> => {
+    beni.timeline.push(name);
+    await robot.ledsGate?.();
+    return robot.ledError === undefined ? { ok: true } : { ok: false, error: robot.ledError };
+  };
   const body = {
     disableSpeechSway: () => command('disableSpeechSway', robot.swayRequestError),
     fetchSpeechSway: (): Promise<SpeechSwayReading> => {
@@ -127,6 +135,9 @@ function setUp(script: Script = {}): Beni {
           : { ok: true, enabled: readBack },
       );
     },
+    lightLeds: (color: string) => ledCommand(`lightLeds ${color}`),
+    releaseLeds: () => ledCommand('releaseLeds'),
+    turnLedsOff: () => ledCommand('turnLedsOff'),
     // Like the daemon, refuses a paused robot at once, or else fetches the audio and plays it.
     say: async (text: string): Promise<BodyCommandResult> => {
       beni.timeline.push('say');
@@ -419,7 +430,7 @@ describe('keeping the transcription service warm', () => {
 });
 
 describe('the robot output target', () => {
-  it('speaks once the daemon reads back that the body will not sway', async () => {
+  it('speaks once the daemon reads back that the body will not sway, with LEDs for each phase', async () => {
     const beni = setUp({
       output: 'robot',
       transcription: { ok: true, text: 'Quelle heure est-il ?' },
@@ -430,12 +441,16 @@ describe('the robot output target', () => {
     expect(beni.timeline).toEqual([
       'phase opening',
       'phase listening',
+      'lightLeds blue',
       'phase transcribing',
+      'lightLeds amber',
       'phase speaking',
       'disableSpeechSway',
       'fetchSpeechSway',
+      'releaseLeds',
       'say',
       'phase idle',
+      'turnLedsOff',
     ]);
     expect(beni.said).toEqual(['Quelle heure est-il ?']);
     expect(beni.synthesized).toEqual([{ text: 'Quelle heure est-il ?', language: 'fr' }]);
@@ -447,7 +462,7 @@ describe('the robot output target', () => {
     { swayReadBack: true, why: 'the robot still sways its body when it speaks' },
     { swayReadBack: 'unreadable', why: 'the speech sway could not be read back: HTTP 500' },
   ] as const)(
-    'stays silent when the read-back is $swayReadBack, and says why',
+    'stays silent when the read-back is $swayReadBack, turns the LEDs off and says why',
     async ({ swayReadBack, why }) => {
       const beni = setUp({ output: 'robot', robot: { swayReadBack } });
 
@@ -458,6 +473,7 @@ describe('the robot output target', () => {
         'disableSpeechSway',
         'fetchSpeechSway',
         'phase idle',
+        'turnLedsOff',
       ]);
       expect(beni.said).toEqual([]);
       expect(problemsOf(beni)).toEqual([
@@ -497,7 +513,7 @@ describe('the robot output target', () => {
         message: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
       },
     ]);
-    expect(beni.timeline.slice(-2)).toEqual(['say', 'phase idle']);
+    expect(beni.timeline.slice(-3)).toEqual(['say', 'phase idle', 'turnLedsOff']);
   });
 
   it('reports a daemon that speaks without fetching the audio from beni-voice', async () => {
@@ -531,6 +547,76 @@ describe('the robot output target', () => {
       type: 'timings',
       timings: { recordingMs: 2500, transcriptionMs: 420, synthesisMs: 310, firstAudioMs: 770 },
     });
+  });
+
+  it('goes on when the LEDs fail, and logs it', async () => {
+    const beni = setUp({ output: 'robot', robot: { ledError: 'HTTP 400' } });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'leds_failed',
+      fields: { leds: 'blue', message: 'HTTP 400' },
+    });
+  });
+
+  it('goes on when an LED change throws, and logs it', async () => {
+    const beni = setUp({
+      output: 'robot',
+      robot: { ledsGate: () => Promise.reject(new Error('socket hang up')) },
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'leds_failed',
+      fields: { leds: 'released', message: 'socket hang up' },
+    });
+  });
+
+  it('transcribes without waiting for the LEDs, then gives the daemon the turn in order', async () => {
+    let openLeds = (): void => undefined;
+    const leds = new Promise<void>((resolve) => {
+      openLeds = resolve;
+    });
+    const beni = setUp({ output: 'robot', robot: { ledsGate: () => leds } });
+
+    await beni.conversation.pushToTalk();
+    const answering = beni.conversation.pushToTalk();
+    await new Promise(setImmediate);
+    const whileTheLedsHang = { transcribed: beni.transcribed.length, said: [...beni.said] };
+    openLeds();
+    await answering;
+
+    expect(whileTheLedsHang).toEqual({ transcribed: 1, said: [] });
+    expect(beni.timeline).toEqual([
+      'phase opening',
+      'phase listening',
+      'lightLeds blue',
+      'phase transcribing',
+      'phase speaking',
+      'lightLeds amber',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+  });
+
+  it('turns the LEDs off on exit', async () => {
+    const beni = setUp({ output: 'robot' });
+
+    await beni.conversation.pushToTalk();
+    await beni.conversation.shutdown();
+
+    expect(beni.timeline.slice(-2)).toEqual(['lightLeds blue', 'turnLedsOff']);
+    expect(beni.microphone).toEqual(['start', 'discard']);
   });
 });
 

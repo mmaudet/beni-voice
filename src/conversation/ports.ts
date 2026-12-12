@@ -81,15 +81,23 @@ export type BodyCommandResult =
 export type SpeechSwayReading =
   { readonly ok: true; readonly enabled: boolean } | { readonly ok: false; readonly error: string };
 
+export type LedColor = 'blue' | 'amber';
+
 /**
  * The robot's body, through the oh-my-beni daemon. It offers only what beni-voice may do with the
- * robot: speak, never move.
+ * robot: speak and light its LEDs, never move.
  */
 export interface RobotBody {
   /** Asks the daemon to keep the body still while Beni speaks. */
   disableSpeechSway(): Promise<BodyCommandResult>;
   /** Reads back whether the daemon sways the body while Beni speaks. */
   fetchSpeechSway(): Promise<SpeechSwayReading>;
+  /** Lights every LED in one color, which holds off the daemon's own LED animations. */
+  lightLeds(color: LedColor): Promise<BodyCommandResult>;
+  /** Hands the LEDs back to the daemon's own animations, such as the one while Beni speaks. */
+  releaseLeds(): Promise<BodyCommandResult>;
+  /** Turns every LED off, and keeps them off until the next LED command. */
+  turnLedsOff(): Promise<BodyCommandResult>;
   /**
    * Has Beni say the text, and resolves once it is said. The daemon fetches the audio from
    * beni-voice's TTS endpoint, which passes the request to Conversation.renderSpeech.

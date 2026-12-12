@@ -5,6 +5,7 @@ import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
   Clock,
   Display,
+  LedColor,
   Logger,
   OutputTarget,
   Phase,
@@ -55,6 +56,22 @@ interface Spoken {
 
 const NOTHING_SPOKEN: Spoken = { synthesisMs: null, firstAudioAt: null };
 
+/** What the robot's LEDs show: a color, the daemon's own animations, or nothing. */
+type LedState = LedColor | 'released' | 'off';
+
+/**
+ * The robot's LEDs in each phase: blue while listening, amber while thinking, off at idle. While
+ * Beni speaks they are released to the daemon, once the sway guard lets Beni speak; null leaves
+ * them as they are.
+ */
+const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
+  idle: 'off',
+  opening: null,
+  listening: 'blue',
+  transcribing: 'amber',
+  speaking: null,
+};
+
 /** An utterance the robot is saying; renderSpeech times the audio the daemon fetches for it. */
 interface RobotUtterance {
   rendered: Spoken | null;
@@ -68,6 +85,8 @@ export class Conversation {
   #listeningSince = 0;
   #closed = false;
   #robotUtterance: RobotUtterance | null = null;
+  /** The robot's LED changes, in order. Only its speech and the exit wait for them. */
+  #ledChanges: Promise<void> = Promise.resolve();
 
   constructor(ports: ConversationPorts, settings: ConversationSettings) {
     this.#ports = ports;
@@ -89,12 +108,19 @@ export class Conversation {
     }
   }
 
-  /** Stops listening and drops the question, for a clean exit. The audio is simply gone. */
+  /**
+   * Stops listening, drops the question and turns the robot's LEDs off, for a clean exit. The
+   * audio is simply gone.
+   */
   async shutdown(): Promise<void> {
     this.#closed = true;
     const recording = this.#recording;
     this.#recording = null;
     await recording?.discard();
+    if (this.#ports.output.kind === 'robot') {
+      this.#showOnTheLedsAndForget(this.#ports.output.body, 'off');
+      await this.#ledChanges;
+    }
   }
 
   /**
@@ -229,9 +255,14 @@ export class Conversation {
    * The daemon fetches the audio through renderSpeech, which times it.
    */
   async #speakThroughTheRobot(text: string, body: RobotBody): Promise<Spoken> {
+    // The LED changes still in flight go first, so the daemon gets the turn's requests in order.
+    await this.#ledChanges;
     if (!(await this.#ensureBodyStill(body))) {
       return NOTHING_SPOKEN;
     }
+    // The daemon animates the LEDs while the robot speaks only once they are released.
+    this.#showOnTheLedsAndForget(body, 'released');
+    await this.#ledChanges;
     const utterance: RobotUtterance = { rendered: null };
     this.#robotUtterance = utterance;
     const said = await body.say(text);
@@ -272,6 +303,30 @@ export class Conversation {
     return false;
   }
 
+  /**
+   * Queues an LED change after the others, so that the changes keep their order without holding
+   * up the turn. The LEDs only show what Beni is doing, so a failure is only logged.
+   */
+  #showOnTheLedsAndForget(body: RobotBody, leds: LedState): void {
+    this.#ledChanges = this.#ledChanges
+      .then(() => this.#showOnTheLeds(body, leds))
+      .catch((error: unknown) => {
+        this.#ports.logger.warn('leds_failed', { leds, message: describeError(error) });
+      });
+  }
+
+  async #showOnTheLeds(body: RobotBody, leds: LedState): Promise<void> {
+    const done =
+      leds === 'off'
+        ? await body.turnLedsOff()
+        : leds === 'released'
+          ? await body.releaseLeds()
+          : await body.lightLeds(leds);
+    if (!done.ok) {
+      this.#ports.logger.warn('leds_failed', { leds, message: done.error });
+    }
+  }
+
   /** Tries each voice of the chain in order; null when none could speak, after showing why. */
   async #synthesize(text: string): Promise<Uint8Array | null> {
     for (const voice of this.#ports.voices) {
@@ -284,7 +339,10 @@ export class Conversation {
     return null;
   }
 
-  /** Moves the turn to its next phase. An impossible move is a bug, so it throws. */
+  /**
+   * Moves the turn to its next phase, and shows it on the robot's LEDs. An impossible move is a
+   * bug, so it throws.
+   */
   #enter(phase: Phase): void {
     if (!NEXT_PHASES[this.#phase].includes(phase)) {
       throw new Error(`A turn cannot go from ${this.#phase} to ${phase}`);
@@ -292,6 +350,10 @@ export class Conversation {
     this.#phase = phase;
     this.#show({ type: 'phase', phase });
     this.#ports.logger.info('phase', { phase });
+    const leds = LEDS_BY_PHASE[phase];
+    if (this.#ports.output.kind === 'robot' && leds !== null) {
+      this.#showOnTheLedsAndForget(this.#ports.output.body, leds);
+    }
   }
 
   /** Shows and logs a problem with a stage; the turn goes on, so there is nothing to return. */
