@@ -2,17 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { SessionLanguage } from '../conversation/language.ts';
+import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type { Synthesis, VoiceProvider } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
 import { runProcess } from './processes.ts';
 
-export const SAY_VOICES: Readonly<Record<SessionLanguage, string>> = {
-  fr: 'Thomas',
-  en: 'Samantha',
-};
-
 export interface SayVoiceOptions {
+  /** The installed macOS voice for each session language, such as Thomas in French. */
+  readonly voices: VoicesByLanguage;
   /** A private directory for the one file say needs; each file is deleted right after use. */
   readonly tempDir: string;
   /** Aborting it stops any synthesis. */
@@ -29,7 +26,7 @@ export function makeSayVoice(options: SayVoiceOptions): VoiceProvider {
         const said = await runProcess(
           'say',
           [
-            ...['-v', SAY_VOICES[language], '-o', file],
+            ...['-v', options.voices[language], '-o', file],
             ...['--file-format=WAVE', '--data-format=LEI16@22050', '-f', '-'],
           ],
           { input: text, signal: options.signal },

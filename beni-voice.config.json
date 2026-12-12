@@ -7,6 +7,18 @@
     "baseUrl": "https://ai-api.linagora.com/v1",
     "model": "qwen3.8-scaleway"
   },
+  "voices": {
+    "order": ["gradium", "say"],
+    "gradium": {
+      "url": "https://eu.api.gradium.ai/api",
+      "fr": "F7Iib4MAyHIRed0x",
+      "en": "Bla6SbVMczYnOhfK"
+    },
+    "say": {
+      "fr": "Thomas",
+      "en": "Samantha"
+    }
+  },
   "output": "mac",
   "robot": {
     "daemonUrl": "http://127.0.0.1:8770",

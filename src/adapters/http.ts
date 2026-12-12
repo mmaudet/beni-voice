@@ -40,7 +40,8 @@ export function isSuccess(status: number): boolean {
   return status >= 200 && status < 300;
 }
 
-async function readJson(response: Response): Promise<unknown> {
+/** The response's JSON body, or null when it has none or it is not JSON. */
+export async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
   } catch {

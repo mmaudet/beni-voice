@@ -12,6 +12,11 @@ const BASE_FILE = {
   language: 'fr',
   transcription: { url: 'http://127.0.0.1:8765' },
   llm: { baseUrl: 'https://ai-api.linagora.com/v1', model: 'qwen3.8-scaleway' },
+  voices: {
+    order: ['gradium', 'say'],
+    gradium: { url: 'https://eu.api.gradium.ai/api', fr: 'gradium-fr', en: 'gradium-en' },
+    say: { fr: 'Thomas', en: 'Samantha' },
+  },
   logLevel: 'warn',
 };
 
@@ -69,6 +74,82 @@ describe('the language model settings', () => {
       errors: [
         '"llm.baseUrl" in beni-voice.config.json must be an http(s) URL, not "ftp://ai-api.linagora.com/v1"',
         '"llm.model" in beni-voice.config.json must be a model name, not " "',
+      ],
+    });
+  });
+});
+
+describe('the voice settings', () => {
+  it('are Gradium on its EU endpoint, then say, in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.voices).toEqual({
+      order: ['gradium', 'say'],
+      gradiumUrl: 'https://eu.api.gradium.ai/api',
+      gradium: { fr: 'F7Iib4MAyHIRed0x', en: 'Bla6SbVMczYnOhfK' },
+      say: { fr: 'Thomas', en: 'Samantha' },
+    });
+  });
+
+  it('are overridden by the environment', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, {
+      BENI_VOICES: 'say, gradium',
+      BENI_GRADIUM_URL: 'http://127.0.0.1:9100/api',
+      BENI_GRADIUM_VOICE_FR: 'other-fr',
+      BENI_GRADIUM_VOICE_EN: 'other-en',
+      BENI_SAY_VOICE_FR: 'Amélie',
+      BENI_SAY_VOICE_EN: 'Daniel',
+    });
+
+    expect(loaded.ok && loaded.config.voices).toEqual({
+      order: ['say', 'gradium'],
+      gradiumUrl: 'http://127.0.0.1:9100/api',
+      gradium: { fr: 'other-fr', en: 'other-en' },
+      say: { fr: 'Amélie', en: 'Daniel' },
+    });
+  });
+
+  it.each([[[]], [['say', 'say']], [['gradium', 'espeak']], ['gradium;say']])(
+    'rejects %j as the order of the voice providers',
+    async (order) => {
+      const path = writeConfigFile({
+        ...BASE_FILE,
+        output: 'mac',
+        voices: { ...BASE_FILE.voices, order },
+      });
+
+      const loaded = await fetchConfig(path, {});
+
+      expect(loaded).toEqual({
+        ok: false,
+        errors: [
+          `"voices.order" in beni-voice.config.json must be a list of voice providers among "gradium" and "say", each once, not ${JSON.stringify(order)}`,
+        ],
+      });
+    },
+  );
+
+  it('rejects a Gradium URL that is not http(s), and voices without a name', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      voices: {
+        order: ['gradium', 'say'],
+        gradium: { url: 'wss://eu.api.gradium.ai/api', fr: '', en: 'gradium-en' },
+        say: { fr: 'Thomas' },
+      },
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"voices.gradium.url" in beni-voice.config.json must be an http(s) URL, not "wss://eu.api.gradium.ai/api"',
+        '"voices.gradium.fr" in beni-voice.config.json must be a voice name, not ""',
+        '"voices.say.en" in beni-voice.config.json must be a voice name, not undefined',
       ],
     });
   });

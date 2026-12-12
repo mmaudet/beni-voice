@@ -6,7 +6,7 @@ A voice assistant for the Twake.ai workplace, embodied by the Beni robot. The sp
 
 - `src/`: the assistant, in TypeScript.
   - `src/conversation/` is the conversation core: the turn state machine and the ports it depends on.
-  - `src/adapters/` connects the ports to ffmpeg, the transcription service, the language model's API, the Keychain, `say`, ffplay, the robot's daemon and the terminal.
+  - `src/adapters/` connects the ports to ffmpeg, the transcription service, the language model's API, the Keychain, Gradium, `say`, ffplay, the robot's daemon and the terminal.
 - `beni-voice.config.json`: the assistant's non-secret settings.
 - `transcription/`: the local speech-to-text service, in Python.
 - `scripts/robot-daemon.sh`: starts and stops the oh-my-beni daemon in mock mode.
@@ -19,16 +19,17 @@ The assistant runs in the terminal, and Beni answers free questions out loud.
 - The presenter presses Enter, speaks, and presses Enter again.
 - The recording stays in memory and goes to the transcription service.
 - The language model answers the transcript (see [Answers](#answers)).
-- Beni says the answer with macOS `say`, in the voice of the session language, on the Mac speaker or through the robot (see [Robot output](#robot-output)).
+- Beni says the answer with the first voice that can, Gradium then macOS `say`, in the session language, on the Mac speaker or through the robot (see [Voices](#voices) and [Robot output](#robot-output)).
 - When the transcript is empty or unusable, Beni says it did not understand, without asking the model. When the model cannot answer, Beni apologizes.
 
 ### Prerequisites
 
 - Node 22.18 or later, which runs the TypeScript sources directly.
 - ffmpeg, which comes with ffplay: `brew install ffmpeg`. ffmpeg records the default input device, and ffplay plays Beni's voice from memory on the Mac.
-- The macOS voices Thomas (French) and Samantha (English).
+- The macOS voices Thomas (French) and Samantha (English), for `say`.
 - The transcription service, running (see below).
 - The key to the language model's API, in the Keychain (see [API key](#api-key)).
+- Gradium's key, in the Keychain. Without it, Beni speaks with `say` only (see [Gradium key](#gradium-key)).
 - Microphone access for your terminal app. macOS asks for it on first use, and System Settings > Privacy & Security > Microphone changes it.
 
 ### Run
@@ -38,25 +39,28 @@ npm install
 npm start
 ```
 
-At startup, beni-voice reads the API key, then checks ffmpeg, the voice of the session language, the transcription service, the language model and the microphone, plus ffplay on the Mac or the daemon for the robot. Whatever is missing is reported with how to fix it.
+At startup, beni-voice reads the API keys, then checks ffmpeg, the `say` voice of the session language, the transcription service, the language model and the microphone, plus ffplay on the Mac or the daemon for the robot. Whatever is missing is reported with how to fix it. Once ready, it names the voices in the order Beni tries them.
 
 - Enter starts listening, as soon as the microphone is open, and Enter again ends the question.
 - While the presenter speaks, beni-voice asks the transcription service to stay warm, so that a question asked after a pause is transcribed as fast as one asked right after another. The turn never waits for this request. A failure is logged as `keep_warm_failed`. A service without warm periods, as another OpenAI-compatible service may be, is logged as `keep_warm_unavailable`.
 - Each turn shows what Beni heard and said. It also shows how long recording, transcription, the language model (`thinking`) and synthesis took, and the first audio: the time from the end of the question until the answer's audio is handed to ffplay.
+- Synthesis lists each voice asked, in order, with its time, such as `synthesis gradium failed 10.00 s, say 0.31 s`. The voice not marked `failed` spoke.
 - Ctrl-C stops any recording and quits.
 
-`say` can only write audio to a file. Each answer goes through one file in a private temporary folder, deleted as soon as it is read, and the folder is removed on exit.
-
-On an M4 Pro, `say` takes 1.2 to 1.7 s to synthesize a 2 s sentence, the largest share of the time to first audio. ffplay then adds 0.3 to 0.4 s per answer, part of it before the first sound, which the first audio does not include.
+ffplay adds 0.3 to 0.4 s per answer, part of it before the first sound, which the first audio does not include.
 
 ### Configuration
 
 `beni-voice.config.json` holds the settings, and an environment variable overrides each one:
 
-- `language`, or `BENI_LANGUAGE`: the session language, `fr` or `en`. It selects Beni's voice and spoken messages.
+- `language`, or `BENI_LANGUAGE`: the session language, `fr` or `en`. It selects Beni's voices and spoken messages.
 - `transcription.url`, or `BENI_TRANSCRIPTION_URL`: the base URL of the transcription service.
 - `llm.baseUrl`, or `BENI_LLM_BASE_URL`: the base URL of the language model's OpenAI-compatible API.
 - `llm.model`, or `BENI_LLM_MODEL`: the model that answers.
+- `voices.order`, or `BENI_VOICES`: the voices Beni tries for each answer, in order, among `gradium` and `say`. The default is `["gradium", "say"]`, or `gradium,say` in the environment.
+  - `voices.gradium.url`, or `BENI_GRADIUM_URL`: the base URL of Gradium's API, `https://eu.api.gradium.ai/api` by default.
+  - `voices.gradium.fr` and `voices.gradium.en`, or `BENI_GRADIUM_VOICE_FR` and `BENI_GRADIUM_VOICE_EN`: Gradium's voice id in each language.
+  - `voices.say.fr` and `voices.say.en`, or `BENI_SAY_VOICE_FR` and `BENI_SAY_VOICE_EN`: the macOS voice in each language, Thomas and Samantha by default.
 - `output`, or `BENI_OUTPUT`: where Beni speaks, `mac` (the default) or `robot`. The robot settings are only read for the robot:
   - `robot.daemonUrl`, or `BENI_DAEMON_URL`: the base URL of the oh-my-beni daemon, `http://127.0.0.1:8770` by default.
   - `robot.ttsPort`, or `BENI_TTS_PORT`: the port, on 127.0.0.1, where beni-voice serves the daemon's TTS requests, 8771 by default.
@@ -72,9 +76,9 @@ BENI_LANGUAGE=en npm start
 npm run check
 ```
 
-It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client and the chat model's adapter against fake services.
+It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client, Gradium's adapter and the chat model's adapter against fake services. At the turn, the first voice of the chain speaks, the next one says the same answer when one fails or throws, and the answer stays in the terminal when every voice fails.
 
-The end-to-end tests use the microphone, and the language model's API with the key in the Keychain. They start their own transcription service from the checkout, on a free port, so that they always measure the current code; set `BENI_TRANSCRIPTION_URL` to run them against a service that is already running instead:
+The end-to-end tests use the microphone, and the language model's and Gradium's APIs with their keys in the Keychain. They start their own transcription service from the checkout, on a free port, so that they always measure the current code; set `BENI_TRANSCRIPTION_URL` to run them against a service that is already running instead:
 
 ```sh
 npm run e2e
@@ -87,9 +91,11 @@ npm run e2e
 - When its microphone capture dies during a question, the command reports it and Beni says it did not understand.
 - Without ffmpeg, or without a reachable transcription service, the command refuses to start and says how to fix it. So it does without the API key, naming the Keychain item to create, and with a model the API does not serve, listing those it serves.
 - After 15 s of idle each time, three French questions of 2 to 5 s go through the conversation core and the real transcription client. Each must be transcribed in under 0.3 s from the end of its recording.
+- Gradium says a French and an English sentence, which the real transcription service hears back. The command speaks with Gradium first and shows no key. Without Gradium's key, it warns and speaks with `say`. When Gradium refuses, `say` speaks the answer and the terminal shows why. With Gradium as its only voice and no key, it does not start. The other tests of the command speak with `say` only, as Gradium charges by the character.
 - `scripts/robot-daemon.sh` starts the mock daemon on free ports, in a temporary folder. A French question then goes through the robot output, with recording proxies between beni-voice and the daemon, and between the daemon and beni-voice's TTS endpoint:
   - beni-voice calls exactly the daemon routes of a turn, in order, and the speech sway goes from on to off;
   - the daemon fetches the answer's audio from beni-voice in its TTS contract format, and its log does not contain the question's key words;
+  - the daemon plays Gradium's audio, whose WAV header leaves the sizes open;
   - once the mock robot is paused, the daemon refuses to speak, the terminal says so, and no audio is fetched.
 - The command turns the robot's LEDs off at startup and on exit, and serves the audio on 127.0.0.1 only. It refuses to start without a reachable daemon, and says how to start it. On the Mac, it never contacts a daemon whose URL is set.
 
@@ -119,13 +125,45 @@ The command prompts for the key, which so stays out of the shell history.
 - The proxy behind the API puts the end of a refused key in its error messages; beni-voice hides it.
 - beni-voice ignores the shell's `OPENAI_*` variables, which are meant for other tools. Of the headers the OpenAI client would send, it keeps only `Authorization`, `Content-Type` and `Accept`.
 
+## Voices
+
+Beni says each answer with the first voice of the chain that can, in the order of `voices.order`: Gradium, then macOS `say`, by default.
+
+- When a voice fails or takes too long, the next one says the same answer, and the terminal shows why the first one failed. When every voice fails, the answer stays in the terminal, and the turn ends as usual.
+- The logs carry the voice that spoke and the total synthesis time.
+- Gradium's audio stays in memory, and `say`'s goes through a file that is deleted at once (see [say](#say)). No synthesized audio is left on disk.
+
+### Gradium
+
+- beni-voice posts each answer to `https://eu.api.gradium.ai/api/speech/tts`, Gradium's EU endpoint, with `model_name` set to `default`, `output_format` set to `wav` and `only_audio` set to `true`, and gets the WAV as the response. These come from the [endpoint's reference](https://docs.gradium.ai/api-reference/endpoint/tts-post); its [REST guide](https://docs.gradium.ai/guides/text-to-speech-rest) says `default` selects Gradium's latest production model.
+- The voices come from Gradium's catalog, listed in the endpoint's reference: Armand in French (`F7Iib4MAyHIRed0x`), and Marlowe, in American English (`Bla6SbVMczYnOhfK`). `GET /api/voices/?include_catalog=true&language=fr` lists the others, such as Tiphaine (`0fvH6XAKvA748v2v`) in French.
+- The WAV is 48 kHz, 16-bit mono. Gradium streams it, so its header leaves the RIFF and data sizes open (`0xFFFFFFFF`). ffplay, ffmpeg and the robot's daemon read it as it is. A WAV without any sample, as a stream cut short can leave, counts as a failure, and the next voice speaks.
+- On 2026-12-12, Gradium rendered a 4.6 s sentence in about 2.3 s, and three sentences, 11 s of audio, in about 5.3 s. The first bytes come after about 85 ms, but beni-voice waits for the whole WAV.
+- beni-voice gives Gradium 10 s per answer, then hands it to the next voice. The robot's daemon waits 15 s for the audio, which leaves `say` the time to speak instead.
+- Gradium charges one credit per character.
+- Each response carries Gradium's [data residency](https://docs.gradium.ai/guides/data-residency) in its `x-gradium-residency` header. With the current account it reads `best-effort; zone=eu`: the request was processed in the EU, but the organization is not enrolled in EU residency, so Gradium commits to nothing. Enrollment takes Gradium's S plan or above, and an organization admin sets it in Gradium Studio. The header then reads `pinned; zone=eu`.
+
+### Gradium key
+
+beni-voice reads Gradium's key at startup from the Keychain item of service `beni-voice` and account `gradium.ai`, and keeps it in memory only. Without it, Gradium is off: beni-voice says so, gives the command that creates the item, and speaks with the other voices. With no voice left, it does not start.
+
+```sh
+security add-generic-password -U -s beni-voice -a gradium.ai -w
+```
+
+### say
+
+`say` can only write audio to a file. Each answer goes through one file in a private temporary folder, deleted as soon as it is read, and the folder is removed on exit.
+
+On an M4 Pro, `say` takes 1.2 to 1.7 s to synthesize a 2 s sentence.
+
 ## Robot output
 
 With `"output": "robot"`, Beni speaks through the [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) daemon, which drives the robot. beni-voice uses the robot's voice and LEDs only: it never calls a motion, posture, mode, gesture, tracking, joystick or topic route. So far it has run against the daemon's mock robot only.
 
 - The LEDs are blue while Beni listens and amber while it thinks. They are left to the daemon while Beni speaks, and off at idle and on exit. The turn never waits for an LED change, and each change waits for the previous ones. Only the robot's speech waits for them all, so the daemon gets a turn's requests in order. A failure is logged as `leds_failed`.
 - Before each answer, beni-voice turns off the daemon's speech sway, which moves the whole body while the robot speaks, and reads the setting back. Beni speaks only if the setting reads off; otherwise it stays silent and the terminal says why.
-- beni-voice asks the daemon to speak with its `http` TTS provider. The daemon then fetches the audio from beni-voice's TTS endpoint, which renders it with `say`, and plays it. When the daemon speaks without fetching that audio, or refuses to speak, as a paused robot does, the terminal says so.
+- beni-voice asks the daemon to speak with its `http` TTS provider. The daemon then fetches the audio from beni-voice's TTS endpoint, which renders it with the voice chain, and plays it. When the daemon speaks without fetching that audio, or refuses to speak, as a paused robot does, the terminal says so.
 - The first audio is the time from the end of the question until the answer's audio is handed to the daemon, which then plays it on the robot.
 
 A turn asked while the robot is paused still changes its LEDs, so the daemon's red pause light gives way to blue, amber, then off. The pause itself holds.
@@ -230,7 +268,7 @@ The unit tests drive warm periods with a fake clock and a fake silent inference.
 scripts/selftest.sh
 ```
 
-It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with the voices Thomas (French) and Samantha (English), the language model's key in the Keychain (see [API key](#api-key)), and the oh-my-beni daemon built (see [Robot output](#robot-output)). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
+It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with the voices Thomas (French) and Samantha (English), the language model's and Gradium's keys in the Keychain (see [API key](#api-key) and [Gradium key](#gradium-key)), and the oh-my-beni daemon built (see [Robot output](#robot-output)). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
 
 - the service listens on 127.0.0.1 only;
 - it transcribes a French and an English question spoken by `say`, with their key words;

@@ -45,7 +45,7 @@ const QUESTIONS: readonly {
 
 /** Beni thinks only when it understood the question, which it may not with the room's sound. */
 const TIMINGS_LINE =
-  /recording \d+\.\d\d s · transcription \d+\.\d\d s · thinking (\d+\.\d\d s|n\/a) · synthesis \d+\.\d\d s · first audio \d+\.\d\d s/;
+  /recording \d+\.\d\d s · transcription \d+\.\d\d s · thinking (\d+\.\d\d s|n\/a) · synthesis say \d+\.\d\d s · first audio \d+\.\d\d s/;
 
 let config: Config;
 
@@ -60,7 +60,11 @@ describe.each(QUESTIONS)(
       const session = new AbortController();
       const tempDir = makeTestTempDir();
       try {
-        const voice = makeSayVoice({ tempDir, signal: session.signal });
+        const voice = makeSayVoice({
+          voices: config.voices.say,
+          tempDir,
+          signal: session.signal,
+        });
         const said = await fetchSaidQuestion(voice, question, language);
         const speaker = makeFfplaySpeaker({ signal: session.signal });
         const played: number[] = [];

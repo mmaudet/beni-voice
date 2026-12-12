@@ -6,7 +6,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 
 import { runProcess } from '../adapters/processes.ts';
-import { SAY_VOICES } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { Conversation } from '../conversation/conversation.ts';
@@ -49,14 +48,21 @@ describe('questions asked after a pause', () => {
       try {
         const questions: Uint8Array[] = [];
         for (const question of QUESTIONS) {
-          questions.push(await fetchSpokenQuestion(question.text, tempDir, session.signal));
+          questions.push(
+            await fetchSpokenQuestion(question.text, config.voices.say.fr, tempDir, session.signal),
+          );
         }
         const transcriber = makeTranscriptionClient({
           url: config.transcriptionUrl,
           signal: session.signal,
         });
         // A transcription ends any warm period an earlier test left open, so the pauses are idle.
-        const greeting = await fetchSpokenQuestion('Bonjour Beni.', tempDir, session.signal);
+        const greeting = await fetchSpokenQuestion(
+          'Bonjour Beni.',
+          config.voices.say.fr,
+          tempDir,
+          session.signal,
+        );
         await transcriber.transcribe(greeting, 'fr');
         const shown: TurnEvent[] = [];
         const conversation = new Conversation(
@@ -115,13 +121,14 @@ describe('questions asked after a pause', () => {
 /** A question as the microphone recorder hands it over: 16 kHz mono 16-bit WAV, said by say. */
 async function fetchSpokenQuestion(
   text: string,
+  voice: string,
   tempDir: string,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
   const path = join(tempDir, 'question.wav');
   const said = await runProcess(
     'say',
-    ['-v', SAY_VOICES.fr, '--file-format=WAVE', '--data-format=LEI16@16000', '-o', path, text],
+    ['-v', voice, '--file-format=WAVE', '--data-format=LEI16@16000', '-o', path, text],
     { signal },
   );
   if (!said.ok) {

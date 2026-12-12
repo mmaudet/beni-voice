@@ -6,17 +6,19 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { makeDaemonBody } from '../adapters/daemon-body.ts';
+import { makeGradiumVoice } from '../adapters/gradium-voice.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { startTtsEndpoint } from '../adapters/tts-endpoint.ts';
 import type { Config } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
-import type { Stage, TurnEvent } from '../conversation/ports.ts';
+import type { Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import {
   BeniVoiceProcess,
   ECHO_BRAIN,
+  fetchGradiumKey,
   fetchSaidQuestion,
   fetchTestConfig,
   findFreePort,
@@ -49,6 +51,9 @@ const TURN_ROUTES = [
 ];
 
 const TEST_OPERATOR = { by: 'beni-voice-e2e' };
+
+/** What beni-voice gives Gradium, so that the daemon, which waits 15 s, gets the audio in time. */
+const GRADIUM_TIMEOUT_MS = 10_000;
 
 interface RecordedRequest {
   /** The method and path, such as "POST /api/safety". */
@@ -131,7 +136,9 @@ describe('the robot output, against the mock daemon', () => {
       },
     ]);
     const timings = shown.find((event) => event.type === 'timings');
-    expect(timings?.type === 'timings' && timings.timings.synthesisMs).toBeGreaterThan(0);
+    expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
+      { voice: 'say', durationMs: expect.any(Number) as number, succeeded: true },
+    ]);
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
     expect(await fetchDigest()).toMatchObject({
       speech_body_sway: false,
@@ -146,6 +153,29 @@ describe('the robot output, against the mock daemon', () => {
       expect(logs.toLowerCase()).not.toContain(word);
       expect(daemonLog.toLowerCase()).not.toContain(word);
     }
+  });
+
+  it("plays Gradium's audio, whose WAV header leaves the sizes open", async () => {
+    const gradiumKey = await fetchGradiumKey();
+    clearRecordedRequests();
+
+    const { shown } = await runRobotTurn((signal) =>
+      makeGradiumVoice({
+        url: config.voices.gradiumUrl,
+        apiKey: gradiumKey,
+        voices: config.voices.gradium,
+        timeoutMs: GRADIUM_TIMEOUT_MS,
+        signal,
+      }),
+    );
+
+    expect(problemsOf(shown)).toEqual([]);
+    expect(ttsProxy.requests).toHaveLength(1);
+    const timings = shown.find((event) => event.type === 'timings');
+    expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
+      { voice: 'gradium', durationMs: expect.any(Number) as number, succeeded: true },
+    ]);
+    expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
   });
 
   it('reports that the paused robot refused to speak, and fetches no audio', async () => {
@@ -243,15 +273,18 @@ describe('the Mac output', () => {
 
 /**
  * One turn with the presenter's question, through every real adapter but the microphone, then
- * the exit.
+ * the exit. Beni answers with say, unless given another voice.
  */
-async function runRobotTurn(): Promise<RobotTurn> {
+async function runRobotTurn(
+  makeAnswerVoice?: (signal: AbortSignal) => VoiceProvider,
+): Promise<RobotTurn> {
   const session = new AbortController();
   const tempDir = makeTestTempDir();
   const logs = makeCapturedLogs();
   try {
-    const voice = makeSayVoice({ tempDir, signal: session.signal });
-    const said = await fetchSaidQuestion(voice, QUESTION, 'fr');
+    const say = makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal });
+    const said = await fetchSaidQuestion(say, QUESTION, 'fr');
+    const voice = makeAnswerVoice?.(session.signal) ?? say;
     const shown: TurnEvent[] = [];
     const conversation = new Conversation(
       {
