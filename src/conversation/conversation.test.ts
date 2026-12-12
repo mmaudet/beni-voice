@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { makeChatBrain } from './chat-brain.ts';
+import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
 import type { SessionLanguage } from './language.ts';
 import { PERSONAS } from './persona.ts';
@@ -57,7 +57,10 @@ interface Script {
    * it says the last question back.
    */
   readonly chatReplies?: readonly (FakeReply | Error)[];
-  /** What each calendar tool returns, by its name on the server; by default it finds nothing. */
+  /**
+   * What each tool returns, by the name the model calls it, such as
+   * twake-dav__get_todays_schedule; by default it finds nothing.
+   */
   readonly toolResults?: Readonly<Record<string, ToolResult>>;
   /** How many rounds of tool calls a turn may take; 3 by default. */
   readonly maxToolRounds?: number;
@@ -158,8 +161,8 @@ interface Beni {
   readonly chatRequests: (readonly ChatMessage[])[];
   /** The names of the tools offered with each request to the chat model. */
   readonly toolsOffered: string[][];
-  /** The calls that the calendar's server ran. */
-  readonly toolCalls: { tool: string; args: Readonly<Record<string, unknown>> }[];
+  /** The calls that the tool servers ran. */
+  readonly toolCalls: { server: string; tool: string; args: Readonly<Record<string, unknown>> }[];
   readonly synthesized: { text: string; language: SessionLanguage }[];
   /** The voices of the chain asked for audio, in order. */
   readonly voicesAsked: string[];
@@ -260,15 +263,18 @@ function setUp(script: Script = {}): Beni {
       return Promise.resolve(reply.ok ? { ...reply, toolCalls: reply.toolCalls ?? [] } : reply);
     },
   };
-  const calendar: ToolServer = {
-    name: 'twake-dav',
-    tools: CALENDAR_CATALOGUE,
-    callTool: (name, args): Promise<ToolResult> => {
-      beni.toolCalls.push({ tool: name, args });
+  const makeToolServer = (server: string, tools: readonly ToolDescription[]): ToolServer => ({
+    name: server,
+    tools,
+    callTool: (tool, args): Promise<ToolResult> => {
+      beni.toolCalls.push({ server, tool, args });
       clock.advance(script.durations?.tool ?? 0);
-      return Promise.resolve(script.toolResults?.[name] ?? { ok: true, content: 'No events.' });
+      return Promise.resolve(
+        script.toolResults?.[computeOfferedName(server, tool)] ?? { ok: true, content: 'Nothing.' },
+      );
     },
-  };
+  });
+  const servers = [makeToolServer('twake-dav', CALENDAR_CATALOGUE)];
   const conversation = new Conversation(
     {
       clock,
@@ -315,7 +321,7 @@ function setUp(script: Script = {}): Beni {
       brain: makeChatBrain(
         chatModel,
         script.language ?? 'fr',
-        { servers: [calendar], maxRounds: script.maxToolRounds ?? 3 },
+        { servers, maxRounds: script.maxToolRounds ?? 3 },
         clock,
       ),
       voices: (script.voices ?? [{ name: 'fake voice' }]).map((voice) => ({
@@ -432,7 +438,7 @@ describe('an answer', () => {
   });
 });
 
-describe('the calendar tools', () => {
+describe('the tools of the Twake services', () => {
   it('are offered to the model when they are allowed and their server says they only read', async () => {
     const beni = setUp();
 
@@ -450,15 +456,17 @@ describe('the calendar tools', () => {
         callingTool('twake-dav__get_events_in_range', { when: 'tomorrow' }),
         { ok: true, text: 'Demain, votre agenda est libre.' },
       ],
-      toolResults: { get_todays_schedule: { ok: true, content: '10:00 Point équipe' } },
+      toolResults: {
+        'twake-dav__get_todays_schedule': { ok: true, content: '10:00 Point équipe' },
+      },
     });
 
     await askAQuestion(beni);
     await askAQuestion(beni);
 
     expect(beni.toolCalls).toEqual([
-      { tool: 'get_todays_schedule', args: {} },
-      { tool: 'get_events_in_range', args: { when: 'tomorrow' } },
+      { server: 'twake-dav', tool: 'get_todays_schedule', args: {} },
+      { server: 'twake-dav', tool: 'get_events_in_range', args: { when: 'tomorrow' } },
     ]);
     expect(beni.chatRequests[1]?.slice(-2)).toEqual([
       {
@@ -512,7 +520,10 @@ describe('the calendar tools', () => {
     const beni = setUp({
       chatReplies: [callingTool('twake-dav__get_todays_schedule')],
       toolResults: {
-        get_todays_schedule: { ok: false, error: 'Twake Calendar did not answer within 5 s' },
+        'twake-dav__get_todays_schedule': {
+          ok: false,
+          error: 'Twake Calendar did not answer within 5 s',
+        },
       },
     });
 
@@ -748,7 +759,7 @@ describe('stage timings', () => {
     });
     const failed = setUp({
       chatReplies: [callingTool('twake-dav__get_next_event')],
-      toolResults: { get_next_event: { ok: false, error: 'HTTP 503' } },
+      toolResults: { 'twake-dav__get_next_event': { ok: false, error: 'HTTP 503' } },
       durations: { tool: 5000 },
     });
 
@@ -1249,7 +1260,9 @@ describe('logs', () => {
         callingTool('twake-dav__get_events_in_range', { when: 'tomorrow' }),
         { ok: true, text: 'Vous êtes libre.' },
       ],
-      toolResults: { get_todays_schedule: { ok: true, content: '10:00 Rendez-vous chez Dupont' } },
+      toolResults: {
+        'twake-dav__get_todays_schedule': { ok: true, content: '10:00 Rendez-vous chez Dupont' },
+      },
       durations: { tool: 300 },
     });
 
