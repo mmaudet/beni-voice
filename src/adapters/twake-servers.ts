@@ -26,6 +26,8 @@ export interface TwakeService {
   readonly launcherName: string;
   /** The name of its server, which prefixes the names of its tools for the model. */
   readonly serverName: string;
+  /** What the launcher's login command takes to open the session that its server uses. */
+  readonly loginArgs: readonly string[];
 }
 
 /** The servers of some Twake services, once each has started or failed to. */
@@ -40,12 +42,14 @@ export const TWAKE_CALENDAR: TwakeService = {
   displayName: 'Twake Calendar',
   launcherName: 'dav',
   serverName: 'twake-dav',
+  loginArgs: [],
 };
 
 export const TWAKE_MAIL: TwakeService = {
   displayName: 'Twake Mail',
   launcherName: 'mail',
   serverName: 'twake-mail',
+  loginArgs: [],
 };
 
 /** The services whose servers start with beni-voice. */
@@ -54,6 +58,11 @@ export const TWAKE_SERVICES: readonly TwakeService[] = [TWAKE_CALENDAR, TWAKE_MA
 /** The command that starts the service's server, as the presenter would type it. */
 export function describeTwakeCommand(service: TwakeService): string {
   return [COMMAND, ...computeArgs(service)].join(' ');
+}
+
+/** The command that opens the session of the service's server, as the presenter would type it. */
+export function describeTwakeLogin(service: TwakeService): string {
+  return [COMMAND, 'login', ...service.loginArgs].join(' ');
 }
 
 /**
