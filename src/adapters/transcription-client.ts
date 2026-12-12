@@ -1,11 +1,15 @@
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { Transcriber, Transcription } from '../conversation/ports.ts';
+import type { Transcriber, Transcription, WarmPeriod } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
 
 const HEALTH_TIMEOUT_MS = 2_000;
+// The service opens its warm period and answers at once.
+const KEEP_WARM_TIMEOUT_MS = 2_000;
 // Transcribing two minutes of audio, the service's limit, takes a few seconds; a service that
 // takes longer is stuck.
 const TRANSCRIPTION_TIMEOUT_MS = 30_000;
+// What a service without the warm route answers, such as another OpenAI-compatible one.
+const NO_WARM_ROUTE_STATUSES: ReadonlySet<number> = new Set([404, 405]);
 
 export interface TranscriptionClientOptions {
   /** Base URL of a service with an OpenAI-compatible transcription endpoint. */
@@ -23,6 +27,7 @@ type ServiceAnswer =
 
 export function makeTranscriptionClient(options: TranscriptionClientOptions): Transcriber {
   const transcriptionsEndpoint = makeServiceUrl(options.url, 'v1/audio/transcriptions');
+  const warmEndpoint = makeServiceUrl(options.url, 'warm');
 
   /** Posts to the service and reads its JSON answer, unless the session ends or time runs out. */
   const fetchAnswer = async (
@@ -47,6 +52,19 @@ export function makeTranscriptionClient(options: TranscriptionClientOptions): Tr
   };
 
   return {
+    keepWarm: async (): Promise<WarmPeriod> => {
+      const answer = await fetchAnswer(warmEndpoint, null, KEEP_WARM_TIMEOUT_MS);
+      if (!answer.ok) {
+        return answer;
+      }
+      if (NO_WARM_ROUTE_STATUSES.has(answer.status)) {
+        return { ok: true, opened: false };
+      }
+      if (!isSuccess(answer.status)) {
+        return { ok: false, error: describeRefusal(answer.status, answer.body) };
+      }
+      return { ok: true, opened: true };
+    },
     transcribe: async (wav: Uint8Array, language: SessionLanguage): Promise<Transcription> => {
       const form = new FormData();
       form.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'question.wav');

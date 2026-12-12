@@ -49,7 +49,13 @@ export interface Recording {
 export type Transcription =
   { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
 
+/** opened is false when the service has no warm periods, as a replacement service may not. */
+export type WarmPeriod =
+  { readonly ok: true; readonly opened: boolean } | { readonly ok: false; readonly error: string };
+
 export interface Transcriber {
+  /** Asks the service to keep its model fast until the next transcription, when it can. */
+  keepWarm(): Promise<WarmPeriod>;
   transcribe(wav: Uint8Array, language: SessionLanguage): Promise<Transcription>;
 }
 

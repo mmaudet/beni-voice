@@ -1,3 +1,4 @@
+import { describeError } from '../errors.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
@@ -98,7 +99,25 @@ export class Conversation {
     }
     this.#recording = started.recording;
     this.#listeningSince = this.#ports.clock.now();
+    this.#keepTranscriptionWarmAndForget();
     this.#enter('listening');
+  }
+
+  /** While the presenter speaks; a failure only costs latency, so the turn never waits for it. */
+  #keepTranscriptionWarmAndForget(): void {
+    this.#keepTranscriptionWarm().catch((error: unknown) => {
+      this.#ports.logger.warn('keep_warm_failed', { message: describeError(error) });
+    });
+  }
+
+  /** The turn goes on whatever comes of it, so the outcome is only logged, never returned. */
+  async #keepTranscriptionWarm(): Promise<void> {
+    const warmPeriod = await this.#ports.transcriber.keepWarm();
+    if (!warmPeriod.ok) {
+      this.#ports.logger.warn('keep_warm_failed', { message: warmPeriod.error });
+    } else if (!warmPeriod.opened) {
+      this.#ports.logger.info('keep_warm_unavailable');
+    }
   }
 
   async #answerTheQuestion(): Promise<void> {

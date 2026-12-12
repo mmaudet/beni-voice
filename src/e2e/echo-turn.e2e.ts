@@ -154,6 +154,8 @@ describe('the beni-voice command', () => {
     expect(capture.filter(isRunning)).toEqual([]);
     expect(listSayTempDirs()).toEqual(tempDirsBefore);
     expect(logEventsOf(beniVoice.stderr)).toContain('turn');
+    expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_failed');
+    expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_unavailable');
     for (const said of spokenLines(beniVoice.stdout)) {
       expect(beniVoice.stderr).not.toContain(said);
     }

@@ -63,7 +63,7 @@ BENI_LANGUAGE=en npm start
 npm run check
 ```
 
-It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes and a fake clock.
+It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes and a fake clock, and the transcription client against a fake service.
 
 The end-to-end tests need the transcription service running, and they use the microphone:
 
