@@ -1,0 +1,393 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { makeDaemonBody } from '../adapters/daemon-body.ts';
+import { makeSayVoice } from '../adapters/say-voice.ts';
+import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
+import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
+import { startTtsEndpoint } from '../adapters/tts-endpoint.ts';
+import type { Config } from '../config.ts';
+import { Conversation } from '../conversation/conversation.ts';
+import type { Stage, TurnEvent } from '../conversation/ports.ts';
+import { isRecord } from '../json.ts';
+import {
+  BeniVoiceProcess,
+  fetchSaidQuestion,
+  fetchTestConfig,
+  findFreePort,
+  makeCapturedLogs,
+  makeReplayRecorder,
+  makeTestTempDir,
+  ROOT,
+  textsOf,
+} from './support.ts';
+
+// End-to-end tests of the robot output against the oh-my-beni daemon in mock mode, started with
+// scripts/robot-daemon.sh: the daemon simulates its robot, and no real robot is contacted.
+// Recording proxies sit between beni-voice and the daemon, and between the daemon and
+// beni-voice's TTS endpoint.
+
+const QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
+const KEY_WORDS = ['agenda', 'aujourd'];
+
+/** The daemon routes of one robot turn: listening, thinking, the sway guard, speech, idle, exit. */
+const TURN_ROUTES = [
+  'POST /api/led/pixels',
+  'POST /api/led/pixels',
+  'POST /api/safety',
+  'GET /api/state',
+  'POST /api/led/preset',
+  'POST /api/voice/say',
+  'POST /api/led/preset',
+  'POST /api/led/preset',
+];
+
+const TEST_OPERATOR = { by: 'beni-voice-e2e' };
+
+interface RecordedRequest {
+  /** The method and path, such as "POST /api/safety". */
+  readonly route: string;
+  readonly authorization: string | null;
+  readonly body: unknown;
+}
+
+interface RecordingProxy {
+  readonly url: string;
+  readonly requests: RecordedRequest[];
+  close(): Promise<void>;
+}
+
+interface RobotTurn {
+  readonly shown: readonly TurnEvent[];
+  readonly logs: string;
+}
+
+let config: Config;
+let daemonUrl: string;
+let daemonRunDir: string;
+let daemonScriptEnv: Readonly<Record<string, string>>;
+/** Between beni-voice and the daemon. */
+let daemonProxy: RecordingProxy;
+/** Between the daemon and beni-voice's TTS endpoint. */
+let ttsProxy: RecordingProxy;
+let ttsPort: number;
+
+describe('the robot output, against the mock daemon', () => {
+  beforeAll(async () => {
+    config = await fetchTestConfig();
+    const daemonPort = await findFreePort();
+    do {
+      ttsPort = await findFreePort();
+    } while (ttsPort === daemonPort);
+    daemonUrl = `http://127.0.0.1:${String(daemonPort)}`;
+    daemonProxy = await startRecordingProxy(daemonUrl);
+    ttsProxy = await startRecordingProxy(`http://127.0.0.1:${String(ttsPort)}`);
+    daemonRunDir = makeTestTempDir();
+    daemonScriptEnv = {
+      BENI_DAEMON_RUN_DIR: daemonRunDir,
+      BENI_DAEMON_URL: daemonUrl,
+      BENI_TTS_PORT: new URL(ttsProxy.url).port,
+    };
+    runRobotDaemonScript('start');
+  });
+
+  afterAll(async () => {
+    runRobotDaemonScript('stop');
+    await Promise.all([daemonProxy.close(), ttsProxy.close()]);
+    rmSync(daemonRunDir, { recursive: true, force: true });
+  });
+
+  it("guards the sway, shows the phases on the LEDs and speaks with beni-voice's audio", async () => {
+    const before = await fetchDigest();
+    clearRecordedRequests();
+
+    const { shown, logs } = await runRobotTurn();
+
+    const answers = textsOf(shown, 'answer');
+    expect(answers).toHaveLength(1);
+    const answer = answers[0] ?? '';
+    for (const word of KEY_WORDS) {
+      expect(answer.toLowerCase()).toContain(word);
+    }
+    expect(problemsOf(shown)).toEqual([]);
+    expect(before).toMatchObject({ speech_body_sway: true });
+    expect(daemonProxy.requests.map((request) => request.route)).toEqual(TURN_ROUTES);
+    const [, , safety, , release, say, idle, exit] = daemonProxy.requests;
+    expect(safety?.body).toEqual({ speech_body_sway: false });
+    expect(release?.body).toEqual({ preset: 'auto' });
+    expect(say?.body).toEqual({ text: answer, provider: 'http' });
+    expect([idle?.body, exit?.body]).toEqual([{ preset: 'off' }, { preset: 'off' }]);
+    expect(ttsProxy.requests).toEqual([
+      {
+        route: 'POST /v1/audio/speech',
+        authorization: null,
+        body: { model: 'tts-1', voice: 'alloy', input: answer, response_format: 'wav' },
+      },
+    ]);
+    const timings = shown.find((event) => event.type === 'timings');
+    expect(timings?.type === 'timings' && timings.timings.synthesisMs).toBeGreaterThan(0);
+    expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
+    expect(await fetchDigest()).toMatchObject({
+      speech_body_sway: false,
+      led_preset: 'off',
+      led_locked: true,
+    });
+    expect(logs).toContain('"event":"tts_request"');
+    expect(logs).not.toContain('leds_failed');
+    expect(logs).not.toContain('speech_sway_request_failed');
+    const daemonLog = readFileSync(join(daemonRunDir, 'daemon.log'), 'utf8');
+    for (const word of KEY_WORDS) {
+      expect(logs.toLowerCase()).not.toContain(word);
+      expect(daemonLog.toLowerCase()).not.toContain(word);
+    }
+  });
+
+  it('reports that the paused robot refused to speak, and fetches no audio', async () => {
+    await postToDaemon('/api/estop', { ...TEST_OPERATOR, reason: 'the paused robot test' });
+    clearRecordedRequests();
+    let turn: RobotTurn;
+    try {
+      turn = await runRobotTurn();
+    } finally {
+      await postToDaemon('/api/resume', TEST_OPERATOR);
+    }
+
+    expect(problemsOf(turn.shown)).toEqual([
+      {
+        stage: 'robot',
+        message: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
+      },
+    ]);
+    expect(daemonProxy.requests.map((request) => request.route)).toEqual(TURN_ROUTES);
+    expect(ttsProxy.requests).toEqual([]);
+  });
+
+  it('runs as a command that turns the LEDs off at startup and on exit', async () => {
+    clearRecordedRequests();
+    const beniVoice = new BeniVoiceProcess({
+      BENI_OUTPUT: 'robot',
+      BENI_DAEMON_URL: daemonProxy.url,
+      BENI_TTS_PORT: String(ttsPort),
+    });
+
+    await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
+    const atStartup = daemonProxy.requests.map(describeRequest);
+    const ttsListeners = listListeningAddresses(ttsPort);
+    beniVoice.interrupt();
+
+    expect(await beniVoice.exited).toBe(0);
+    expect(beniVoice.stdout).toContain(
+      `Beni speaks through the robot, whose daemon is at ${daemonProxy.url}/.`,
+    );
+    expect(atStartup).toEqual(['POST /api/led/preset {"preset":"off"}']);
+    expect(ttsListeners).toEqual([`127.0.0.1:${String(ttsPort)}`]);
+    expect(daemonProxy.requests.map(describeRequest)).toEqual([
+      'POST /api/led/preset {"preset":"off"}',
+      'POST /api/led/preset {"preset":"off"}',
+    ]);
+    expect(listListeningAddresses(ttsPort)).toEqual([]);
+  });
+
+  it('refuses to start when the daemon is unreachable, and says how to start it', async () => {
+    const unreachable = `http://127.0.0.1:${String(await findFreePort())}`;
+    const beniVoice = new BeniVoiceProcess({
+      BENI_OUTPUT: 'robot',
+      BENI_DAEMON_URL: unreachable,
+      BENI_TTS_PORT: String(ttsPort),
+    });
+
+    expect(await beniVoice.exited).toBe(1);
+    expect(beniVoice.stderr).toContain(
+      `The robot is not ready, as its LEDs could not be turned off: the robot's daemon at ${unreachable}/ did not answer`,
+    );
+    expect(beniVoice.stderr).toContain('scripts/robot-daemon.sh start');
+    expect(beniVoice.stdout).not.toContain('Beni is ready');
+  });
+});
+
+/**
+ * One turn with the presenter's question, through every real adapter but the microphone, then
+ * the exit.
+ */
+async function runRobotTurn(): Promise<RobotTurn> {
+  const session = new AbortController();
+  const tempDir = makeTestTempDir();
+  const logs = makeCapturedLogs();
+  try {
+    const voice = makeSayVoice({ tempDir, signal: session.signal });
+    const said = await fetchSaidQuestion(voice, QUESTION, 'fr');
+    const shown: TurnEvent[] = [];
+    const conversation = new Conversation(
+      {
+        clock: SYSTEM_CLOCK,
+        recorder: makeReplayRecorder([said]),
+        transcriber: makeTranscriptionClient({
+          url: config.transcriptionUrl,
+          signal: session.signal,
+        }),
+        voices: [voice],
+        output: {
+          kind: 'robot',
+          body: makeDaemonBody({ url: daemonProxy.url, signal: session.signal }),
+        },
+        display: {
+          show: (event) => {
+            shown.push(event);
+          },
+        },
+        logger: logs.logger,
+      },
+      { language: 'fr' },
+    );
+    const tts = await startTtsEndpoint({
+      port: ttsPort,
+      renderSpeech: (text) => conversation.renderSpeech(text),
+      logger: logs.logger,
+    });
+    if (!tts.ok) {
+      throw new Error(`the TTS endpoint did not start: ${tts.error}`);
+    }
+    try {
+      await conversation.pushToTalk();
+      await conversation.pushToTalk();
+      // Exits as beni-voice does, which waits for the LED changes still in flight.
+      await conversation.shutdown();
+    } finally {
+      await tts.endpoint.close();
+    }
+    return { shown, logs: logs.text };
+  } finally {
+    session.abort();
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/** Runs the daemon script with the test's settings; a failure throws, failing the test. */
+function runRobotDaemonScript(command: 'start' | 'stop'): void {
+  const run = spawnSync(join(ROOT, 'scripts/robot-daemon.sh'), [command], {
+    cwd: ROOT,
+    env: { ...process.env, ...daemonScriptEnv },
+    encoding: 'utf8',
+  });
+  if (run.status !== 0) {
+    throw new Error(`scripts/robot-daemon.sh ${command} failed:\n${run.stdout}${run.stderr}`);
+  }
+}
+
+/** Records each request, then forwards it to target and passes its answer back. */
+async function startRecordingProxy(target: string): Promise<RecordingProxy> {
+  const requests: RecordedRequest[] = [];
+  const server = createServer((request, response) => {
+    forward(request, response, target, requests).catch((error: unknown) => {
+      response.writeHead(502).end(String(error));
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('the recording proxy has no port');
+  }
+  return {
+    url: `http://127.0.0.1:${String(address.port)}`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+        server.closeAllConnections();
+      }),
+  };
+}
+
+async function forward(
+  request: IncomingMessage,
+  response: ServerResponse,
+  target: string,
+  requests: RecordedRequest[],
+): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request as AsyncIterable<Buffer>) {
+    chunks.push(chunk);
+  }
+  const body = Buffer.concat(chunks).toString('utf8');
+  requests.push({
+    route: `${request.method ?? '?'} ${request.url ?? '?'}`,
+    authorization: request.headers.authorization ?? null,
+    body: body === '' ? null : (JSON.parse(body) as unknown),
+  });
+  const headers: Record<string, string> = {};
+  if (request.headers['content-type'] !== undefined) {
+    headers['Content-Type'] = request.headers['content-type'];
+  }
+  if (request.headers.authorization !== undefined) {
+    headers.Authorization = request.headers.authorization;
+  }
+  const answer = await fetch(new URL(request.url ?? '/', target), {
+    method: request.method ?? 'GET',
+    headers,
+    ...(body === '' ? {} : { body }),
+  });
+  const answerBody = Buffer.from(await answer.arrayBuffer());
+  response.writeHead(answer.status, {
+    'Content-Type': answer.headers.get('content-type') ?? 'application/octet-stream',
+  });
+  response.end(answerBody);
+}
+
+/** Empties both proxies' records, which cannot fail, so there is nothing to return. */
+function clearRecordedRequests(): void {
+  daemonProxy.requests.length = 0;
+  ttsProxy.requests.length = 0;
+}
+
+/** The daemon's digest of the robot's body state, read straight from the daemon. */
+async function fetchDigest(): Promise<Readonly<Record<string, unknown>>> {
+  const answer = await fetch(new URL('/api/state', daemonUrl));
+  let value: unknown = await answer.json();
+  for (const key of ['data', 'body_state', 'digest']) {
+    value = isRecord(value) ? value[key] : null;
+  }
+  if (!isRecord(value)) {
+    throw new Error('the mock daemon state has no body_state digest');
+  }
+  return value;
+}
+
+/** Sends a command straight to the mock daemon, as an operator would. */
+async function postToDaemon(path: string, body: object): Promise<void> {
+  const answer = await fetch(new URL(path, daemonUrl), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!answer.ok) {
+    throw new Error(`the mock daemon answered ${path} with HTTP ${String(answer.status)}`);
+  }
+}
+
+function describeRequest(request: RecordedRequest): string {
+  return `${request.route} ${JSON.stringify(request.body)}`;
+}
+
+function problemsOf(shown: readonly TurnEvent[]): { stage: Stage; message: string }[] {
+  return shown.flatMap((event) =>
+    event.type === 'problem' ? [{ stage: event.stage, message: event.message }] : [],
+  );
+}
+
+function listListeningAddresses(port: number): string[] {
+  const found = spawnSync('lsof', ['-nP', `-iTCP:${String(port)}`, '-sTCP:LISTEN', '-Fn'], {
+    encoding: 'utf8',
+  });
+  const addresses = found.stdout
+    .split('\n')
+    .filter((line) => line.startsWith('n'))
+    .map((line) => line.slice(1));
+  return [...new Set(addresses)].sort();
+}
