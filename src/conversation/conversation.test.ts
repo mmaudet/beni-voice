@@ -71,8 +71,8 @@ interface Script {
 
 interface FakeVoice {
   readonly name: string;
-  /** Why the voice cannot speak. */
-  readonly error?: string;
+  /** Why the voice cannot speak; an Error makes it throw, as no adapter should. */
+  readonly error?: string | Error;
   /** How long it takes, in clock milliseconds; durations.synthesis by default. */
   readonly durationMs?: number;
 }
@@ -248,6 +248,9 @@ function setUp(script: Script = {}): Beni {
           beni.voicesAsked.push(voice.name);
           beni.synthesized.push({ text, language });
           clock.advance(voice.durationMs ?? script.durations?.synthesis ?? 0);
+          if (voice.error instanceof Error) {
+            return Promise.reject(voice.error);
+          }
           if (voice.error !== undefined) {
             return Promise.resolve({ ok: false, error: voice.error });
           }
@@ -904,6 +907,19 @@ describe('the voice chain', () => {
       ],
       firstAudioMs: 10_300,
     });
+  });
+
+  it('counts a voice that throws as one that failed', async () => {
+    const beni = setUp({
+      voices: [{ name: 'gradium', error: new Error('socket hang up') }, { name: 'say' }],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'synthesis', message: 'gradium: socket hang up' },
+    ]);
   });
 
   it('leaves the answer in the terminal when every voice fails, and shows why', async () => {

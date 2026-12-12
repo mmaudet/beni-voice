@@ -398,7 +398,7 @@ export class Conversation {
     const attempts: SynthesisAttempt[] = [];
     for (const voice of this.#ports.voices) {
       const started = this.#ports.clock.now();
-      const speech = await voice.synthesize(text, this.#settings.language);
+      const speech = await this.#askTheVoice(voice, text);
       const durationMs = computeDurationMs(started, this.#ports.clock.now());
       attempts.push({ voice: voice.name, durationMs, succeeded: speech.ok });
       if (speech.ok) {
@@ -407,6 +407,15 @@ export class Conversation {
       this.#reportProblem('synthesis', `${voice.name}: ${speech.error}`);
     }
     return { wav: null, attempts };
+  }
+
+  /** A voice that throws breaks its contract, but the next voice must still get its turn. */
+  async #askTheVoice(voice: VoiceProvider, text: string): Promise<Synthesis> {
+    try {
+      return await voice.synthesize(text, this.#settings.language);
+    } catch (error: unknown) {
+      return { ok: false, error: describeError(error) };
+    }
   }
 
   /**
