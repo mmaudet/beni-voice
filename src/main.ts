@@ -7,19 +7,31 @@ import { fileURLToPath } from 'node:url';
 import { makeDaemonBody } from './adapters/daemon-body.ts';
 import { makeFfmpegRecorder } from './adapters/ffmpeg-recorder.ts';
 import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
+import { makeGradiumVoice } from './adapters/gradium-voice.ts';
 import { type AppLogger, makeJsonLogger } from './adapters/json-logger.ts';
-import { describeAddCommand, fetchKeychainSecret, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
+import {
+  describeAddCommand,
+  fetchKeychainSecret,
+  GRADIUM_API_KEY_ITEM,
+  type KeychainItem,
+  LLM_API_KEY_ITEM,
+} from './adapters/keychain.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { makeSayVoice } from './adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
-import { fetchConfig, type OutputSettings } from './config.ts';
+import {
+  fetchConfig,
+  type OutputSettings,
+  type VoiceProviderName,
+  type VoiceSettings,
+} from './config.ts';
 import { makeChatBrain } from './conversation/chat-brain.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
-import type { OutputTarget } from './conversation/ports.ts';
+import type { OutputTarget, VoiceProvider } from './conversation/ports.ts';
 import { describeError } from './errors.ts';
 import { findStartupProblems } from './startup.ts';
 
@@ -27,6 +39,11 @@ const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.me
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
 /** Past this, Beni apologizes rather than keep the presenter waiting. */
 const LLM_TIMEOUT_MS = 8_000;
+/**
+ * Gradium renders three short sentences, Beni's longest answer, in about 5.5 s. The robot's daemon
+ * waits 15 s for the audio of an answer, which leaves say the time to speak instead.
+ */
+const GRADIUM_TIMEOUT_MS = 10_000;
 
 async function main(): Promise<number> {
   const loaded = await fetchConfig(CONFIG_PATH, process.env);
@@ -42,7 +59,7 @@ async function main(): Promise<number> {
   if (!apiKey.ok) {
     process.stderr.write(
       `The key to the language model's API could not be read from the Keychain: ${apiKey.error}\n` +
-        `Add it with this command, which prompts for the key: ${describeAddCommand(LLM_API_KEY_ITEM)}\n`,
+        describeHowToAddKey(LLM_API_KEY_ITEM),
     );
     return 1;
   }
@@ -51,10 +68,31 @@ async function main(): Promise<number> {
     apiKey: apiKey.secret,
     timeoutMs: LLM_TIMEOUT_MS,
   });
+  const gradiumKey = config.voices.order.includes('gradium')
+    ? await fetchKeychainSecret(GRADIUM_API_KEY_ITEM, session.signal)
+    : null;
+  if (gradiumKey !== null && !gradiumKey.ok) {
+    process.stderr.write(
+      `Gradium is off, as its key could not be read from the Keychain: ${gradiumKey.error}\n` +
+        describeHowToAddKey(GRADIUM_API_KEY_ITEM),
+    );
+  }
   const tempDir = mkdtempSync(join(tmpdir(), 'beni-voice-'));
   process.on('exit', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
+  const voices = makeVoices(config.voices, {
+    gradiumKey: gradiumKey?.ok ? gradiumKey.secret : null,
+    tempDir,
+    signal: session.signal,
+  });
+  if (voices.length === 0) {
+    process.stderr.write(
+      'beni-voice has no voice left to speak with. Add the Gradium key, or add "say" to ' +
+        'voices.order in beni-voice.config.json.\n',
+    );
+    return 1;
+  }
 
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
@@ -71,7 +109,7 @@ async function main(): Promise<number> {
         signal: session.signal,
       }),
       brain: makeChatBrain(chatModel, config.language),
-      voices: [makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal })],
+      voices,
       output,
       display,
       logger,
@@ -81,7 +119,7 @@ async function main(): Promise<number> {
 
   const robotChecks = config.output.kind === 'robot' ? ", the robot's daemon" : '';
   process.stdout.write(
-    `Checking ffmpeg, the voice, the transcription service, the language model${robotChecks} ` +
+    `Checking ffmpeg, the voices, the transcription service, the language model${robotChecks} ` +
       'and the microphone…\n',
   );
   // The daemon fetches the audio of what Beni says from this endpoint, served by the conversation.
@@ -112,6 +150,7 @@ async function main(): Promise<number> {
 
   process.stdout.write(
     `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
+      `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
       `${describeOutput(config.output)}\n`,
   );
   display.show({ type: 'phase', phase: 'idle' });
@@ -122,6 +161,40 @@ async function main(): Promise<number> {
   session.abort();
   process.stdout.write('\nBye.\n');
   return 0;
+}
+
+/** The command to add a key, which prompts for it so that it stays out of the shell's history. */
+function describeHowToAddKey(item: KeychainItem): string {
+  return `Add it with this command, which prompts for the key: ${describeAddCommand(item)}\n`;
+}
+
+interface VoiceDependencies {
+  /** Gradium's key, or null to leave Gradium out of the chain. */
+  readonly gradiumKey: string | null;
+  readonly tempDir: string;
+  readonly signal: AbortSignal;
+}
+
+/** The voice chain, in the order of the settings. */
+function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): VoiceProvider[] {
+  const { gradiumKey, tempDir, signal } = dependencies;
+  const makers: Record<VoiceProviderName, () => VoiceProvider | null> = {
+    gradium: () =>
+      gradiumKey === null
+        ? null
+        : makeGradiumVoice({
+            url: settings.gradiumUrl,
+            apiKey: gradiumKey,
+            voices: settings.gradium,
+            timeoutMs: GRADIUM_TIMEOUT_MS,
+            signal,
+          }),
+    say: () => makeSayVoice({ voices: settings.say, tempDir, signal }),
+  };
+  return settings.order.flatMap((provider) => {
+    const voice = makers[provider]();
+    return voice === null ? [] : [voice];
+  });
 }
 
 function makeOutputTarget(settings: OutputSettings, signal: AbortSignal): OutputTarget {

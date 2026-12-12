@@ -52,7 +52,7 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
   }
 
   const voice = config.voices.say[config.language];
-  if (!(await hasSayVoice(voice, signal))) {
+  if (config.voices.order.includes('say') && !(await hasSayVoice(voice, signal))) {
     problems.push(
       `The macOS voice ${voice} is not installed. Add it in System Settings > Accessibility > ` +
         'Spoken Content > System voice > Manage Voices, or choose an installed one in ' +

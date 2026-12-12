@@ -9,6 +9,9 @@ export interface KeychainItem {
 /** Where the key to the language model's API is kept. */
 export const LLM_API_KEY_ITEM: KeychainItem = { service: 'beni-voice', account: 'ai.linagora.com' };
 
+/** Where the key to Gradium's text-to-speech API is kept. */
+export const GRADIUM_API_KEY_ITEM: KeychainItem = { service: 'beni-voice', account: 'gradium.ai' };
+
 export type KeychainSecret =
   { readonly ok: true; readonly secret: string } | { readonly ok: false; readonly error: string };
 

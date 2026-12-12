@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { inject } from 'vitest';
 
 import { makeJsonLogger } from '../adapters/json-logger.ts';
+import { fetchKeychainSecret, GRADIUM_API_KEY_ITEM } from '../adapters/keychain.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { Brain, Logger, Recorder, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
@@ -37,6 +38,17 @@ export async function fetchTestConfig(): Promise<Config> {
     throw new Error(loaded.errors.join('\n'));
   }
   return loaded.config;
+}
+
+/** Gradium's key from the Keychain, for the tests that pay for its voice. */
+export async function fetchGradiumKey(): Promise<string> {
+  const session = new AbortController();
+  const secret = await fetchKeychainSecret(GRADIUM_API_KEY_ITEM, session.signal);
+  session.abort();
+  if (!secret.ok) {
+    throw new Error(`this test needs Gradium's key in the Keychain: ${secret.error}`);
+  }
+  return secret.secret;
 }
 
 /** A brain that says the question back, for the tests of the voice chain around the brain. */
@@ -110,8 +122,8 @@ export function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): 
 
 /**
  * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
- * on the Mac and uses the tests' transcription service unless env says otherwise, whatever the
- * config file says.
+ * on the Mac with say only, and uses the tests' transcription service, unless env says
+ * otherwise, whatever the config file says. Only the tests of Gradium pay for its voice.
  */
 export class BeniVoiceProcess {
   readonly exited: Promise<number | null>;
@@ -128,6 +140,7 @@ export class BeniVoiceProcess {
         ...SILENT_PLAYBACK,
         BENI_LOG_LEVEL: 'info',
         BENI_OUTPUT: 'mac',
+        BENI_VOICES: 'say',
         BENI_TRANSCRIPTION_URL: inject('transcriptionUrl'),
         ...env,
       },
