@@ -1,7 +1,7 @@
 import { APIConnectionTimeoutError, APIError, OpenAI } from 'openai';
 
 import type { ChatModel, ChatReply } from '../conversation/ports.ts';
-import { describeError } from '../errors.ts';
+import { describeError, describeTimeout } from '../errors.ts';
 
 /** Beni answers in one to three short sentences; this only stops an answer that runs away. */
 const MAX_ANSWER_TOKENS = 300;
@@ -92,7 +92,7 @@ function fetchWithSentHeadersOnly(
 /** Why a request failed, without the parts of the key that a proxy such as LiteLLM echoes. */
 function describeApiError(error: unknown, timeoutMs: number): string {
   if (error instanceof APIConnectionTimeoutError) {
-    return `the model did not answer within ${String(timeoutMs / 1000)} s`;
+    return `the model ${describeTimeout(timeoutMs)}`;
   }
   const message = error instanceof APIError ? error.message : describeError(error);
   return message.replace(/sk-[^\s,]*/g, 'sk-…').replace(/\b[0-9a-f]{64}\b/g, '…');

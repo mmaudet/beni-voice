@@ -1,7 +1,7 @@
 import { isPlayableWav } from '../audio/wav.ts';
 import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type { Synthesis, VoiceProvider } from '../conversation/ports.ts';
-import { describeError } from '../errors.ts';
+import { describeError, describeTimeout } from '../errors.ts';
 import { isRecord } from '../json.ts';
 import { isSuccess, makeServiceUrl, readJson } from './http.ts';
 
@@ -58,7 +58,7 @@ export function makeGradiumVoice(options: GradiumVoiceOptions): VoiceProvider {
         return {
           ok: false,
           error: timedOut
-            ? `Gradium did not answer within ${String(options.timeoutMs / 1000)} s`
+            ? `Gradium ${describeTimeout(options.timeoutMs)}`
             : `Gradium did not answer: ${describeError(error)}`,
         };
       }
