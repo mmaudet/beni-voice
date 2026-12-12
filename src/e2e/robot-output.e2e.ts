@@ -16,6 +16,7 @@ import type { Stage, TurnEvent } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import {
   BeniVoiceProcess,
+  ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
   findFreePort,
@@ -260,6 +261,7 @@ async function runRobotTurn(): Promise<RobotTurn> {
           url: config.transcriptionUrl,
           signal: session.signal,
         }),
+        brain: ECHO_BRAIN,
         voices: [voice],
         output: {
           kind: 'robot',

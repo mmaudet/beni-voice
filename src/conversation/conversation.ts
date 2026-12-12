@@ -3,8 +3,11 @@ import { hasWords } from '../text.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
+  Answer,
+  Brain,
   Clock,
   Display,
+  Exchange,
   LedColor,
   Logger,
   OutputTarget,
@@ -25,6 +28,7 @@ export interface ConversationPorts {
   readonly clock: Clock;
   readonly recorder: Recorder;
   readonly transcriber: Transcriber;
+  readonly brain: Brain;
   /** The voice provider chain, tried in order. */
   readonly voices: readonly VoiceProvider[];
   readonly output: OutputTarget;
@@ -40,13 +44,24 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   idle: ['opening'],
   opening: ['listening', 'idle'],
   listening: ['transcribing'],
-  transcribing: ['speaking'],
+  transcribing: ['thinking', 'speaking'],
+  thinking: ['speaking'],
   speaking: ['idle'],
 };
 
 interface Heard {
   readonly text: string;
   readonly transcriptionMs: number | null;
+}
+
+/** How a turn went, for the logs. */
+type Outcome = 'answered' | 'apologized' | 'not-understood';
+
+/** What Beni will say, and how long the brain took to come up with it. */
+interface Thought {
+  readonly text: string;
+  readonly outcome: Outcome;
+  readonly thinkingMs: number | null;
 }
 
 interface Spoken {
@@ -60,15 +75,16 @@ const NOTHING_SPOKEN: Spoken = { synthesisMs: null, firstAudioAt: null };
 type LedState = LedColor | 'released' | 'off';
 
 /**
- * The robot's LEDs in each phase: blue while listening, amber while thinking, off at idle. While
- * Beni speaks they are released to the daemon, once the sway guard lets Beni speak; null leaves
- * them as they are.
+ * The robot's LEDs in each phase: blue while listening, amber from the end of the question until
+ * Beni speaks, off at idle. While Beni speaks they are released to the daemon, once the sway
+ * guard lets Beni speak; null leaves them as they are.
  */
 const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   idle: 'off',
   opening: null,
   listening: 'blue',
   transcribing: 'amber',
+  thinking: null,
   speaking: null,
 };
 
@@ -87,6 +103,8 @@ export class Conversation {
   #robotUtterance: RobotUtterance | null = null;
   /** The robot's LED changes, in order. Only its speech and the exit wait for them. */
   #ledChanges: Promise<void> = Promise.resolve();
+  /** The session's answered questions, in memory only, which the brain answers in the light of. */
+  readonly #history: Exchange[] = [];
 
   constructor(ports: ConversationPorts, settings: ConversationSettings) {
     this.#ports = ports;
@@ -189,28 +207,61 @@ export class Conversation {
     this.#enter('transcribing');
     const heard = await this.#transcribe(recording);
     this.#show({ type: 'heard', text: heard.text });
-    const understood = hasWords(heard.text);
-    const answer = understood ? heard.text : SPOKEN_MESSAGES[this.#settings.language].notUnderstood;
-    this.#show({ type: 'answer', text: answer });
+    const thought: Thought = hasWords(heard.text)
+      ? await this.#think(heard.text)
+      : {
+          text: SPOKEN_MESSAGES[this.#settings.language].notUnderstood,
+          outcome: 'not-understood',
+          thinkingMs: null,
+        };
+    this.#show({ type: 'answer', text: thought.text });
     this.#enter('speaking');
     const { output } = this.#ports;
     const spoken =
       output.kind === 'mac'
-        ? await this.#speakOnTheMac(answer, output.speaker)
-        : await this.#speakThroughTheRobot(answer, output.body);
+        ? await this.#speakOnTheMac(thought.text, output.speaker)
+        : await this.#speakThroughTheRobot(thought.text, output.body);
     const timings: TurnTimings = {
       recordingMs: computeDurationMs(this.#listeningSince, endOfQuestion),
       transcriptionMs: heard.transcriptionMs,
+      thinkingMs: thought.thinkingMs,
       synthesisMs: spoken.synthesisMs,
       firstAudioMs:
         spoken.firstAudioAt === null ? null : computeDurationMs(endOfQuestion, spoken.firstAudioAt),
     };
     this.#show({ type: 'timings', timings });
-    this.#ports.logger.info('turn', {
-      outcome: understood ? 'echoed' : 'not-understood',
-      ...timings,
-    });
+    this.#ports.logger.info('turn', { outcome: thought.outcome, ...timings });
     this.#enter('idle');
+  }
+
+  /**
+   * Asks the brain; when it cannot answer, Beni apologizes and the turn goes on. A question left
+   * unanswered stays out of the history, so the brain never sees one.
+   */
+  async #think(question: string): Promise<Thought> {
+    this.#enter('thinking');
+    const started = this.#ports.clock.now();
+    const answer = await this.#askTheBrain(question);
+    const thinkingMs = computeDurationMs(started, this.#ports.clock.now());
+    if (!answer.ok) {
+      this.#reportProblem('thinking', answer.error);
+      return {
+        text: SPOKEN_MESSAGES[this.#settings.language].apology,
+        outcome: 'apologized',
+        thinkingMs,
+      };
+    }
+    this.#history.push({ question, answer: answer.text });
+    return { text: answer.text, outcome: 'answered', thinkingMs };
+  }
+
+  /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
+  async #askTheBrain(question: string): Promise<Answer> {
+    try {
+      return await this.#ports.brain.answer(question, this.#history);
+    } catch (error: unknown) {
+      return { ok: false, error: describeError(error) };
+    }
   }
 
   /** Returns what Beni heard, empty when the question could not be transcribed. */

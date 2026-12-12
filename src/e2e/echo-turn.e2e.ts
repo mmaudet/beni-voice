@@ -13,6 +13,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
   BeniVoiceProcess,
+  ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
   findFreePort,
@@ -42,8 +43,9 @@ const QUESTIONS: readonly {
   { language: 'en', question: 'What is on my calendar today?', keyWords: ['calendar', 'today'] },
 ];
 
+/** Beni thinks only when it understood the question, which it may not with the room's sound. */
 const TIMINGS_LINE =
-  /recording \d+\.\d\d s · transcription \d+\.\d\d s · synthesis \d+\.\d\d s · first audio \d+\.\d\d s/;
+  /recording \d+\.\d\d s · transcription \d+\.\d\d s · thinking (\d+\.\d\d s|n\/a) · synthesis \d+\.\d\d s · first audio \d+\.\d\d s/;
 
 let config: Config;
 
@@ -72,6 +74,7 @@ describe.each(QUESTIONS)(
               url: config.transcriptionUrl,
               signal: session.signal,
             }),
+            brain: ECHO_BRAIN,
             voices: [voice],
             output: {
               kind: 'mac',

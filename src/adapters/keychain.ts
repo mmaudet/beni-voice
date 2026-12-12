@@ -1,0 +1,49 @@
+import { type ProcessOptions, type ProcessResult, runProcess } from './processes.ts';
+
+/** A password item of the Keychain. */
+export interface KeychainItem {
+  readonly service: string;
+  readonly account: string;
+}
+
+/** Where the key to the language model's API is kept. */
+export const LLM_API_KEY_ITEM: KeychainItem = { service: 'beni-voice', account: 'ai.linagora.com' };
+
+export type KeychainSecret =
+  { readonly ok: true; readonly secret: string } | { readonly ok: false; readonly error: string };
+
+/** Runs a command to completion, as runProcess does. */
+export type RunCommand = (
+  command: string,
+  args: readonly string[],
+  options: ProcessOptions,
+) => Promise<ProcessResult>;
+
+/**
+ * Reads an item's password with the security command. The secret is only returned: it must never
+ * reach a log, an error message or the terminal.
+ */
+export async function fetchKeychainSecret(
+  item: KeychainItem,
+  signal: AbortSignal,
+  run: RunCommand = runProcess,
+): Promise<KeychainSecret> {
+  const found = await run(
+    'security',
+    ['find-generic-password', '-s', item.service, '-a', item.account, '-w'],
+    { signal },
+  );
+  if (!found.ok) {
+    return { ok: false, error: found.error };
+  }
+  const secret = found.stdout.toString('utf8').replace(/\r?\n$/, '');
+  return secret === '' ? { ok: false, error: 'the password is empty' } : { ok: true, secret };
+}
+
+/**
+ * The command that stores an item's password, or replaces it. It prompts for the password, which
+ * so stays out of the shell history.
+ */
+export function describeAddCommand(item: KeychainItem): string {
+  return `security add-generic-password -U -s ${item.service} -a ${item.account} -w`;
+}

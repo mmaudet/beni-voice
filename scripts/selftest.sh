@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Integration self-test of beni-voice against real local services.
-# It needs no robot, no Twake account and no API key.
+# Integration self-test of beni-voice against real local services and the language model's API.
+# It needs no robot and no Twake account, but it needs the language model's key in the Keychain.
 #
 # Checks so far, on the transcription service:
 #   - it starts, listens on 127.0.0.1 only and transcribes a French and an English question
@@ -17,7 +17,9 @@
 #   - it stops the daemon.
 # Then the assistant's end-to-end tests (npm run e2e) run against this service, the robot ones
 # against the mock daemon: the sway guard, a French question said back through the daemon, and
-# the daemon's request to beni-voice's TTS endpoint in its contract format.
+# the daemon's request to beni-voice's TTS endpoint in its contract format. The answer ones call
+# the language model's real API: Beni's persona, a follow-up in one session, and the startup
+# checks of the key and the model.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

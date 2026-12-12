@@ -1,12 +1,14 @@
 import type { SessionLanguage } from './language.ts';
 
-export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'speaking';
+export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
-export type Stage = 'recording' | 'transcription' | 'synthesis' | 'playback' | 'robot';
+export type Stage = 'recording' | 'transcription' | 'thinking' | 'synthesis' | 'playback' | 'robot';
 
 export interface TurnTimings {
   readonly recordingMs: number;
   readonly transcriptionMs: number | null;
+  /** How long the brain took to answer; null when Beni did not understand the question. */
+  readonly thinkingMs: number | null;
   readonly synthesisMs: number | null;
   /**
    * From the end of the recording to the moment the answer's audio is handed to the speaker, or
@@ -57,6 +59,36 @@ export interface Transcriber {
   /** Asks the service to keep its model fast until the next transcription, when it can. */
   keepWarm(): Promise<WarmPeriod>;
   transcribe(wav: Uint8Array, language: SessionLanguage): Promise<Transcription>;
+}
+
+/** One message of a chat with a language model. */
+export interface ChatMessage {
+  readonly role: 'system' | 'user' | 'assistant';
+  readonly content: string;
+}
+
+export type ChatReply =
+  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
+
+/** A language model to chat with, such as Qwen behind an OpenAI-compatible API. */
+export interface ChatModel {
+  /** Returns the assistant's next message after these ones. */
+  complete(messages: readonly ChatMessage[]): Promise<ChatReply>;
+}
+
+export type Answer =
+  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
+
+/** A question of the session, and Beni's answer to it. */
+export interface Exchange {
+  readonly question: string;
+  readonly answer: string;
+}
+
+/** What answers the presenter's questions, text in and text out, in the session's language. */
+export interface Brain {
+  /** Answers a question, in the light of the session's earlier exchanges, oldest first. */
+  answer(question: string, history: readonly Exchange[]): Promise<Answer>;
 }
 
 export type Synthesis =
