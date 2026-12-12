@@ -4,6 +4,7 @@ import io
 import subprocess
 import time
 import wave
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,8 +13,10 @@ import numpy as np
 import numpy.typing as npt
 from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError
-from parakeet_mlx import BaseParakeet, from_pretrained
+from parakeet_mlx import AlignedResult, BaseParakeet, from_pretrained
 from parakeet_mlx.audio import get_logmel
+
+from beni_transcription.primer import Primer, render_primers
 
 MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
 # Pinned, so that a change to the model upstream cannot change transcriptions unnoticed.
@@ -45,12 +48,17 @@ class Transcript:
 class Engine:
     """Turns audio into text. Call it from one thread at a time."""
 
-    def __init__(self, model: BaseParakeet) -> None:
+    def __init__(self, model: BaseParakeet, primers: Mapping[str, Primer]) -> None:
+        """primers holds the primer of each language that has one, by ISO 639-1 code."""
         self._model = model
         self._sample_rate: int = model.preprocessor_config.sample_rate
+        self._primers = primers
 
-    def transcribe(self, audio: bytes) -> Transcript:
-        """Raises AudioError when the file cannot be decoded, holds no samples or is too long."""
+    def transcribe(self, audio: bytes, language: str | None) -> Transcript:
+        """Transcribes the audio, after the primer of the language if it has one.
+
+        Raises AudioError when the file cannot be decoded, holds no samples or is too long.
+        """
         started = time.perf_counter()
         samples = decode_audio(audio, self._sample_rate)
         decoded = time.perf_counter()
@@ -59,7 +67,13 @@ class Engine:
             raise AudioError("the audio contains no samples")
         if seconds > MAX_AUDIO_SECONDS:
             raise AudioError(f"the audio lasts {seconds:.0f} s; the limit is {MAX_AUDIO_SECONDS} s")
-        text = self._infer(samples) if seconds >= MIN_SPEECH_SECONDS else ""
+        primer = None if language is None else self._primers.get(language)
+        if seconds < MIN_SPEECH_SECONDS:
+            text = ""
+        elif primer is None:
+            text = self._infer(samples)
+        else:
+            text = primer.strip(self._generate(primer.precede(samples)).tokens)
         finished = time.perf_counter()
         return Transcript(
             text=text,
@@ -77,17 +91,21 @@ class Engine:
         self._infer(np.zeros(round(self._sample_rate * seconds), dtype=np.int16))
 
     def _infer(self, samples: npt.NDArray[np.int16]) -> str:
+        text: str = self._generate(samples).text
+        return text.strip()
+
+    def _generate(self, samples: npt.NDArray[np.int16]) -> AlignedResult:
         audio = mx.array(samples).astype(mx.float32) / 32768.0
         mel = get_logmel(audio, self._model.preprocessor_config)
-        text: str = self._model.generate(mel)[0].text
-        return text.strip()
+        return self._model.generate(mel)[0]
 
 
 def load_engine() -> Engine:
-    """Loads the model from the local Hugging Face cache, offline, and warms it up."""
+    """Loads the model offline from the local Hugging Face cache, renders the primers, warms up."""
     # Given a directory, from_pretrained reads local files; given a model id, it would query the
     # Hugging Face Hub on every start.
-    engine = Engine(from_pretrained(str(_cached_model_dir())))
+    model = from_pretrained(str(_cached_model_dir()))
+    engine = Engine(model, render_primers(model.preprocessor_config.sample_rate))
     engine.warm_up()
     return engine
 

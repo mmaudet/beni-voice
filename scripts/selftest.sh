@@ -4,8 +4,8 @@
 # both keys in the Keychain, and mcp-twake-ai logged in to Twake.
 #
 # Checks so far, on the transcription service:
-#   - it starts, listens on 127.0.0.1 only and transcribes a French and an English question
-#     spoken by macOS `say`;
+#   - it starts, listens on 127.0.0.1 only and transcribes two French questions, one as short
+#     as "Qui es-tu ?", and an English one, spoken by macOS `say`;
 #   - once warm, it transcribes the French question well under a second;
 #   - its warm route opens a warm period, which a transcription ends;
 #   - after 15 s of idle, the French question asked during a warm period is transcribed in
@@ -44,6 +44,8 @@ FAILURES=0
 # Spoken questions, with the words their transcript must contain and the service log must not.
 FRENCH_QUESTION="Qu'est-ce que j'ai à l'agenda aujourd'hui ?"
 FRENCH_KEY_WORDS=(agenda aujourd)
+SHORT_FRENCH_QUESTION="Qui es-tu ?"
+SHORT_FRENCH_KEY_WORDS=("qui es-tu")
 ENGLISH_QUESTION="What is on my calendar today?"
 ENGLISH_KEY_WORDS=(calendar today)
 WARM_BUDGET_SECONDS=0.5
@@ -87,6 +89,7 @@ require() {
 
 make_question_audio() {
   say -v Thomas --data-format=LEI16@16000 -o "$WORK/french.wav" "$FRENCH_QUESTION"
+  say -v Thomas --data-format=LEI16@16000 -o "$WORK/short-french.wav" "$SHORT_FRENCH_QUESTION"
   say -v Samantha --data-format=LEI16@16000 -o "$WORK/english.wav" "$ENGLISH_QUESTION"
 }
 
@@ -277,7 +280,7 @@ check_assistant_end_to_end() {
 
 check_log_has_no_transcript() {
   local word
-  for word in "${FRENCH_KEY_WORDS[@]}" "${ENGLISH_KEY_WORDS[@]}"; do
+  for word in "${FRENCH_KEY_WORDS[@]}" "${SHORT_FRENCH_KEY_WORDS[@]}" "${ENGLISH_KEY_WORDS[@]}"; do
     if grep -qi -e "$word" "$WORK/transcription.log"; then
       fail "the service log contains transcript text"
       return
@@ -292,6 +295,8 @@ main() {
   start_transcription_service || exit 1
   check_listens_on_loopback_only
   check_transcript "a French question" "$WORK/french.wav" fr "${FRENCH_KEY_WORDS[@]}"
+  check_transcript "a short French question" "$WORK/short-french.wav" fr \
+    "${SHORT_FRENCH_KEY_WORDS[@]}"
   check_transcript "an English question" "$WORK/english.wav" en "${ENGLISH_KEY_WORDS[@]}"
   check_warm_latency
   check_warm_route

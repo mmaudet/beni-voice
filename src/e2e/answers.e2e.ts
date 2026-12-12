@@ -40,8 +40,7 @@ beforeAll(async () => {
   apiKey = await fetchLlmKey();
 });
 
-// The transcription service cannot be told the language, so a question as short as "Qui es-tu ?"
-// may be heard as English: the answers are checked on the exact questions, at the brain.
+// The answers are checked on the exact questions, at the brain, so that they test the model alone.
 describe("Beni's answers from the real language model", () => {
   it('say who Beni is in French, with "vous"', async () => {
     const answer = await fetchBrainAnswer('fr', 'Qui es-tu ?');
