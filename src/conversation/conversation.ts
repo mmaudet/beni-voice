@@ -3,6 +3,7 @@ import { hasWords } from '../text.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
+  Answer,
   Brain,
   Clock,
   Display,
@@ -233,13 +234,22 @@ export class Conversation {
    */
   async #think(question: string): Promise<Thought> {
     this.#enter('thinking');
-    const answer = await this.#ports.brain.answer(question, this.#history);
+    const answer = await this.#askTheBrain(question);
     if (!answer.ok) {
       this.#reportProblem('thinking', answer.error);
       return { text: SPOKEN_MESSAGES[this.#settings.language].apology, outcome: 'apologized' };
     }
     this.#history.push({ question, answer: answer.text });
     return { text: answer.text, outcome: 'answered' };
+  }
+
+  /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
+  async #askTheBrain(question: string): Promise<Answer> {
+    try {
+      return await this.#ports.brain.answer(question, this.#history);
+    } catch (error: unknown) {
+      return { ok: false, error: describeError(error) };
+    }
   }
 
   /** Returns what Beni heard, empty when the question could not be transcribed. */

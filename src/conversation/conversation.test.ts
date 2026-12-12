@@ -47,8 +47,11 @@ interface Script {
   readonly questions?: readonly string[];
   /** The transcription waits for this promise, to hold a turn in the transcribing phase. */
   readonly transcriptionGate?: Promise<unknown>;
-  /** The chat model's replies, in turn; without one, it says the last question back. */
-  readonly chatReplies?: readonly ChatReply[];
+  /**
+   * The chat model's replies, in turn; an Error makes it throw, as no adapter should. Without one,
+   * it says the last question back.
+   */
+  readonly chatReplies?: readonly (ChatReply | Error)[];
   readonly voiceError?: string;
   readonly playbackError?: string;
   /** Where Beni speaks; on the robot, its body is a fake of the daemon. */
@@ -176,8 +179,8 @@ function setUp(script: Script = {}): Beni {
   const chatModel: ChatModel = {
     complete: (messages) => {
       beni.chatRequests.push(messages);
-      const parrot: ChatReply = { ok: true, text: messages.at(-1)?.content ?? '' };
-      return Promise.resolve(chatReplies.shift() ?? parrot);
+      const reply = chatReplies.shift() ?? { ok: true, text: messages.at(-1)?.content ?? '' };
+      return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
     },
   };
   const conversation = new Conversation(
@@ -377,6 +380,23 @@ describe('a chat model that fails', () => {
     expect(beni.played).toEqual(['Désolé, je ne peux pas vous répondre pour le moment.']);
     expect(problemsOf(beni)).toEqual([
       { type: 'problem', stage: 'thinking', message: 'the model answered without words' },
+    ]);
+  });
+
+  it('has Beni apologize when the brain throws, and the next question gets an answer', async () => {
+    const beni = setUp({
+      chatReplies: [new Error('socket hang up'), { ok: true, text: 'Je suis Beni.' }],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Désolé, je ne peux pas vous répondre pour le moment.',
+      'Je suis Beni.',
+    ]);
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'thinking', message: 'socket hang up' },
     ]);
   });
 });
