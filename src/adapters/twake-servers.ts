@@ -42,8 +42,14 @@ export const TWAKE_CALENDAR: TwakeService = {
   serverName: 'twake-dav',
 };
 
+export const TWAKE_MAIL: TwakeService = {
+  displayName: 'Twake Mail',
+  launcherName: 'mail',
+  serverName: 'twake-mail',
+};
+
 /** The services whose servers start with beni-voice. */
-export const TWAKE_SERVICES: readonly TwakeService[] = [TWAKE_CALENDAR];
+export const TWAKE_SERVICES: readonly TwakeService[] = [TWAKE_CALENDAR, TWAKE_MAIL];
 
 /** The command that starts the service's server, as the presenter would type it. */
 export function describeTwakeCommand(service: TwakeService): string {

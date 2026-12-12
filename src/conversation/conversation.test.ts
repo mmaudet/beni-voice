@@ -99,11 +99,28 @@ const CALENDAR_CATALOGUE: readonly ToolDescription[] = [
   makeToolDescription('delete_event', false),
 ];
 
+/** Twake Mail's tools as its server lists them, writes included. */
+const MAIL_CATALOGUE: readonly ToolDescription[] = [
+  makeToolDescription('search_emails', true),
+  makeToolDescription('get_email', true),
+  makeToolDescription('get_thread', true),
+  makeToolDescription('get_thread_emails', true),
+  makeToolDescription('list_mailboxes', true),
+  makeToolDescription('get_attachments', true),
+  makeToolDescription('mark_as_read', false),
+  makeToolDescription('send_email', false),
+];
+
 const OFFERED_TOOLS = [
   'twake-dav__get_todays_schedule',
   'twake-dav__get_events_in_range',
   'twake-dav__get_next_event',
   'twake-dav__search_events',
+  'twake-mail__search_emails',
+  'twake-mail__get_email',
+  'twake-mail__get_thread',
+  'twake-mail__get_thread_emails',
+  'twake-mail__list_mailboxes',
 ];
 
 function makeToolDescription(name: string, readOnly: boolean): ToolDescription {
@@ -274,7 +291,10 @@ function setUp(script: Script = {}): Beni {
       );
     },
   });
-  const servers = [makeToolServer('twake-dav', CALENDAR_CATALOGUE)];
+  const servers = [
+    makeToolServer('twake-dav', CALENDAR_CATALOGUE),
+    makeToolServer('twake-mail', MAIL_CATALOGUE),
+  ];
   const conversation = new Conversation(
     {
       clock,
@@ -489,11 +509,37 @@ describe('the tools of the Twake services', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 
+  it('answer a question about mail with the calls that its server runs', async () => {
+    const beni = setUp({
+      questions: ['Est-ce que j’ai des mails importants non lus ?'],
+      chatReplies: [
+        callingTool('twake-mail__list_mailboxes', { role: 'inbox' }),
+        callingTool('twake-mail__search_emails', { mailboxId: 'inbox', unreadOnly: true }),
+        { ok: true, text: 'Vous avez un mail non lu de Camille, sur le budget.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toEqual([
+      { server: 'twake-mail', tool: 'list_mailboxes', args: { role: 'inbox' } },
+      {
+        server: 'twake-mail',
+        tool: 'search_emails',
+        args: { mailboxId: 'inbox', unreadOnly: true },
+      },
+    ]);
+    expect(beni.played).toEqual(['Vous avez un mail non lu de Camille, sur le budget.']);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
   it.each([
     ['twake-dav__create_event', '{}', 'twake-dav__create_event is not one of the tools offered'],
     ['twake-dav__check_availability', '{}', 'twake-dav__check_availability is not one of the'],
     ['twake-dav__list_calendars', '{}', 'twake-dav__list_calendars is not one of the tools'],
     ['twake-mail__send_email', '{}', 'twake-mail__send_email is not one of the tools offered'],
+    ['twake-mail__mark_as_read', '{}', 'twake-mail__mark_as_read is not one of the tools'],
+    ['twake-mail__get_attachments', '{}', 'twake-mail__get_attachments is not one of the'],
     ['get_todays_schedule', '{}', 'get_todays_schedule is not one of the tools offered to you'],
     ['twake-dav__get_events_in_range', 'demain', 'the arguments of twake-dav__get_events_in'],
   ])(
