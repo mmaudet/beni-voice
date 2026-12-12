@@ -8,8 +8,14 @@ export interface RecordedRequest {
   readonly body: unknown;
 }
 
-/** What the fake server answers every request with: a status and a JSON body, or nothing at all. */
-export type FakeAnswer = { readonly status: number; readonly body: unknown } | 'no answer';
+/**
+ * What the fake server answers every request with: a status and a JSON body, raw bytes of a
+ * content type, or nothing at all.
+ */
+export type FakeAnswer =
+  | { readonly status: number; readonly body: unknown }
+  | { readonly status: number; readonly bytes: Uint8Array; readonly contentType: string }
+  | 'no answer';
 
 /** An HTTP server for the adapter tests, in place of a daemon, a service or an API. */
 export interface FakeHttpServer {
@@ -39,10 +45,16 @@ export async function startFakeHttpServer(answer: FakeAnswer): Promise<FakeHttpS
         route: `${request.method ?? ''} ${request.url ?? ''}`,
         body: text === '' ? null : (JSON.parse(text) as unknown),
       });
-      if (answer !== 'no answer') {
-        response.writeHead(answer.status, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify(answer.body));
+      if (answer === 'no answer') {
+        return;
       }
+      if ('bytes' in answer) {
+        response.writeHead(answer.status, { 'Content-Type': answer.contentType });
+        response.end(answer.bytes);
+        return;
+      }
+      response.writeHead(answer.status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(answer.body));
     });
   });
   await new Promise<void>((resolve) => {

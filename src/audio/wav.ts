@@ -26,6 +26,29 @@ export function encodeWav(pcm: Uint8Array, sampleRate: number): Uint8Array {
   return wav;
 }
 
+/**
+ * True when the bytes are a WAV file with at least one sample. A streamed WAV's header leaves its
+ * sizes open, so the samples are those after the data chunk's header, up to its declared size.
+ */
+export function isPlayableWav(bytes: Uint8Array): boolean {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const readId = (offset: number): string =>
+    String.fromCharCode(...bytes.subarray(offset, offset + 4));
+  if (bytes.length < 12 || readId(0) !== 'RIFF' || readId(8) !== 'WAVE') {
+    return false;
+  }
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const size = view.getUint32(offset + 4, true);
+    if (readId(offset) === 'data') {
+      return Math.min(size, bytes.length - offset - 8) >= BYTES_PER_FRAME;
+    }
+    // Chunks are padded to an even size.
+    offset += 8 + size + (size % 2);
+  }
+  return false;
+}
+
 /** True when every sample of a WAV made by encodeWav is exactly zero. */
 export function isDigitalSilence(wav: Uint8Array): boolean {
   return wav.subarray(HEADER_BYTES).every((byte) => byte === 0);
