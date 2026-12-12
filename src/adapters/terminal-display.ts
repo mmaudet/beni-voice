@@ -5,12 +5,14 @@ const PHASE_LINES: Readonly<Record<Phase, string>> = {
   opening: 'Opening the microphone…',
   listening: 'Listening. Press Enter when you are done.',
   transcribing: 'Transcribing…',
+  thinking: 'Thinking…',
   speaking: 'Speaking…',
 };
 
 const STAGE_NAMES: Readonly<Record<Stage, string>> = {
   recording: 'recording',
   transcription: 'transcription',
+  thinking: 'the language model',
   synthesis: 'synthesis',
   playback: 'playback',
   robot: 'the robot',

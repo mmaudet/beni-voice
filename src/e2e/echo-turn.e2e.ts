@@ -13,6 +13,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
   BeniVoiceProcess,
+  ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
   findFreePort,
@@ -72,6 +73,7 @@ describe.each(QUESTIONS)(
               url: config.transcriptionUrl,
               signal: session.signal,
             }),
+            brain: ECHO_BRAIN,
             voices: [voice],
             output: {
               kind: 'mac',

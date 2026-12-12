@@ -11,7 +11,7 @@ import { inject } from 'vitest';
 import { makeJsonLogger } from '../adapters/json-logger.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { Logger, Recorder, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
+import type { Brain, Logger, Recorder, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 
 // What the end-to-end tests share.
 
@@ -38,6 +38,11 @@ export async function fetchTestConfig(): Promise<Config> {
   }
   return loaded.config;
 }
+
+/** A brain that says the question back, for the tests of the voice chain around the brain. */
+export const ECHO_BRAIN: Brain = {
+  answer: (question) => Promise.resolve({ ok: true, text: question }),
+};
 
 /** A private temporary folder for one test, which the test removes. */
 export function makeTestTempDir(): string {

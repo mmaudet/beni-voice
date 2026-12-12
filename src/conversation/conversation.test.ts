@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import { makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
 import type { SessionLanguage } from './language.ts';
+import { PERSONAS } from './persona.ts';
 import type {
   BodyCommandResult,
+  ChatMessage,
+  ChatModel,
+  ChatReply,
   Clock,
   LogFields,
   OutputTarget,
@@ -38,8 +43,12 @@ interface Script {
   /** What the keep-warm request returns; 'no answer' leaves it pending forever. */
   readonly warmPeriod?: WarmPeriod | 'no answer';
   readonly transcription?: Transcription;
+  /** What Beni hears, turn after turn, in place of a single transcription. */
+  readonly questions?: readonly string[];
   /** The transcription waits for this promise, to hold a turn in the transcribing phase. */
   readonly transcriptionGate?: Promise<unknown>;
+  /** The chat model's replies, in turn; without one, it says the last question back. */
+  readonly chatReplies?: readonly ChatReply[];
   readonly voiceError?: string;
   readonly playbackError?: string;
   /** Where Beni speaks; on the robot, its body is a fake of the daemon. */
@@ -79,6 +88,8 @@ interface Beni {
   /** For each keep-warm request, the microphone events that came before it. */
   readonly keepWarmRequests: string[][];
   readonly transcribed: { wav: Uint8Array; language: SessionLanguage }[];
+  /** The messages of each request to the chat model. */
+  readonly chatRequests: (readonly ChatMessage[])[];
   readonly synthesized: { text: string; language: SessionLanguage }[];
   /** What was heard, on the Mac's speaker or through the robot. */
   readonly played: string[];
@@ -97,6 +108,7 @@ function setUp(script: Script = {}): Beni {
     microphone: [],
     keepWarmRequests: [],
     transcribed: [],
+    chatRequests: [],
     synthesized: [],
     played: [],
     said: [],
@@ -159,6 +171,15 @@ function setUp(script: Script = {}): Beni {
   };
   const output: OutputTarget =
     script.output === 'robot' ? { kind: 'robot', body } : { kind: 'mac', speaker };
+  const questions = [...(script.questions ?? [])];
+  const chatReplies = [...(script.chatReplies ?? [])];
+  const chatModel: ChatModel = {
+    complete: (messages) => {
+      beni.chatRequests.push(messages);
+      const parrot: ChatReply = { ok: true, text: messages.at(-1)?.content ?? '' };
+      return Promise.resolve(chatReplies.shift() ?? parrot);
+    },
+  };
   const conversation = new Conversation(
     {
       clock,
@@ -199,9 +220,10 @@ function setUp(script: Script = {}): Beni {
           beni.transcribed.push({ wav, language });
           await script.transcriptionGate;
           clock.advance(script.durations?.transcription ?? 0);
-          return script.transcription ?? { ok: true, text: 'Bonjour Beni' };
+          return script.transcription ?? { ok: true, text: questions.shift() ?? 'Bonjour Beni' };
         },
       },
+      brain: makeChatBrain(chatModel, script.language ?? 'fr'),
       voices: [
         {
           name: 'fake voice',
@@ -252,17 +274,110 @@ function speakingTimelineOf(beni: Beni): string[] {
   return beni.timeline.slice(beni.timeline.indexOf('phase speaking'));
 }
 
-describe('an echo turn', () => {
-  it('repeats what Beni heard, in the voice of the session language', async () => {
-    const beni = setUp({ transcription: { ok: true, text: 'Quelle heure est-il ?' } });
+describe('an answer', () => {
+  it("is the chat model's reply to what Beni heard, in the voice of the session language", async () => {
+    const beni = setUp({
+      transcription: { ok: true, text: 'Qui es-tu ?' },
+      chatReplies: [{ ok: true, text: ' Je suis Beni, votre assistant vocal. ' }],
+    });
 
     await askAQuestion(beni);
 
     expect(beni.transcribed).toEqual([{ wav: QUESTION_WAV, language: 'fr' }]);
-    expect(beni.synthesized).toEqual([{ text: 'Quelle heure est-il ?', language: 'fr' }]);
-    expect(beni.played).toEqual(['Quelle heure est-il ?']);
-    expect(beni.shown).toContainEqual({ type: 'heard', text: 'Quelle heure est-il ?' });
-    expect(beni.shown).toContainEqual({ type: 'answer', text: 'Quelle heure est-il ?' });
+    expect(beni.chatRequests).toEqual([
+      [
+        { role: 'system', content: PERSONAS.fr },
+        { role: 'user', content: 'Qui es-tu ?' },
+      ],
+    ]);
+    expect(beni.synthesized).toEqual([
+      { text: 'Je suis Beni, votre assistant vocal.', language: 'fr' },
+    ]);
+    expect(beni.played).toEqual(['Je suis Beni, votre assistant vocal.']);
+    expect(beni.shown).toContainEqual({ type: 'heard', text: 'Qui es-tu ?' });
+    expect(beni.shown).toContainEqual({
+      type: 'answer',
+      text: 'Je suis Beni, votre assistant vocal.',
+    });
+  });
+
+  it('is asked for with the persona of the session language', async () => {
+    const beni = setUp({ language: 'en', transcription: { ok: true, text: 'Who are you?' } });
+
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests[0]?.[0]).toEqual({ role: 'system', content: PERSONAS.en });
+  });
+
+  it('sees the earlier questions and answers of the session', async () => {
+    const beni = setUp({
+      questions: ["Je m'appelle Camille.", 'Comment je m’appelle ?'],
+      chatReplies: [
+        { ok: true, text: 'Enchanté, Camille.' },
+        { ok: true, text: 'Vous vous appelez Camille.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests[1]).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: "Je m'appelle Camille." },
+      { role: 'assistant', content: 'Enchanté, Camille.' },
+      { role: 'user', content: 'Comment je m’appelle ?' },
+    ]);
+    expect(beni.played).toEqual(['Enchanté, Camille.', 'Vous vous appelez Camille.']);
+  });
+});
+
+describe('a chat model that fails', () => {
+  it('has Beni apologize and shows why, and the question stays out of the session', async () => {
+    const beni = setUp({
+      questions: ['Qui es-tu ?', 'Et maintenant ?'],
+      chatReplies: [
+        { ok: false, error: 'the model did not answer within 8 s' },
+        { ok: true, text: 'Je suis Beni.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Désolé, je ne peux pas vous répondre pour le moment.',
+      'Je suis Beni.',
+    ]);
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'thinking', message: 'the model did not answer within 8 s' },
+    ]);
+    expect(beni.chatRequests[1]).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: 'Et maintenant ?' },
+    ]);
+    expect(beni.shown.at(-1)).toEqual({ type: 'phase', phase: 'idle' });
+  });
+
+  it('has Beni apologize in English in an English session', async () => {
+    const beni = setUp({
+      language: 'en',
+      chatReplies: [{ ok: false, error: '401 Authentication Error' }],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(["Sorry, I can't answer right now."]);
+  });
+
+  it('counts an answer without words as a failure', async () => {
+    const beni = setUp({ chatReplies: [{ ok: true, text: ' … ' }] });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Désolé, je ne peux pas vous répondre pour le moment.']);
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'thinking', message: 'the model answered without words' },
+    ]);
   });
 });
 
@@ -272,6 +387,7 @@ describe('a question Beni did not understand', () => {
 
     await askAQuestion(beni);
 
+    expect(beni.chatRequests).toEqual([]);
     expect(beni.synthesized).toEqual([
       { text: "Désolé, je n'ai pas compris. Pouvez-vous répéter ?", language: 'fr' },
     ]);
@@ -444,6 +560,7 @@ describe('the robot output target', () => {
       'lightLeds blue',
       'phase transcribing',
       'lightLeds amber',
+      'phase thinking',
       'phase speaking',
       'disableSpeechSway',
       'fetchSpeechSway',
@@ -598,6 +715,7 @@ describe('the robot output target', () => {
       'phase listening',
       'lightLeds blue',
       'phase transcribing',
+      'phase thinking',
       'phase speaking',
       'lightLeds amber',
       'disableSpeechSway',
@@ -621,15 +739,33 @@ describe('the robot output target', () => {
 });
 
 describe('phases', () => {
-  it('go from idle through listening, transcribing and speaking, back to idle', async () => {
+  it('go from idle through listening, transcribing, thinking and speaking, back to idle', async () => {
     const beni = setUp();
 
     await askAQuestion(beni);
 
-    const phases = beni.shown.flatMap((event) => (event.type === 'phase' ? [event.phase] : []));
-    expect(phases).toEqual(['opening', 'listening', 'transcribing', 'speaking', 'idle']);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'idle',
+    ]);
+  });
+
+  it('skip thinking when Beni did not understand', async () => {
+    const beni = setUp({ transcription: { ok: true, text: '' } });
+
+    await askAQuestion(beni);
+
+    expect(phasesOf(beni)).toEqual(['opening', 'listening', 'transcribing', 'speaking', 'idle']);
   });
 });
+
+function phasesOf(beni: Beni): string[] {
+  return beni.shown.flatMap((event) => (event.type === 'phase' ? [event.phase] : []));
+}
 
 describe('when no voice can speak', () => {
   it('leaves the answer in the terminal and shows why', async () => {
@@ -655,6 +791,7 @@ describe('logs', () => {
   it('carry the phases, durations and outcome of a turn, never what was said', async () => {
     const beni = setUp({
       transcription: { ok: true, text: 'Quel temps fait-il à Paris ?' },
+      chatReplies: [{ ok: true, text: 'Il pleut sur Lyon.' }],
       durations: { transcription: 420, synthesis: 310 },
     });
 
@@ -663,13 +800,13 @@ describe('logs', () => {
     expect(beni.logs).toContainEqual({
       level: 'info',
       event: 'phase',
-      fields: { phase: 'transcribing' },
+      fields: { phase: 'thinking' },
     });
     expect(beni.logs).toContainEqual({
       level: 'info',
       event: 'turn',
       fields: {
-        outcome: 'echoed',
+        outcome: 'answered',
         recordingMs: 0,
         transcriptionMs: 420,
         synthesisMs: 310,
@@ -677,21 +814,36 @@ describe('logs', () => {
       },
     });
     expect(JSON.stringify(beni.logs)).not.toContain('Paris');
+    expect(JSON.stringify(beni.logs)).not.toContain('Lyon');
   });
 
-  it('carry the stage of a problem and the outcome of the turn', async () => {
-    const beni = setUp({ transcription: { ok: false, error: 'HTTP 503' } });
+  it.each([
+    {
+      script: { transcription: { ok: false, error: 'HTTP 503' } },
+      stage: 'transcription',
+      outcome: 'not-understood',
+    },
+    {
+      script: { chatReplies: [{ ok: false, error: 'HTTP 503' }] },
+      stage: 'thinking',
+      outcome: 'apologized',
+    },
+  ] as const)(
+    'carry the $stage problem and the $outcome turn',
+    async ({ script, stage, outcome }) => {
+      const beni = setUp(script);
 
-    await askAQuestion(beni);
+      await askAQuestion(beni);
 
-    expect(beni.logs).toContainEqual({
-      level: 'warn',
-      event: 'problem',
-      fields: { stage: 'transcription', message: 'HTTP 503' },
-    });
-    const turn = beni.logs.find((record) => record.event === 'turn');
-    expect(turn?.fields.outcome).toBe('not-understood');
-  });
+      expect(beni.logs).toContainEqual({
+        level: 'warn',
+        event: 'problem',
+        fields: { stage, message: 'HTTP 503' },
+      });
+      const turn = beni.logs.find((record) => record.event === 'turn');
+      expect(turn?.fields.outcome).toBe(outcome);
+    },
+  );
 });
 
 describe('the talk key', () => {
