@@ -1,4 +1,5 @@
 import { describeError } from '../errors.ts';
+import { hasWords } from '../text.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
@@ -223,8 +224,4 @@ export class Conversation {
 /** The time between two clock readings, in whole milliseconds. */
 function computeDurationMs(from: number, to: number): number {
   return Math.round(to - from);
-}
-
-function hasWords(text: string): boolean {
-  return /[\p{L}\p{N}]/u.test(text);
 }
