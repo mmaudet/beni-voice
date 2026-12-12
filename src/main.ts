@@ -37,7 +37,7 @@ import {
 import { makeChatBrain } from './conversation/chat-brain.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
-import type { OutputTarget, VoiceProvider } from './conversation/ports.ts';
+import type { Logger, OutputTarget, VoiceProvider } from './conversation/ports.ts';
 import { describeError } from './errors.ts';
 import { findStartupProblems } from './startup.ts';
 
@@ -113,7 +113,7 @@ async function main(): Promise<number> {
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
   });
-  const output = makeOutputTarget(config.output, session.signal);
+  const output = makeOutputTarget(config.output, session.signal, logger);
   const display = makeTerminalDisplay(process.stdout);
   const conversation = new Conversation(
     {
@@ -216,9 +216,13 @@ function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): V
   });
 }
 
-function makeOutputTarget(settings: OutputSettings, signal: AbortSignal): OutputTarget {
+function makeOutputTarget(
+  settings: OutputSettings,
+  signal: AbortSignal,
+  logger: Logger,
+): OutputTarget {
   return settings.kind === 'robot'
-    ? { kind: 'robot', body: makeDaemonBody({ url: settings.daemonUrl, signal }) }
+    ? { kind: 'robot', body: makeDaemonBody({ url: settings.daemonUrl, signal, logger }) }
     : { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
 }
 

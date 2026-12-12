@@ -38,17 +38,31 @@ import {
 const QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
 const KEY_WORDS = ['agenda', 'aujourd'];
 
-/** The daemon routes of one robot turn: listening, thinking, the sway guard, speech, idle, exit. */
+/**
+ * The daemon routes of one robot turn: listening, thinking, the sway guard, speech, idle, exit.
+ * Each LED change reads the body's mode first.
+ */
 const TURN_ROUTES = [
+  'GET /api/state',
   'POST /api/led/pixels',
+  'GET /api/state',
   'POST /api/led/pixels',
   'POST /api/safety',
   'GET /api/state',
+  'GET /api/state',
   'POST /api/led/preset',
   'POST /api/voice/say',
+  'GET /api/state',
   'POST /api/led/preset',
+  'GET /api/state',
   'POST /api/led/preset',
 ];
+
+/** The same turn on a paused robot, whose LEDs Beni leaves alone. */
+const PAUSED_TURN_ROUTES = TURN_ROUTES.filter((route) => !route.startsWith('POST /api/led/'));
+
+/** The LED changes of one turn, each one skipped on a paused robot. */
+const LED_CHANGES_PER_TURN = TURN_ROUTES.length - PAUSED_TURN_ROUTES.length;
 
 const TEST_OPERATOR = { by: 'beni-voice-e2e' };
 
@@ -123,7 +137,9 @@ describe('the robot output, against the mock daemon', () => {
     expect(problemsOf(shown)).toEqual([]);
     expect(before).toMatchObject({ speech_body_sway: true });
     expect(daemonProxy.requests.map((request) => request.route)).toEqual(TURN_ROUTES);
-    const [, , safety, , release, say, idle, exit] = daemonProxy.requests;
+    const [, , safety, release, say, idle, exit] = daemonProxy.requests.filter(({ route }) =>
+      route.startsWith('POST'),
+    );
     expect(safety?.body).toEqual({ speech_body_sway: false });
     expect(release?.body).toEqual({ preset: 'auto' });
     expect(say?.body).toEqual({ text: answer, provider: 'http' });
@@ -178,33 +194,37 @@ describe('the robot output, against the mock daemon', () => {
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
   });
 
-  it('reports that the paused robot refused to speak, and fetches no audio', async () => {
-    await postToDaemon('/api/estop', { ...TEST_OPERATOR, reason: 'the paused robot test' });
+  it('keeps the LEDs of the paused robot red while it refuses to speak, then shows the phases once resumed', async () => {
     clearRecordedRequests();
-    let turn: RobotTurn;
-    try {
-      turn = await runRobotTurn();
-    } finally {
-      await postToDaemon('/api/resume', TEST_OPERATOR);
-    }
+    const paused = await runWhilePaused(async () => ({
+      turn: await runRobotTurn(),
+      digest: await fetchDigest(),
+    }));
+    const pausedRoutes = daemonProxy.requests.map((request) => request.route);
+    const pausedTts = [...ttsProxy.requests];
+    clearRecordedRequests();
+    const resumed = await runRobotTurn();
+    const afterTheResumedTurn = await fetchDigest();
 
-    expect(problemsOf(turn.shown)).toEqual([
+    expect(problemsOf(paused.turn.shown)).toEqual([
       {
         stage: 'robot',
         message: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
       },
     ]);
+    expect(pausedRoutes).toEqual(PAUSED_TURN_ROUTES);
+    expect(pausedTts).toEqual([]);
+    expect(paused.digest).toMatchObject({ led_preset: 'alert_red' });
+    expect(occurrences(paused.turn.logs, '"event":"leds_skipped"')).toBe(LED_CHANGES_PER_TURN);
+    expect(occurrences(paused.turn.logs, '"mode":"PAUSED"')).toBe(LED_CHANGES_PER_TURN);
+    expect(problemsOf(resumed.shown)).toEqual([]);
     expect(daemonProxy.requests.map((request) => request.route)).toEqual(TURN_ROUTES);
-    expect(ttsProxy.requests).toEqual([]);
+    expect(afterTheResumedTurn).toMatchObject({ led_preset: 'off', led_locked: true });
   });
 
   it('runs as a command that turns the LEDs off at startup and on exit', async () => {
     clearRecordedRequests();
-    const beniVoice = new BeniVoiceProcess({
-      BENI_OUTPUT: 'robot',
-      BENI_DAEMON_URL: daemonProxy.url,
-      BENI_TTS_PORT: String(ttsPort),
-    });
+    const beniVoice = startBeniVoiceOnTheRobot(daemonProxy.url);
 
     await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
     const atStartup = daemonProxy.requests.map(describeRequest);
@@ -215,26 +235,49 @@ describe('the robot output, against the mock daemon', () => {
     expect(beniVoice.stdout).toContain(
       `Beni speaks through the robot, whose daemon is at ${daemonProxy.url}/.`,
     );
-    expect(atStartup).toEqual(['POST /api/led/preset {"preset":"off"}']);
+    expect(atStartup).toEqual(['GET /api/state null', 'POST /api/led/preset {"preset":"off"}']);
     expect(ttsListeners).toEqual([`127.0.0.1:${String(ttsPort)}`]);
     expect(daemonProxy.requests.map(describeRequest)).toEqual([
+      'GET /api/state null',
       'POST /api/led/preset {"preset":"off"}',
+      'GET /api/state null',
       'POST /api/led/preset {"preset":"off"}',
     ]);
     expect(listListeningAddresses(ttsPort)).toEqual([]);
   });
 
+  it('runs as a command that leaves the LEDs of a paused robot red at startup and on exit', async () => {
+    clearRecordedRequests();
+    const paused = await runWhilePaused(async () => {
+      const beniVoice = startBeniVoiceOnTheRobot(daemonProxy.url);
+      await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
+      beniVoice.interrupt();
+      return {
+        exitCode: await beniVoice.exited,
+        logs: beniVoice.stderr,
+        digest: await fetchDigest(),
+      };
+    });
+
+    expect(paused.exitCode).toBe(0);
+    expect(daemonProxy.requests.map(describeRequest)).toEqual([
+      'GET /api/state null',
+      'GET /api/state null',
+    ]);
+    expect(paused.digest).toMatchObject({ led_preset: 'alert_red' });
+    // The LEDs turned off at startup, then on exit.
+    expect(occurrences(paused.logs, '"event":"leds_skipped"')).toBe(2);
+    expect(occurrences(paused.logs, '"mode":"PAUSED"')).toBe(2);
+  });
+
   it('refuses to start when the daemon is unreachable, and says how to start it', async () => {
     const unreachable = `http://127.0.0.1:${String(await findFreePort())}`;
-    const beniVoice = new BeniVoiceProcess({
-      BENI_OUTPUT: 'robot',
-      BENI_DAEMON_URL: unreachable,
-      BENI_TTS_PORT: String(ttsPort),
-    });
+    const beniVoice = startBeniVoiceOnTheRobot(unreachable);
 
     expect(await beniVoice.exited).toBe(1);
     expect(beniVoice.stderr).toContain(
-      `The robot is not ready, as its LEDs could not be turned off: the robot's daemon at ${unreachable}/ did not answer`,
+      'The robot is not ready, as its LEDs could not be turned off: the body mode could not be ' +
+        `read: the robot's daemon at ${unreachable}/ did not answer`,
     );
     expect(beniVoice.stderr).toContain('scripts/robot-daemon.sh start');
     expect(beniVoice.stdout).not.toContain('Beni is ready');
@@ -298,7 +341,11 @@ async function runRobotTurn(
         voices: [voice],
         output: {
           kind: 'robot',
-          body: makeDaemonBody({ url: daemonProxy.url, signal: session.signal }),
+          body: makeDaemonBody({
+            url: daemonProxy.url,
+            signal: session.signal,
+            logger: logs.logger,
+          }),
         },
         display: {
           show: (event) => {
@@ -329,6 +376,28 @@ async function runRobotTurn(
   } finally {
     session.abort();
     rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/** beni-voice as a command, speaking through the robot whose daemon it reaches at url. */
+function startBeniVoiceOnTheRobot(url: string): BeniVoiceProcess {
+  return new BeniVoiceProcess({
+    BENI_OUTPUT: 'robot',
+    BENI_DAEMON_URL: url,
+    BENI_TTS_PORT: String(ttsPort),
+  });
+}
+
+/**
+ * Pauses the mock robot as an operator would, runs the work, then resumes the robot, even when the
+ * work fails, and returns what the work found.
+ */
+async function runWhilePaused<T extends object>(work: () => Promise<T>): Promise<T> {
+  await postToDaemon('/api/estop', { ...TEST_OPERATOR, reason: 'the paused robot test' });
+  try {
+    return await work();
+  } finally {
+    await postToDaemon('/api/resume', TEST_OPERATOR);
   }
 }
 
