@@ -78,6 +78,16 @@ post_transcription() {
     "$@" "$URL/v1/audio/transcriptions" || true
 }
 
+# Posts the French question, like post_transcription.
+post_french_question() {
+  post_transcription -F "file=@$WORK/french.wav" -F language=fr
+}
+
+# Usage: is_under <seconds> <budget in seconds>
+is_under() {
+  awk -v s="$1" -v budget="$2" 'BEGIN { exit !(s < budget) }'
+}
+
 check_listens_on_loopback_only() {
   local addresses
   addresses="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u)"
@@ -107,9 +117,8 @@ check_transcript() {
 
 check_warm_latency() {
   local status seconds
-  read -r status seconds < <(post_transcription -F "file=@$WORK/french.wav" -F language=fr)
-  if [ "$status" = 200 ] && awk -v s="$seconds" -v budget="$WARM_BUDGET_SECONDS" \
-    'BEGIN { exit !(s < budget) }'; then
+  read -r status seconds < <(post_french_question)
+  if [ "$status" = 200 ] && is_under "$seconds" "$WARM_BUDGET_SECONDS"; then
     pass "once warm, the French question is transcribed in ${seconds}s (budget ${WARM_BUDGET_SECONDS}s)"
   else
     fail "warm transcription: HTTP ${status:-none} in ${seconds:-?}s (budget ${WARM_BUDGET_SECONDS}s)"
