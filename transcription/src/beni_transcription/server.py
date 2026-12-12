@@ -12,10 +12,14 @@ from urllib.parse import urlsplit
 
 from beni_transcription.engine import MODEL_ID, AudioError, Engine, Transcript
 from beni_transcription.form import FormError, parse_multipart_form
+from beni_transcription.warm_period import WARM_PERIOD_SECONDS, WarmPeriod
 
 HOST = "127.0.0.1"
 HEALTH_PATH = "/health"
 TRANSCRIPTIONS_PATH = "/v1/audio/transcriptions"
+WARM_PATH = "/warm"
+# How long the server waits for a request before it checks whether a silent inference is due.
+POLL_SECONDS = 0.1
 # The upload limit of OpenAI's transcription API, far above any spoken question.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # The 25 languages of parakeet-tdt-0.6b-v3, from its model card. The model detects the spoken
@@ -50,8 +54,10 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         server: BaseServer,
         *,
         engine: Engine,
+        warm_period: WarmPeriod,
     ) -> None:
         self._engine = engine
+        self._warm_period = warm_period
         super().__init__(request, client_address, server)
 
     def do_GET(self) -> None:
@@ -61,6 +67,10 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             self._send_json_error(HTTPStatus.NOT_FOUND, "not found")
 
     def do_POST(self) -> None:
+        if self._route() == WARM_PATH:
+            self._warm_period.open()
+            self._send_json(HTTPStatus.OK, {"status": "warm", "seconds": WARM_PERIOD_SECONDS})
+            return
         if self._route() != TRANSCRIPTIONS_PATH:
             self._send_json_error(HTTPStatus.NOT_FOUND, "not found")
             return
@@ -118,6 +128,7 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         response_format = form.get("response_format", b"json").decode("utf-8", "replace")
         if response_format != "json":
             raise RequestError(HTTPStatus.BAD_REQUEST, "only the json response format is supported")
+        self._warm_period.end("a transcription request")
         try:
             return self._engine.transcribe(audio)
         except AudioError as error:
@@ -142,11 +153,24 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+class TranscriptionServer(HTTPServer):
+    """Serves the API one request at a time, and runs the silent inferences between requests."""
+
+    def __init__(self, engine: Engine, port: int) -> None:
+        self._warm_period = WarmPeriod(engine.infer_silence)
+        handler = partial(TranscriptionHandler, engine=engine, warm_period=self._warm_period)
+        super().__init__((HOST, port), handler)
+
+    def service_actions(self) -> None:
+        # serve_forever calls this after each request, and every POLL_SECONDS without one.
+        self._warm_period.run_due_inference()
+
+
 def serve(engine: Engine, port: int) -> None:
     """Serves the API on 127.0.0.1 until interrupted, one request at a time."""
-    with HTTPServer((HOST, port), partial(TranscriptionHandler, engine=engine)) as server:
+    with TranscriptionServer(engine, port) as server:
         logger.info("listening on http://%s:%d", HOST, port)
         try:
-            server.serve_forever()
+            server.serve_forever(poll_interval=POLL_SECONDS)
         except KeyboardInterrupt:
             logger.info("stopped")

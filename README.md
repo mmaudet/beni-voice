@@ -38,6 +38,7 @@ npm start
 At startup, beni-voice checks ffmpeg, the voice of the session language, the transcription service and the microphone. Whatever is missing is reported with how to fix it.
 
 - Enter starts listening, as soon as the microphone is open, and Enter again ends the question.
+- While the presenter speaks, beni-voice asks the transcription service to stay warm, so that a question asked after a pause is transcribed as fast as one asked right after another. The turn never waits for this request. A failure is logged as `keep_warm_failed`. A service without warm periods, as another OpenAI-compatible service may be, is logged as `keep_warm_unavailable`.
 - Each turn shows what Beni heard and said. It also shows how long recording, transcription and synthesis took, and the first audio: the time from the end of the question until the answer's audio is handed to ffplay.
 - Ctrl-C stops any recording and quits.
 
@@ -63,7 +64,7 @@ BENI_LANGUAGE=en npm start
 npm run check
 ```
 
-It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes and a fake clock.
+It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes and a fake clock, and the transcription client against a fake service.
 
 The end-to-end tests need the transcription service running, and they use the microphone:
 
@@ -75,8 +76,9 @@ npm run e2e
 - The real `beni-voice` command starts, records 1.5 s from the microphone, answers, and quits cleanly on Ctrl-C, leaving no ffmpeg process and no temporary folder.
 - When its microphone capture dies during a question, the command reports it and Beni says it did not understand.
 - Without ffmpeg, or without a reachable transcription service, the command refuses to start and says how to fix it.
+- After 15 s of idle each time, three French questions of 2 to 5 s go through the conversation core and the real transcription client. Each must be transcribed in under 0.3 s from the end of its recording.
 
-ffplay plays to a silent audio driver during these tests, so nothing is heard. A missing microphone permission is not covered, as a test cannot revoke it.
+They take about two minutes. ffplay plays to a silent audio driver during these tests, so nothing is heard. A missing microphone permission is not covered, as a test cannot revoke it.
 
 ## Transcription service
 
@@ -116,19 +118,23 @@ The service loads the model from the cache without network access and warms it u
   - `language` is optional, for example `fr`, `en` or `fr-FR`. The model always detects the spoken language by itself, so this field cannot steer it and there is no default language. The field is only checked against the 25 languages the model knows.
   - `response_format` can only be `json`. Other fields, such as `model`, are ignored.
   - Errors answer `{"error": {"message": "..."}}`, with status 400, 411, 413 or 500.
+- `POST /warm`, with an empty body, opens a warm period and answers `{"status": "warm", "seconds": 60}`. Until the next transcription request, or for 60 s, the service runs a silent inference of 0.25 s about every 0.5 s, between requests, so never at the same time as a transcription. Outside a warm period it runs none. A silent inference that fails ends the warm period, and the service goes on. beni-voice calls this route when recording starts.
 
 ```sh
 curl -F file=@question.wav -F language=fr http://127.0.0.1:8765/v1/audio/transcriptions
 ```
 
-On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each other. The first request after idle seconds takes 0.4 to 1.1 s, which is the usual case between push-to-talk turns.
+On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each other. After some idle seconds the GPU slows down, and the next request takes 0.4 to 1.1 s. With a warm period opened while the presenter speaks, a 2 to 5 s question asked after 15 s of idle took 0.21 to 0.26 s in the end-to-end test. About half of that time goes to decoding the audio with ffmpeg.
 
 ### Checks
 
 ```sh
 cd transcription
 uv run ruff check && uv run ruff format --check && uv run mypy
+uv run python -m unittest discover -s tests
 ```
+
+The unit tests drive warm periods with a fake clock and a fake silent inference.
 
 ## Self-test
 
@@ -141,6 +147,8 @@ It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, and macOS `say` wit
 - the service listens on 127.0.0.1 only;
 - it transcribes a French and an English question spoken by `say`, with their key words;
 - once warm, it transcribes the French question in under 0.5 s;
+- `POST /warm` opens a warm period, which a transcription ends;
+- after 15 s of idle, with a warm period opened 3 s before, it transcribes the French question in under 0.3 s; without one, the self-test only reports the time, for reference;
 - it rejects unusable requests with a clear error;
 - the assistant's end-to-end tests pass against it (`npm run e2e`, above);
 - its log carries no transcript text.

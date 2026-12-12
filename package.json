@@ -14,7 +14,7 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run --project unit",
-    "e2e": "vitest run --project e2e"
+    "e2e": "vitest run --project e2e --reporter=verbose"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

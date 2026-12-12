@@ -11,6 +11,7 @@ import type {
   Synthesis,
   Transcription,
   TurnEvent,
+  WarmPeriod,
 } from './ports.ts';
 
 const QUESTION_WAV = new Uint8Array([82, 73, 70, 70]);
@@ -31,6 +32,8 @@ interface Script {
   readonly language?: SessionLanguage;
   readonly microphoneError?: string;
   readonly stopError?: string;
+  /** What the keep-warm request returns; 'no answer' leaves it pending forever. */
+  readonly warmPeriod?: WarmPeriod | 'no answer';
   readonly transcription?: Transcription;
   /** The transcription waits for this promise, to hold a turn in the transcribing phase. */
   readonly transcriptionGate?: Promise<unknown>;
@@ -55,6 +58,8 @@ interface Beni {
   readonly conversation: Conversation;
   readonly clock: FakeClock;
   readonly microphone: ('start' | 'stop' | 'discard')[];
+  /** For each keep-warm request, the microphone events that came before it. */
+  readonly keepWarmRequests: string[][];
   readonly transcribed: { wav: Uint8Array; language: SessionLanguage }[];
   readonly synthesized: { text: string; language: SessionLanguage }[];
   readonly played: string[];
@@ -67,6 +72,7 @@ function setUp(script: Script = {}): Beni {
   const beni: Omit<Beni, 'conversation'> = {
     clock,
     microphone: [],
+    keepWarmRequests: [],
     transcribed: [],
     synthesized: [],
     played: [],
@@ -102,6 +108,13 @@ function setUp(script: Script = {}): Beni {
         },
       },
       transcriber: {
+        keepWarm: (): Promise<WarmPeriod> => {
+          beni.keepWarmRequests.push([...beni.microphone]);
+          if (script.warmPeriod === 'no answer') {
+            return new Promise(() => undefined);
+          }
+          return Promise.resolve(script.warmPeriod ?? { ok: true, opened: true });
+        },
         transcribe: async (wav, language) => {
           beni.transcribed.push({ wav, language });
           await script.transcriptionGate;
@@ -274,6 +287,62 @@ describe('a speaker that cannot play', () => {
       type: 'timings',
       timings: { recordingMs: 0, transcriptionMs: 420, synthesisMs: 310, firstAudioMs: null },
     });
+  });
+});
+
+describe('keeping the transcription service warm', () => {
+  it('is asked for as soon as the microphone is open', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+
+    expect(beni.keepWarmRequests).toEqual([['start']]);
+  });
+
+  it('is not asked for when the microphone cannot start', async () => {
+    const beni = setUp({ microphoneError: 'the microphone sent no audio' });
+
+    await beni.conversation.pushToTalk();
+
+    expect(beni.keepWarmRequests).toEqual([]);
+  });
+
+  it('delays nothing when the service does not answer', async () => {
+    const beni = setUp({
+      warmPeriod: 'no answer',
+      durations: { transcription: 420, synthesis: 310 },
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(beni.shown).toContainEqual({
+      type: 'timings',
+      timings: { recordingMs: 0, transcriptionMs: 420, synthesisMs: 310, firstAudioMs: 730 },
+    });
+  });
+
+  it('is logged when it fails, and the turn goes on', async () => {
+    const beni = setUp({ warmPeriod: { ok: false, error: 'HTTP 500' } });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'keep_warm_failed',
+      fields: { message: 'HTTP 500' },
+    });
+    expect(beni.played).toEqual(['Bonjour Beni']);
+  });
+
+  it('is no failure with a service that has no warm periods, only a note in the logs', async () => {
+    const beni = setUp({ warmPeriod: { ok: true, opened: false } });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs).toContainEqual({ level: 'info', event: 'keep_warm_unavailable', fields: {} });
+    expect(beni.logs.filter((log) => log.level === 'warn')).toEqual([]);
+    expect(beni.played).toEqual(['Bonjour Beni']);
   });
 });
 

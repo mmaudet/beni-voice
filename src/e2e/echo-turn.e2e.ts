@@ -1,11 +1,9 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { makeFfplaySpeaker } from '../adapters/ffplay-speaker.ts';
@@ -13,15 +11,21 @@ import { makeJsonLogger } from '../adapters/json-logger.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
-import { type Config, fetchConfig } from '../config.ts';
+import type { Config } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
+import {
+  fetchTestConfig,
+  makeReplayRecorder,
+  makeTestTempDir,
+  ROOT,
+  TEST_TEMP_DIR_PREFIX,
+} from './support.ts';
 
 // End-to-end tests against the real transcription service, say, ffplay and microphone.
 // ffplay plays to SDL's dummy driver, so nothing is heard.
 
-const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SILENT_PLAYBACK = { SDL_AUDIODRIVER: 'dummy' };
 process.env.SDL_AUDIODRIVER = SILENT_PLAYBACK.SDL_AUDIODRIVER;
 
@@ -44,11 +48,7 @@ const TIMINGS_LINE =
 let config: Config;
 
 beforeAll(async () => {
-  const loaded = await fetchConfig(join(ROOT, 'beni-voice.config.json'), process.env);
-  if (!loaded.ok) {
-    throw new Error(loaded.errors.join('\n'));
-  }
-  config = loaded.config;
+  config = await fetchTestConfig();
 });
 
 describe.each(QUESTIONS)(
@@ -56,7 +56,7 @@ describe.each(QUESTIONS)(
   ({ language, question, keyWords }) => {
     it('transcribes the question, says it back and plays it, with metadata-only logs', async () => {
       const session = new AbortController();
-      const tempDir = mkdtempSync(join(tmpdir(), 'beni-voice-e2e-'));
+      const tempDir = makeTestTempDir();
       try {
         const voice = makeSayVoice({ tempDir, signal: session.signal });
         const presenter = await voice.synthesize(question, language);
@@ -74,16 +74,7 @@ describe.each(QUESTIONS)(
         const conversation = new Conversation(
           {
             clock: SYSTEM_CLOCK,
-            recorder: {
-              start: () =>
-                Promise.resolve({
-                  ok: true,
-                  recording: {
-                    stop: () => Promise.resolve({ ok: true, wav: presenter.wav }),
-                    discard: () => Promise.resolve(),
-                  },
-                }),
-            },
+            recorder: makeReplayRecorder([presenter.wav]),
             transcriber: makeTranscriptionClient({
               url: config.transcriptionUrl,
               signal: session.signal,
@@ -154,6 +145,8 @@ describe('the beni-voice command', () => {
     expect(capture.filter(isRunning)).toEqual([]);
     expect(listSayTempDirs()).toEqual(tempDirsBefore);
     expect(logEventsOf(beniVoice.stderr)).toContain('turn');
+    expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_failed');
+    expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_unavailable');
     for (const said of spokenLines(beniVoice.stdout)) {
       expect(beniVoice.stderr).not.toContain(said);
     }
@@ -291,7 +284,7 @@ function isRunning(pid: number): boolean {
 
 function listSayTempDirs(): string[] {
   return readdirSync(tmpdir())
-    .filter((name) => name.startsWith('beni-voice-') && !name.startsWith('beni-voice-e2e-'))
+    .filter((name) => name.startsWith('beni-voice-') && !name.startsWith(TEST_TEMP_DIR_PREFIX))
     .sort();
 }
 

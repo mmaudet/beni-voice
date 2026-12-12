@@ -6,6 +6,9 @@
 #   - it starts, listens on 127.0.0.1 only and transcribes a French and an English question
 #     spoken by macOS `say`;
 #   - once warm, it transcribes the French question well under a second;
+#   - its warm route opens a warm period, which a transcription ends;
+#   - after 15 s of idle, the French question asked during a warm period is transcribed in
+#     under 0.3 s;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
 # Then the assistant's end-to-end tests (npm run e2e) run against this service.
@@ -24,6 +27,11 @@ FRENCH_KEY_WORDS=(agenda aujourd)
 ENGLISH_QUESTION="What is on my calendar today?"
 ENGLISH_KEY_WORDS=(calendar today)
 WARM_BUDGET_SECONDS=0.5
+# After this long without requests, the first inference is slow again (about 0.8 s on an M4 Pro).
+IDLE_SECONDS=15
+# How long the presenter speaks, while the warm period runs, before the question is sent.
+SPEAKING_SECONDS=3
+AFTER_IDLE_BUDGET_SECONDS=0.3
 
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 pass() { log "PASS $*"; }
@@ -78,6 +86,16 @@ post_transcription() {
     "$@" "$URL/v1/audio/transcriptions" || true
 }
 
+# Posts the French question, like post_transcription.
+post_french_question() {
+  post_transcription -F "file=@$WORK/french.wav" -F language=fr
+}
+
+# Usage: is_under <seconds> <budget in seconds>
+is_under() {
+  awk -v s="$1" -v budget="$2" 'BEGIN { exit !(s < budget) }'
+}
+
 check_listens_on_loopback_only() {
   local addresses
   addresses="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u)"
@@ -107,12 +125,46 @@ check_transcript() {
 
 check_warm_latency() {
   local status seconds
-  read -r status seconds < <(post_transcription -F "file=@$WORK/french.wav" -F language=fr)
-  if [ "$status" = 200 ] && awk -v s="$seconds" -v budget="$WARM_BUDGET_SECONDS" \
-    'BEGIN { exit !(s < budget) }'; then
+  read -r status seconds < <(post_french_question)
+  if [ "$status" = 200 ] && is_under "$seconds" "$WARM_BUDGET_SECONDS"; then
     pass "once warm, the French question is transcribed in ${seconds}s (budget ${WARM_BUDGET_SECONDS}s)"
   else
     fail "warm transcription: HTTP ${status:-none} in ${seconds:-?}s (budget ${WARM_BUDGET_SECONDS}s)"
+  fi
+}
+
+check_warm_route() {
+  local answer
+  answer="$(curl -sS -X POST "$URL/warm" || true)"
+  if [ "$(jq -r '.status // empty' <<<"$answer" 2>/dev/null || true)" = warm ]; then
+    pass "the warm route opens a warm period of $(jq -r .seconds <<<"$answer") s"
+  else
+    fail "the warm route answered: ${answer:-nothing}"
+  fi
+  post_french_question >/dev/null
+  if grep -q 'warm period ended by a transcription request' "$WORK/transcription.log"; then
+    pass "a transcription ends the warm period"
+  else
+    fail "the service log shows no warm period ended by a transcription"
+  fi
+}
+
+# Times the French question after IDLE_SECONDS of idle: first without a warm period, for
+# reference only, then with one opened SPEAKING_SECONDS before, as beni-voice opens it when
+# recording starts.
+check_latency_after_idle() {
+  local status seconds
+  sleep "$IDLE_SECONDS"
+  read -r status seconds < <(post_french_question)
+  log "after ${IDLE_SECONDS}s of idle, without a warm period, the French question takes ${seconds}s"
+  sleep "$IDLE_SECONDS"
+  curl -sS -o /dev/null -X POST "$URL/warm" || true
+  sleep "$SPEAKING_SECONDS"
+  read -r status seconds < <(post_french_question)
+  if [ "$status" = 200 ] && is_under "$seconds" "$AFTER_IDLE_BUDGET_SECONDS"; then
+    pass "after ${IDLE_SECONDS}s of idle, with a warm period, the French question takes ${seconds}s (budget ${AFTER_IDLE_BUDGET_SECONDS}s)"
+  else
+    fail "after ${IDLE_SECONDS}s of idle, with a warm period: HTTP ${status:-none} in ${seconds:-?}s (budget ${AFTER_IDLE_BUDGET_SECONDS}s)"
   fi
 }
 
@@ -170,6 +222,8 @@ main() {
   check_transcript "a French question" "$WORK/french.wav" fr "${FRENCH_KEY_WORDS[@]}"
   check_transcript "an English question" "$WORK/english.wav" en "${ENGLISH_KEY_WORDS[@]}"
   check_warm_latency
+  check_warm_route
+  check_latency_after_idle
   check_unusable_requests_are_rejected
   check_assistant_end_to_end
   check_log_has_no_transcript

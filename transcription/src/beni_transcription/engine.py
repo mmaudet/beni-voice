@@ -68,7 +68,11 @@ class Engine:
 
     def warm_up(self) -> None:
         """Transcribes one second of silence, so that the first real request is already fast."""
-        self._infer(np.zeros(self._sample_rate, dtype=np.int16))
+        self.infer_silence(1.0)
+
+    def infer_silence(self, seconds: float) -> None:
+        """Transcribes a silence, which leaves the GPU fast for the next request."""
+        self._infer(np.zeros(round(self._sample_rate * seconds), dtype=np.int16))
 
     def _infer(self, samples: npt.NDArray[np.int16]) -> str:
         audio = mx.array(samples).astype(mx.float32) / 32768.0
