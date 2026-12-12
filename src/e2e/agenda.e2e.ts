@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { RunningToolServer } from '../adapters/mcp-tool-server.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
-import { startTwakeCalendar } from '../adapters/twake-calendar.ts';
+import { startTwakeServers, TWAKE_CALENDAR } from '../adapters/twake-servers.ts';
 import { ALLOWED_TOOLS } from '../conversation/allowed-tools.ts';
 import { computeOfferedName, makeChatBrain } from '../conversation/chat-brain.ts';
 import type { Answer, Brain } from '../conversation/ports.ts';
@@ -15,7 +15,7 @@ import { fetchLlmKey, fetchTestConfig, findSpeechProblems, makeTestChatModel } f
 
 const TODAY_QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
 
-const CALENDAR_SERVER = 'twake-dav';
+const CALENDAR_SERVER = TWAKE_CALENDAR.serverName;
 
 const ALLOWED_CALENDAR_TOOLS = ALLOWED_TOOLS[CALENDAR_SERVER] ?? [];
 
@@ -25,11 +25,12 @@ let brain: Brain;
 beforeAll(async () => {
   const config = await fetchTestConfig();
   const apiKey = await fetchLlmKey();
-  const start = await startTwakeCalendar(config.tools.timeoutMs);
-  if (!start.ok) {
-    throw new Error(`these tests need Twake Calendar's MCP server: ${start.error}`);
+  const twake = await startTwakeServers([TWAKE_CALENDAR], config.tools.timeoutMs);
+  calendar = twake.started.get(TWAKE_CALENDAR) ?? null;
+  if (calendar === null) {
+    const error = twake.failures.get(TWAKE_CALENDAR) ?? 'it did not start';
+    throw new Error(`these tests need Twake Calendar's MCP server: ${error}`);
   }
-  calendar = start.server;
   const tools = { servers: [calendar], maxRounds: config.tools.maxRounds };
   brain = makeChatBrain(makeTestChatModel(config, apiKey), 'fr', tools, SYSTEM_CLOCK);
 });
