@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { makeChatBrain } from './chat-brain.ts';
+import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
 import type { SessionLanguage } from './language.ts';
 import { PERSONAS } from './persona.ts';
@@ -57,7 +57,10 @@ interface Script {
    * it says the last question back.
    */
   readonly chatReplies?: readonly (FakeReply | Error)[];
-  /** What each calendar tool returns, by its name on the server; by default it finds nothing. */
+  /**
+   * What each tool returns, by the name the model calls it, such as
+   * twake-dav__get_todays_schedule; by default it finds nothing.
+   */
   readonly toolResults?: Readonly<Record<string, ToolResult>>;
   /** How many rounds of tool calls a turn may take; 3 by default. */
   readonly maxToolRounds?: number;
@@ -96,11 +99,28 @@ const CALENDAR_CATALOGUE: readonly ToolDescription[] = [
   makeToolDescription('delete_event', false),
 ];
 
+/** Twake Mail's tools as its server lists them, writes included. */
+const MAIL_CATALOGUE: readonly ToolDescription[] = [
+  makeToolDescription('search_emails', true),
+  makeToolDescription('get_email', true),
+  makeToolDescription('get_thread', true),
+  makeToolDescription('get_thread_emails', true),
+  makeToolDescription('list_mailboxes', true),
+  makeToolDescription('get_attachments', true),
+  makeToolDescription('mark_as_read', false),
+  makeToolDescription('send_email', false),
+];
+
 const OFFERED_TOOLS = [
   'twake-dav__get_todays_schedule',
   'twake-dav__get_events_in_range',
   'twake-dav__get_next_event',
   'twake-dav__search_events',
+  'twake-mail__search_emails',
+  'twake-mail__get_email',
+  'twake-mail__get_thread',
+  'twake-mail__get_thread_emails',
+  'twake-mail__list_mailboxes',
 ];
 
 function makeToolDescription(name: string, readOnly: boolean): ToolDescription {
@@ -158,8 +178,8 @@ interface Beni {
   readonly chatRequests: (readonly ChatMessage[])[];
   /** The names of the tools offered with each request to the chat model. */
   readonly toolsOffered: string[][];
-  /** The calls that the calendar's server ran. */
-  readonly toolCalls: { tool: string; args: Readonly<Record<string, unknown>> }[];
+  /** The calls that the tool servers ran. */
+  readonly toolCalls: { server: string; tool: string; args: Readonly<Record<string, unknown>> }[];
   readonly synthesized: { text: string; language: SessionLanguage }[];
   /** The voices of the chain asked for audio, in order. */
   readonly voicesAsked: string[];
@@ -260,15 +280,21 @@ function setUp(script: Script = {}): Beni {
       return Promise.resolve(reply.ok ? { ...reply, toolCalls: reply.toolCalls ?? [] } : reply);
     },
   };
-  const calendar: ToolServer = {
-    name: 'twake-dav',
-    tools: CALENDAR_CATALOGUE,
-    callTool: (name, args): Promise<ToolResult> => {
-      beni.toolCalls.push({ tool: name, args });
+  const makeToolServer = (server: string, tools: readonly ToolDescription[]): ToolServer => ({
+    name: server,
+    tools,
+    callTool: (tool, args): Promise<ToolResult> => {
+      beni.toolCalls.push({ server, tool, args });
       clock.advance(script.durations?.tool ?? 0);
-      return Promise.resolve(script.toolResults?.[name] ?? { ok: true, content: 'No events.' });
+      return Promise.resolve(
+        script.toolResults?.[computeOfferedName(server, tool)] ?? { ok: true, content: 'Nothing.' },
+      );
     },
-  };
+  });
+  const servers = [
+    makeToolServer('twake-dav', CALENDAR_CATALOGUE),
+    makeToolServer('twake-mail', MAIL_CATALOGUE),
+  ];
   const conversation = new Conversation(
     {
       clock,
@@ -315,7 +341,7 @@ function setUp(script: Script = {}): Beni {
       brain: makeChatBrain(
         chatModel,
         script.language ?? 'fr',
-        { servers: [calendar], maxRounds: script.maxToolRounds ?? 3 },
+        { servers, maxRounds: script.maxToolRounds ?? 3 },
         clock,
       ),
       voices: (script.voices ?? [{ name: 'fake voice' }]).map((voice) => ({
@@ -432,7 +458,7 @@ describe('an answer', () => {
   });
 });
 
-describe('the calendar tools', () => {
+describe('the tools of the Twake services', () => {
   it('are offered to the model when they are allowed and their server says they only read', async () => {
     const beni = setUp();
 
@@ -450,15 +476,17 @@ describe('the calendar tools', () => {
         callingTool('twake-dav__get_events_in_range', { when: 'tomorrow' }),
         { ok: true, text: 'Demain, votre agenda est libre.' },
       ],
-      toolResults: { get_todays_schedule: { ok: true, content: '10:00 Point équipe' } },
+      toolResults: {
+        'twake-dav__get_todays_schedule': { ok: true, content: '10:00 Point équipe' },
+      },
     });
 
     await askAQuestion(beni);
     await askAQuestion(beni);
 
     expect(beni.toolCalls).toEqual([
-      { tool: 'get_todays_schedule', args: {} },
-      { tool: 'get_events_in_range', args: { when: 'tomorrow' } },
+      { server: 'twake-dav', tool: 'get_todays_schedule', args: {} },
+      { server: 'twake-dav', tool: 'get_events_in_range', args: { when: 'tomorrow' } },
     ]);
     expect(beni.chatRequests[1]?.slice(-2)).toEqual([
       {
@@ -481,11 +509,37 @@ describe('the calendar tools', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 
+  it('answer a question about mail with the calls that its server runs', async () => {
+    const beni = setUp({
+      questions: ['Est-ce que j’ai des mails importants non lus ?'],
+      chatReplies: [
+        callingTool('twake-mail__list_mailboxes', { role: 'inbox' }),
+        callingTool('twake-mail__search_emails', { mailboxId: 'inbox', unreadOnly: true }),
+        { ok: true, text: 'Vous avez un mail non lu de Camille, sur le budget.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toEqual([
+      { server: 'twake-mail', tool: 'list_mailboxes', args: { role: 'inbox' } },
+      {
+        server: 'twake-mail',
+        tool: 'search_emails',
+        args: { mailboxId: 'inbox', unreadOnly: true },
+      },
+    ]);
+    expect(beni.played).toEqual(['Vous avez un mail non lu de Camille, sur le budget.']);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
   it.each([
     ['twake-dav__create_event', '{}', 'twake-dav__create_event is not one of the tools offered'],
     ['twake-dav__check_availability', '{}', 'twake-dav__check_availability is not one of the'],
     ['twake-dav__list_calendars', '{}', 'twake-dav__list_calendars is not one of the tools'],
     ['twake-mail__send_email', '{}', 'twake-mail__send_email is not one of the tools offered'],
+    ['twake-mail__mark_as_read', '{}', 'twake-mail__mark_as_read is not one of the tools'],
+    ['twake-mail__get_attachments', '{}', 'twake-mail__get_attachments is not one of the'],
     ['get_todays_schedule', '{}', 'get_todays_schedule is not one of the tools offered to you'],
     ['twake-dav__get_events_in_range', 'demain', 'the arguments of twake-dav__get_events_in'],
   ])(
@@ -512,7 +566,10 @@ describe('the calendar tools', () => {
     const beni = setUp({
       chatReplies: [callingTool('twake-dav__get_todays_schedule')],
       toolResults: {
-        get_todays_schedule: { ok: false, error: 'Twake Calendar did not answer within 5 s' },
+        'twake-dav__get_todays_schedule': {
+          ok: false,
+          error: 'Twake Calendar did not answer within 5 s',
+        },
       },
     });
 
@@ -748,7 +805,7 @@ describe('stage timings', () => {
     });
     const failed = setUp({
       chatReplies: [callingTool('twake-dav__get_next_event')],
-      toolResults: { get_next_event: { ok: false, error: 'HTTP 503' } },
+      toolResults: { 'twake-dav__get_next_event': { ok: false, error: 'HTTP 503' } },
       durations: { tool: 5000 },
     });
 
@@ -1249,7 +1306,9 @@ describe('logs', () => {
         callingTool('twake-dav__get_events_in_range', { when: 'tomorrow' }),
         { ok: true, text: 'Vous êtes libre.' },
       ],
-      toolResults: { get_todays_schedule: { ok: true, content: '10:00 Rendez-vous chez Dupont' } },
+      toolResults: {
+        'twake-dav__get_todays_schedule': { ok: true, content: '10:00 Rendez-vous chez Dupont' },
+      },
       durations: { tool: 300 },
     });
 

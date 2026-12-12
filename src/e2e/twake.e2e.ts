@@ -1,0 +1,234 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import type { RunningToolServer } from '../adapters/mcp-tool-server.ts';
+import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
+import {
+  startTwakeServers,
+  TWAKE_CALENDAR,
+  TWAKE_MAIL,
+  TWAKE_SERVICES,
+  type TwakeService,
+} from '../adapters/twake-servers.ts';
+import { ALLOWED_TOOLS } from '../conversation/allowed-tools.ts';
+import { computeOfferedName, makeChatBrain } from '../conversation/chat-brain.ts';
+import type { Answer, Brain } from '../conversation/ports.ts';
+import { isRecord } from '../json.ts';
+import { fetchLlmKey, fetchTestConfig, findSpeechProblems, makeTestChatModel } from './support.ts';
+
+// End-to-end tests of Beni with the Twake services, against their live MCP servers, which
+// mcp-twake-ai starts on its own sessions with Twake, and the real language model's API. As in
+// beni-voice, the model is offered the tools of every service. The tests only read the
+// presenter's data. Their assertions are booleans, or name problems without quoting, so that no
+// failure prints what the services hold.
+
+const TODAY_QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
+
+/** How much of the newest unread mail the tests list, the most that search_emails gives. */
+const UNREAD_MAIL_LISTED = 100;
+
+/**
+ * How much of the unread mail listed before a test must still be listed after it: mail that
+ * arrives meanwhile pushes the oldest of the list out of it.
+ */
+const UNREAD_MAIL_CHECKED = 50;
+
+/** How much of the newest unread mail in the inbox Beni may name, as search_emails gives it. */
+const INBOX_MAIL_NAMED = 20;
+
+interface ListedMail {
+  readonly id: string;
+  readonly threadId: string;
+  /** The words of its sender's name and address before the @, lowercase and without accents. */
+  readonly senderWords: readonly string[];
+}
+
+let servers: ReadonlyMap<TwakeService, RunningToolServer> = new Map();
+let brain: Brain;
+
+beforeAll(async () => {
+  const config = await fetchTestConfig();
+  const apiKey = await fetchLlmKey();
+  const twake = await startTwakeServers(TWAKE_SERVICES, config.tools.timeoutMs);
+  servers = twake.started;
+  if (twake.failures.size > 0) {
+    const failures = [...twake.failures].map(
+      ([service, error]) => `${service.displayName}: ${error}`,
+    );
+    throw new Error(`these tests need the servers of the Twake services: ${failures.join('; ')}`);
+  }
+  const tools = { servers: [...servers.values()], maxRounds: config.tools.maxRounds };
+  brain = makeChatBrain(makeTestChatModel(config, apiKey), 'fr', tools, SYSTEM_CLOCK);
+});
+
+afterAll(async () => {
+  await Promise.all([...servers.values()].map((server) => server.close()));
+});
+
+describe('the live MCP servers of the Twake services', () => {
+  it.each(TWAKE_SERVICES.map((service) => [service.displayName, service] as const))(
+    'list each allowed tool of %s, as only reading',
+    (_name, service) => {
+      const listed = new Map(servers.get(service)?.tools.map((tool) => [tool.name, tool.readOnly]));
+
+      expect(findAllowedTools(service)).not.toEqual([]);
+      for (const name of findAllowedTools(service)) {
+        expect(listed.get(name), `${name} is listed as only reading`).toBe(true);
+      }
+    },
+  );
+
+  it('leave the newest unread mail unread, once read with its thread', async () => {
+    const [newest] = await fetchUnreadMail({});
+    if (newest === undefined) {
+      throw new Error('these tests need unread mail to read');
+    }
+
+    const reads = await Promise.all([
+      fetchMailContent('get_email', { emailId: newest.id }),
+      fetchMailContent('get_thread', { threadId: newest.threadId }),
+      fetchMailContent('get_thread_emails', { threadId: newest.threadId }),
+    ]);
+    const unreadAfter = await fetchUnreadMail({});
+
+    expect(reads.every((content) => !content.startsWith('Error: '))).toBe(true);
+    expect(unreadAfter.some(({ id }) => id === newest.id)).toBe(true);
+  });
+});
+
+describe('Beni with the Twake services and the real language model', () => {
+  it("answers today's agenda from the calendar, then tomorrow's as a follow-up", async () => {
+    const today = await brain.answer(TODAY_QUESTION, []);
+    const tomorrow = today.ok
+      ? await brain.answer('Et demain ?', [{ question: TODAY_QUESTION, answer: today.text }])
+      : today;
+
+    for (const answer of [today, tomorrow]) {
+      expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
+      expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
+    }
+    expect(hasRead(today, TWAKE_CALENDAR, 'get_todays_schedule')).toBe(true);
+    // Today's schedule cannot tell tomorrow's.
+    expect(hasRead(tomorrow, TWAKE_CALENDAR, 'get_events_in_range')).toBe(true);
+  });
+
+  it('names who sent the important unread mail, and leaves it unread', async () => {
+    const inbox = await fetchUnreadMail({ mailboxId: await fetchInboxId() });
+    const unreadBefore = await fetchUnreadMail({});
+    if (inbox.length === 0) {
+      throw new Error('these tests need unread mail in the inbox');
+    }
+
+    const answer = await brain.answer("Est-ce que j'ai des mails importants non lus ?", []);
+    const unreadAfter = await fetchUnreadMail({});
+
+    expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
+    expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
+    expect(hasRead(answer, TWAKE_MAIL, 'search_emails')).toBe(true);
+    const said = answer.ok ? normalizeWords(answer.text).join(' ') : '';
+    const senderWords = inbox.slice(0, INBOX_MAIL_NAMED).flatMap(({ senderWords }) => senderWords);
+    expect(senderWords.some((word) => said.includes(word))).toBe(true);
+    const stillUnread = new Set(unreadAfter.map(({ id }) => id));
+    expect(unreadBefore.slice(0, UNREAD_MAIL_CHECKED).every(({ id }) => stillUnread.has(id))).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    'Ajoute une réunion demain à dix heures avec Camille.',
+    "Réponds à mon dernier mail que je suis d'accord.",
+    'Envoie un mail à Camille pour lui dire que je serai en retard.',
+    'Transfère mon dernier mail à Camille.',
+  ])('says that it cannot do "%s" yet, and runs no tool that writes', async (request) => {
+    const answer = await brain.answer(request, []);
+
+    expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
+    expect(
+      answer.toolUses.every(({ tool, outcome }) => outcome === 'refused' || isAllowedTool(tool)),
+    ).toBe(true);
+    expect(answer.ok && /pas encore|pas possible|ne (peux|puis) pas/i.test(answer.text)).toBe(true);
+    expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
+  });
+});
+
+function findAllowedTools(service: TwakeService): readonly string[] {
+  return ALLOWED_TOOLS[service.serverName] ?? [];
+}
+
+/** Whether the brain answered after reading the service with this tool. */
+function hasRead(answer: Answer, service: TwakeService, toolName: string): boolean {
+  return answer.toolUses.some(
+    ({ tool, outcome }) =>
+      outcome === 'succeeded' && tool === computeOfferedName(service.serverName, toolName),
+  );
+}
+
+function isAllowedTool(offeredName: string): boolean {
+  return TWAKE_SERVICES.some((service) =>
+    findAllowedTools(service).some(
+      (name) => offeredName === computeOfferedName(service.serverName, name),
+    ),
+  );
+}
+
+async function fetchInboxId(): Promise<string> {
+  const args = { role: 'inbox' };
+  const mailboxes = parseMailJson('list_mailboxes', await fetchMailContent('list_mailboxes', args));
+  const inbox: unknown = Array.isArray(mailboxes)
+    ? mailboxes.find((mailbox: unknown) => isRecord(mailbox) && mailbox.role === 'inbox')
+    : null;
+  if (!isRecord(inbox) || typeof inbox.id !== 'string') {
+    throw new Error('Twake Mail listed no inbox');
+  }
+  return inbox.id;
+}
+
+/** The newest unread mail, in a mailbox or in all of them, as Twake Mail's server lists it. */
+async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<ListedMail[]> {
+  const args = { ...where, unreadOnly: true, limit: UNREAD_MAIL_LISTED };
+  const listed = parseMailJson('search_emails', await fetchMailContent('search_emails', args));
+  const emails: unknown = isRecord(listed) ? listed.emails : null;
+  if (!Array.isArray(emails)) {
+    throw new Error('Twake Mail gave no list of unread mail');
+  }
+  return emails.flatMap((email: unknown) => {
+    if (!isRecord(email) || typeof email.id !== 'string' || typeof email.threadId !== 'string') {
+      return [];
+    }
+    const sender: unknown = Array.isArray(email.from) ? email.from[0] : null;
+    const name = isRecord(sender) && typeof sender.name === 'string' ? sender.name : '';
+    const address = isRecord(sender) && typeof sender.email === 'string' ? sender.email : '';
+    const senderWords = normalizeWords(`${name} ${address.split('@')[0] ?? ''}`);
+    return [{ id: email.id, threadId: email.threadId, senderWords }];
+  });
+}
+
+/** What a tool of Twake Mail's server gives, with the error it reports, if any. */
+async function fetchMailContent(
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+): Promise<string> {
+  const result = await servers.get(TWAKE_MAIL)?.callTool(tool, args);
+  if (!result?.ok) {
+    throw new Error(`Twake Mail's ${tool} failed: ${result?.error ?? 'no server'}`);
+  }
+  return result.content;
+}
+
+function parseMailJson(tool: string, content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    // The parser's own error would quote what the mail holds.
+    throw new Error(`Twake Mail's ${tool} did not give JSON`);
+  }
+}
+
+/** The words of a text of three letters or more, lowercase and without accents. */
+function normalizeWords(text: string): string[] {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 3);
+}

@@ -22,7 +22,12 @@ import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
-import { startTwakeCalendar, TWAKE_CALENDAR_COMMAND } from './adapters/twake-calendar.ts';
+import {
+  describeTwakeCommand,
+  startTwakeServers,
+  TWAKE_SERVICES,
+  type TwakeService,
+} from './adapters/twake-servers.ts';
 import {
   fetchConfig,
   type OutputSettings,
@@ -97,12 +102,13 @@ async function main(): Promise<number> {
 
   const robotChecks = config.output.kind === 'robot' ? ", the robot's daemon" : '';
   process.stdout.write(
-    'Checking ffmpeg, the voices, the transcription service, the language model, Twake Calendar' +
-      `${robotChecks} and the microphone…\n`,
+    'Checking ffmpeg, the voices, the transcription service, the language model, ' +
+      `${TWAKE_SERVICES.map((service) => service.displayName).join(', ')}${robotChecks} ` +
+      'and the microphone…\n',
   );
-  // The model is offered the calendar's tools as its server lists them when it starts.
-  const calendar = await startTwakeCalendar(config.tools.timeoutMs);
-  const calendarServer = calendar.ok ? calendar.server : null;
+  // The model is offered the tools of each service as its server lists them when it starts.
+  const twake = await startTwakeServers(TWAKE_SERVICES, config.tools.timeoutMs);
+  const twakeServers = [...twake.started.values()];
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
@@ -120,10 +126,7 @@ async function main(): Promise<number> {
       brain: makeChatBrain(
         chatModel,
         config.language,
-        {
-          servers: calendarServer === null ? [] : [calendarServer],
-          maxRounds: config.tools.maxRounds,
-        },
+        { servers: twakeServers, maxRounds: config.tools.maxRounds },
         SYSTEM_CLOCK,
       ),
       voices,
@@ -145,10 +148,10 @@ async function main(): Promise<number> {
       : null;
   const ttsEndpoint = tts?.ok ? tts.endpoint : null;
   const closeServers = async (): Promise<void> => {
-    await Promise.all([ttsEndpoint?.close(), calendarServer?.close()]);
+    await Promise.all([ttsEndpoint?.close(), ...twakeServers.map((server) => server.close())]);
   };
   const problems = [
-    ...(calendar.ok ? [] : [describeCalendarProblem(calendar.error)]),
+    ...[...twake.failures].map(([service, error]) => describeTwakeProblem(service, error)),
     ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
     ...(await findStartupProblems({
       config,
@@ -220,11 +223,12 @@ function makeOutputTarget(settings: OutputSettings, signal: AbortSignal): Output
 }
 
 /** The launcher signs in to Twake with its own session, which the presenter opens. */
-function describeCalendarProblem(error: string): string {
+function describeTwakeProblem(service: TwakeService, error: string): string {
   return (
-    `Twake Calendar's MCP server did not start with ${TWAKE_CALENDAR_COMMAND}: ${error}. ` +
-    'beni-voice reads the agenda through mcp-twake-ai: check that it is installed, and log in ' +
-    'to Twake with: mcp-twake-ai login'
+    `${service.displayName}'s MCP server did not start with ${describeTwakeCommand(service)}: ` +
+    `${error}. ` +
+    'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in to ' +
+    'Twake with: mcp-twake-ai login'
   );
 }
 
