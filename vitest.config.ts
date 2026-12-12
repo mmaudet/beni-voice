@@ -11,6 +11,8 @@ export default defineConfig({
           testTimeout: 60_000,
           // The end-to-end tests share the microphone and the transcription service.
           fileParallelism: false,
+          // Starts that service from the checkout, unless BENI_TRANSCRIPTION_URL names one.
+          globalSetup: ['src/e2e/global-setup.ts'],
         },
       },
     ],

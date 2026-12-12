@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { inject } from 'vitest';
 
 import { makeJsonLogger } from '../adapters/json-logger.ts';
 import { type Config, fetchConfig } from '../config.ts';
@@ -23,9 +24,15 @@ export const TEST_TEMP_DIR_PREFIX = 'beni-voice-e2e-';
 /** ffplay plays to SDL's dummy driver, so nothing is heard. */
 export const SILENT_PLAYBACK: { readonly SDL_AUDIODRIVER: string } = { SDL_AUDIODRIVER: 'dummy' };
 
-/** The config beni-voice would run with: its config file, with the environment's overrides. */
+/**
+ * The config beni-voice would run with: its config file, with the environment's overrides and
+ * the tests' transcription service.
+ */
 export async function fetchTestConfig(): Promise<Config> {
-  const loaded = await fetchConfig(join(ROOT, 'beni-voice.config.json'), process.env);
+  const loaded = await fetchConfig(join(ROOT, 'beni-voice.config.json'), {
+    ...process.env,
+    BENI_TRANSCRIPTION_URL: inject('transcriptionUrl'),
+  });
   if (!loaded.ok) {
     throw new Error(loaded.errors.join('\n'));
   }
@@ -98,7 +105,8 @@ export function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): 
 
 /**
  * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
- * on the Mac unless env says otherwise, whatever the config file says.
+ * on the Mac and uses the tests' transcription service unless env says otherwise, whatever the
+ * config file says.
  */
 export class BeniVoiceProcess {
   readonly exited: Promise<number | null>;
@@ -115,6 +123,7 @@ export class BeniVoiceProcess {
         ...SILENT_PLAYBACK,
         BENI_LOG_LEVEL: 'info',
         BENI_OUTPUT: 'mac',
+        BENI_TRANSCRIPTION_URL: inject('transcriptionUrl'),
         ...env,
       },
       stdio: 'pipe',
