@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+import { makeDaemonBody } from './adapters/daemon-body.ts';
 import { makeFfmpegRecorder } from './adapters/ffmpeg-recorder.ts';
 import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
 import { type AppLogger, makeJsonLogger } from './adapters/json-logger.ts';
@@ -11,9 +12,11 @@ import { makeSayVoice } from './adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
-import { fetchConfig } from './config.ts';
+import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
+import { fetchConfig, type OutputSettings } from './config.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
+import type { OutputTarget } from './conversation/ports.ts';
 import { describeError } from './errors.ts';
 import { findStartupProblems } from './startup.ts';
 
@@ -38,15 +41,7 @@ async function main(): Promise<number> {
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
   });
-  process.stdout.write(
-    'Checking ffmpeg, the voice, the transcription service and the microphone…\n',
-  );
-  const problems = await findStartupProblems({ config, recorder, signal: session.signal });
-  if (problems.length > 0) {
-    process.stderr.write(problems.map((problem) => `${problem}\n`).join(''));
-    return 1;
-  }
-
+  const output = makeOutputTarget(config.output, session.signal);
   const display = makeTerminalDisplay(process.stdout);
   const conversation = new Conversation(
     {
@@ -57,20 +52,69 @@ async function main(): Promise<number> {
         signal: session.signal,
       }),
       voices: [makeSayVoice({ tempDir, signal: session.signal })],
-      output: { kind: 'mac', speaker: makeFfplaySpeaker({ signal: session.signal }) },
+      output,
       display,
       logger,
     },
     { language: config.language },
   );
-  process.stdout.write(`Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}.\n`);
+
+  const robotChecks = config.output.kind === 'robot' ? ", the robot's daemon" : '';
+  process.stdout.write(
+    `Checking ffmpeg, the voice, the transcription service${robotChecks} and the microphone…\n`,
+  );
+  // The daemon fetches the audio of what Beni says from this endpoint, served by the conversation.
+  const tts =
+    config.output.kind === 'robot'
+      ? await startTtsEndpoint({
+          port: config.output.ttsPort,
+          renderSpeech: (text) => conversation.renderSpeech(text),
+          logger,
+        })
+      : null;
+  const ttsEndpoint = tts?.ok ? tts.endpoint : null;
+  const problems = [
+    ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
+    ...(await findStartupProblems({ config, recorder, output, signal: session.signal })),
+  ];
+  if (problems.length > 0) {
+    await ttsEndpoint?.close();
+    process.stderr.write(problems.map((problem) => `${problem}\n`).join(''));
+    return 1;
+  }
+
+  process.stdout.write(
+    `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
+      `${describeOutput(config.output)}\n`,
+  );
   display.show({ type: 'phase', phase: 'idle' });
 
   await waitUntilTheOperatorQuits(conversation, logger);
   await conversation.shutdown();
+  await ttsEndpoint?.close();
   session.abort();
   process.stdout.write('\nBye.\n');
   return 0;
+}
+
+function makeOutputTarget(settings: OutputSettings, signal: AbortSignal): OutputTarget {
+  return settings.kind === 'robot'
+    ? { kind: 'robot', body: makeDaemonBody({ url: settings.daemonUrl, signal }) }
+    : { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
+}
+
+/** The daemon was started with this port in its BENI_TTS_URL, so moving it means a restart. */
+function describeTtsEndpointProblem(error: string): string {
+  return (
+    `beni-voice cannot serve the robot's audio: ${error}. Stop what listens on that port, ` +
+    'or choose another robot.ttsPort and restart the daemon: scripts/robot-daemon.sh stop, then start'
+  );
+}
+
+function describeOutput(settings: OutputSettings): string {
+  return settings.kind === 'robot'
+    ? `Beni speaks through the robot, whose daemon is at ${settings.daemonUrl}.`
+    : "Beni speaks on the Mac's speaker.";
 }
 
 /** Enter is the talk key. Ctrl-C, or the end of the input, quits. */
