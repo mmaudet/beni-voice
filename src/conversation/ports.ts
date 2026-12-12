@@ -18,6 +18,8 @@ export interface TurnTimings {
   readonly transcriptionMs: number | null;
   /** How long the brain took to answer; null when Beni did not understand the question. */
   readonly thinkingMs: number | null;
+  /** Each tool that the brain called while it thought, in order. */
+  readonly tools: readonly ToolUse[];
   /** Each voice of the chain asked for the answer's audio, in order; empty when none was. */
   readonly synthesis: readonly SynthesisAttempt[];
   /**
@@ -71,23 +73,79 @@ export interface Transcriber {
   transcribe(wav: Uint8Array, language: SessionLanguage): Promise<Transcription>;
 }
 
-/** One message of a chat with a language model. */
-export interface ChatMessage {
-  readonly role: 'system' | 'user' | 'assistant';
-  readonly content: string;
+/** A tool offered to the model, under a name that no other tool server uses. */
+export interface ChatTool {
+  readonly name: string;
+  readonly description: string;
+  /** The JSON Schema of its arguments. */
+  readonly parameters: Readonly<Record<string, unknown>>;
 }
 
+/** A call the model asks for, with its arguments as the JSON text the model wrote. */
+export interface ToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: string;
+}
+
+/** One message of a chat with a language model. */
+export type ChatMessage =
+  | { readonly role: 'system' | 'user'; readonly content: string }
+  | {
+      readonly role: 'assistant';
+      readonly content: string;
+      /** The tools the model called in this message, whose results follow it. */
+      readonly toolCalls: readonly ToolCall[];
+    }
+  | { readonly role: 'tool'; readonly toolCallId: string; readonly content: string };
+
+/** The model's next message: its text, empty when it calls tools to answer first. */
 export type ChatReply =
-  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
+  | { readonly ok: true; readonly text: string; readonly toolCalls: readonly ToolCall[] }
+  | { readonly ok: false; readonly error: string };
 
 /** A language model to chat with, such as Qwen behind an OpenAI-compatible API. */
 export interface ChatModel {
-  /** Returns the assistant's next message after these ones. */
-  complete(messages: readonly ChatMessage[]): Promise<ChatReply>;
+  /** Returns the assistant's next message after these ones, which may call the tools offered. */
+  complete(messages: readonly ChatMessage[], tools: readonly ChatTool[]): Promise<ChatReply>;
 }
 
+/** A tool as its server describes it. */
+export interface ToolDescription {
+  readonly name: string;
+  readonly description: string;
+  /** The JSON Schema of its arguments. */
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  /** Whether its server says that it only reads, and changes nothing. */
+  readonly readOnly: boolean;
+}
+
+export type ToolResult =
+  { readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string };
+
+/** A server of tools, such as Twake Calendar's MCP server. */
+export interface ToolServer {
+  /** Its name, such as twake-dav, which prefixes the names of its tools for the model. */
+  readonly name: string;
+  /** The tools it offered when it started. */
+  readonly tools: readonly ToolDescription[];
+  /** Runs one of its tools, and returns the result as text. */
+  callTool(name: string, args: Readonly<Record<string, unknown>>): Promise<ToolResult>;
+}
+
+/** A tool that the brain called during a turn. */
+export interface ToolUse {
+  /** The tool's name, as the model called it. */
+  readonly tool: string;
+  readonly durationMs: number;
+  /** A refused call, to a tool not offered or with arguments that do not parse, ran nothing. */
+  readonly outcome: 'succeeded' | 'failed' | 'refused';
+}
+
+/** The brain's answer, or why it has none, with the tools it called on the way. */
 export type Answer =
-  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
+  | { readonly ok: true; readonly text: string; readonly toolUses: readonly ToolUse[] }
+  | { readonly ok: false; readonly error: string; readonly toolUses: readonly ToolUse[] };
 
 /** A question of the session, and Beni's answer to it. */
 export interface Exchange {

@@ -9,7 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { inject } from 'vitest';
 
 import { makeJsonLogger } from '../adapters/json-logger.ts';
-import { fetchKeychainSecret, GRADIUM_API_KEY_ITEM } from '../adapters/keychain.ts';
+import {
+  fetchKeychainSecret,
+  GRADIUM_API_KEY_ITEM,
+  type KeychainItem,
+  LLM_API_KEY_ITEM,
+} from '../adapters/keychain.ts';
+import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { Brain, Logger, Recorder, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
@@ -21,6 +27,9 @@ export const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
 /** The name of every temporary folder a test makes, unlike those of beni-voice itself. */
 export const TEST_TEMP_DIR_PREFIX = 'beni-voice-e2e-';
+
+/** Well above beni-voice's own: the tests check what the model answers, not how fast. */
+const ANSWER_TIMEOUT_MS = 20_000;
 
 /** ffplay plays to SDL's dummy driver, so nothing is heard. */
 export const SILENT_PLAYBACK: { readonly SDL_AUDIODRIVER: string } = { SDL_AUDIODRIVER: 'dummy' };
@@ -41,19 +50,47 @@ export async function fetchTestConfig(): Promise<Config> {
 }
 
 /** Gradium's key from the Keychain, for the tests that pay for its voice. */
-export async function fetchGradiumKey(): Promise<string> {
+export function fetchGradiumKey(): Promise<string> {
+  return fetchTestKey(GRADIUM_API_KEY_ITEM, "Gradium's key");
+}
+
+/** The language model's key from the Keychain, for the tests that ask the real model. */
+export function fetchLlmKey(): Promise<string> {
+  return fetchTestKey(LLM_API_KEY_ITEM, "the language model's key");
+}
+
+async function fetchTestKey(item: KeychainItem, what: string): Promise<string> {
   const session = new AbortController();
-  const secret = await fetchKeychainSecret(GRADIUM_API_KEY_ITEM, session.signal);
+  const secret = await fetchKeychainSecret(item, session.signal);
   session.abort();
   if (!secret.ok) {
-    throw new Error(`this test needs Gradium's key in the Keychain: ${secret.error}`);
+    throw new Error(`this test needs ${what} in the Keychain: ${secret.error}`);
   }
   return secret.secret;
 }
 
+/** The real language model, which the tests wait for longer than beni-voice does. */
+export function makeTestChatModel(config: Config, apiKey: string): OpenAiChatModel {
+  return makeOpenAiChatModel({ ...config.llm, apiKey, timeoutMs: ANSWER_TIMEOUT_MS });
+}
+
+/**
+ * What keeps an answer from reading as speech: more than three sentences, markdown or links. The
+ * problems are named, never quoted, as the answer may tell what the presenter's calendar holds.
+ */
+export function findSpeechProblems(answer: string): string[] {
+  const sentences = answer.split(/(?<=[.!?…])\s+/).filter((sentence) => sentence.trim() !== '');
+  return [
+    ...(sentences.length > 3 ? [`${String(sentences.length)} sentences`] : []),
+    ...(/[*#_`[\]|]|^\s*[-•]\s/m.test(answer) ? ['markdown'] : []),
+    ...(/https?:|www\./i.test(answer) ? ['a link'] : []),
+    ...(answer.includes('\n') ? ['more than one line'] : []),
+  ];
+}
+
 /** A brain that says the question back, for the tests of the voice chain around the brain. */
 export const ECHO_BRAIN: Brain = {
-  answer: (question) => Promise.resolve({ ok: true, text: question }),
+  answer: (question) => Promise.resolve({ ok: true, text: question, toolUses: [] }),
 };
 
 /** A private temporary folder for one test, which the test removes. */

@@ -2,11 +2,14 @@ import { PassThrough } from 'node:stream';
 
 import { describe, expect, it } from 'vitest';
 
-import type { SynthesisAttempt } from '../conversation/ports.ts';
+import type { SynthesisAttempt, ToolUse } from '../conversation/ports.ts';
 import { makeTerminalDisplay } from './terminal-display.ts';
 
-/** The timings line of a turn whose voices were asked as given. */
-function showTimings(synthesis: readonly SynthesisAttempt[]): string {
+/** The timings line of a turn whose voices were asked, and tools called, as given. */
+function showTimings(
+  synthesis: readonly SynthesisAttempt[],
+  tools: readonly ToolUse[] = [],
+): string {
   const output = new PassThrough();
   makeTerminalDisplay(output).show({
     type: 'timings',
@@ -14,6 +17,7 @@ function showTimings(synthesis: readonly SynthesisAttempt[]): string {
       recordingMs: 2500,
       transcriptionMs: 420,
       thinkingMs: 650,
+      tools,
       synthesis,
       firstAudioMs: synthesis.some((attempt) => attempt.succeeded) ? 11_420 : null,
     },
@@ -49,5 +53,21 @@ describe('the timings line', () => {
       '· synthesis gradium failed 0.12 s, say failed 0.03 s · first audio n/a',
     );
     expect(unasked).toContain('· synthesis n/a ·');
+  });
+
+  it('shows the tools called while thinking, refused and failed ones too', () => {
+    const line = showTimings(
+      [{ voice: 'gradium', durationMs: 2300, succeeded: true }],
+      [
+        { tool: 'twake-dav__get_todays_schedule', durationMs: 250, outcome: 'succeeded' },
+        { tool: 'twake-dav__create_event', durationMs: 0, outcome: 'refused' },
+        { tool: 'twake-dav__get_next_event', durationMs: 5000, outcome: 'failed' },
+      ],
+    );
+
+    expect(line).toContain(
+      '· thinking 0.65 s · tools twake-dav__get_todays_schedule 0.25 s, twake-dav__create_event ' +
+        'refused, twake-dav__get_next_event failed 5.00 s · synthesis',
+    );
   });
 });

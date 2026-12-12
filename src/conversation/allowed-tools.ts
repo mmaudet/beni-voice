@@ -1,0 +1,13 @@
+/**
+ * The tools Beni may call, by server. Beni only reads the presenter's data: a tool is offered to
+ * the model only when it is listed here and its server says that it only reads.
+ */
+export const ALLOWED_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  'twake-dav': [
+    'get_todays_schedule',
+    'get_events_in_range',
+    'get_next_event',
+    'search_events',
+    'list_calendars',
+  ],
+};

@@ -22,6 +22,7 @@ import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
+import { startTwakeCalendar, TWAKE_CALENDAR_COMMAND } from './adapters/twake-calendar.ts';
 import {
   fetchConfig,
   type OutputSettings,
@@ -94,6 +95,14 @@ async function main(): Promise<number> {
     return 1;
   }
 
+  const robotChecks = config.output.kind === 'robot' ? ", the robot's daemon" : '';
+  process.stdout.write(
+    'Checking ffmpeg, the voices, the transcription service, the language model, Twake Calendar' +
+      `${robotChecks} and the microphone…\n`,
+  );
+  // The model is offered the calendar's tools as its server lists them when it starts.
+  const calendar = await startTwakeCalendar(config.tools.timeoutMs);
+  const calendarServer = calendar.ok ? calendar.server : null;
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
@@ -108,7 +117,15 @@ async function main(): Promise<number> {
         url: config.transcriptionUrl,
         signal: session.signal,
       }),
-      brain: makeChatBrain(chatModel, config.language),
+      brain: makeChatBrain(
+        chatModel,
+        config.language,
+        {
+          servers: calendarServer === null ? [] : [calendarServer],
+          maxRounds: config.tools.maxRounds,
+        },
+        SYSTEM_CLOCK,
+      ),
       voices,
       output,
       display,
@@ -117,11 +134,6 @@ async function main(): Promise<number> {
     { language: config.language },
   );
 
-  const robotChecks = config.output.kind === 'robot' ? ", the robot's daemon" : '';
-  process.stdout.write(
-    `Checking ffmpeg, the voices, the transcription service, the language model${robotChecks} ` +
-      'and the microphone…\n',
-  );
   // The daemon fetches the audio of what Beni says from this endpoint, served by the conversation.
   const tts =
     config.output.kind === 'robot'
@@ -132,7 +144,11 @@ async function main(): Promise<number> {
         })
       : null;
   const ttsEndpoint = tts?.ok ? tts.endpoint : null;
+  const closeServers = async (): Promise<void> => {
+    await Promise.all([ttsEndpoint?.close(), calendarServer?.close()]);
+  };
   const problems = [
+    ...(calendar.ok ? [] : [describeCalendarProblem(calendar.error)]),
     ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
     ...(await findStartupProblems({
       config,
@@ -143,7 +159,7 @@ async function main(): Promise<number> {
     })),
   ];
   if (problems.length > 0) {
-    await ttsEndpoint?.close();
+    await closeServers();
     process.stderr.write(problems.map((problem) => `${problem}\n`).join(''));
     return 1;
   }
@@ -157,7 +173,7 @@ async function main(): Promise<number> {
 
   await waitUntilTheOperatorQuits(conversation, logger);
   await conversation.shutdown();
-  await ttsEndpoint?.close();
+  await closeServers();
   session.abort();
   process.stdout.write('\nBye.\n');
   return 0;
@@ -201,6 +217,15 @@ function makeOutputTarget(settings: OutputSettings, signal: AbortSignal): Output
   return settings.kind === 'robot'
     ? { kind: 'robot', body: makeDaemonBody({ url: settings.daemonUrl, signal }) }
     : { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
+}
+
+/** The launcher signs in to Twake with its own session, which the presenter opens. */
+function describeCalendarProblem(error: string): string {
+  return (
+    `Twake Calendar's MCP server did not start with ${TWAKE_CALENDAR_COMMAND}: ${error}. ` +
+    'beni-voice reads the agenda through mcp-twake-ai: check that it is installed, and log in ' +
+    'to Twake with: mcp-twake-ai login'
+  );
 }
 
 /** The daemon was started with this port in its BENI_TTS_URL, so moving it means a restart. */
