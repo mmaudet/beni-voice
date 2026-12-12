@@ -23,6 +23,8 @@ export interface FakeHttpServer {
   readonly requests: readonly RecordedRequest[];
   /** The headers of each request, in the same order. */
   readonly headers: readonly IncomingHttpHeaders[];
+  /** Answers the requests that follow with this answer instead. Setting it cannot fail. */
+  changeAnswer(answer: FakeAnswer): void;
   /** Stops listening and drops the requests left unanswered, even if it was already stopped. */
   close(): Promise<void>;
 }
@@ -30,7 +32,8 @@ export interface FakeHttpServer {
 const runningServers = new Set<FakeHttpServer>();
 
 /** Starts a fake server on a free port of 127.0.0.1, which records each request then answers. */
-export async function startFakeHttpServer(answer: FakeAnswer): Promise<FakeHttpServer> {
+export async function startFakeHttpServer(firstAnswer: FakeAnswer): Promise<FakeHttpServer> {
+  let answer = firstAnswer;
   const requests: RecordedRequest[] = [];
   const headers: IncomingHttpHeaders[] = [];
   const server = createServer((request, response) => {
@@ -68,6 +71,9 @@ export async function startFakeHttpServer(answer: FakeAnswer): Promise<FakeHttpS
     url: `http://127.0.0.1:${String(address.port)}`,
     requests,
     headers,
+    changeAnswer: (next) => {
+      answer = next;
+    },
     close: () => closeServer(server),
   };
   runningServers.add(fake);
