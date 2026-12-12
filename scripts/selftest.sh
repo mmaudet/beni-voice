@@ -7,6 +7,8 @@
 #     spoken by macOS `say`;
 #   - once warm, it transcribes the French question well under a second;
 #   - its warm route opens a warm period, which a transcription ends;
+#   - after 15 s of idle, the French question asked during a warm period is transcribed in
+#     under 0.3 s;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
 # Then the assistant's end-to-end tests (npm run e2e) run against this service.
@@ -25,6 +27,11 @@ FRENCH_KEY_WORDS=(agenda aujourd)
 ENGLISH_QUESTION="What is on my calendar today?"
 ENGLISH_KEY_WORDS=(calendar today)
 WARM_BUDGET_SECONDS=0.5
+# After this long without requests, the first inference is slow again (about 0.8 s on an M4 Pro).
+IDLE_SECONDS=15
+# How long the presenter speaks, while the warm period runs, before the question is sent.
+SPEAKING_SECONDS=3
+AFTER_IDLE_BUDGET_SECONDS=0.3
 
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 pass() { log "PASS $*"; }
@@ -142,6 +149,25 @@ check_warm_route() {
   fi
 }
 
+# Times the French question after IDLE_SECONDS of idle: first without a warm period, for
+# reference only, then with one opened SPEAKING_SECONDS before, as beni-voice opens it when
+# recording starts.
+check_latency_after_idle() {
+  local status seconds
+  sleep "$IDLE_SECONDS"
+  read -r status seconds < <(post_french_question)
+  log "after ${IDLE_SECONDS}s of idle, without a warm period, the French question takes ${seconds}s"
+  sleep "$IDLE_SECONDS"
+  curl -sS -o /dev/null -X POST "$URL/warm" || true
+  sleep "$SPEAKING_SECONDS"
+  read -r status seconds < <(post_french_question)
+  if [ "$status" = 200 ] && is_under "$seconds" "$AFTER_IDLE_BUDGET_SECONDS"; then
+    pass "after ${IDLE_SECONDS}s of idle, with a warm period, the French question takes ${seconds}s (budget ${AFTER_IDLE_BUDGET_SECONDS}s)"
+  else
+    fail "after ${IDLE_SECONDS}s of idle, with a warm period: HTTP ${status:-none} in ${seconds:-?}s (budget ${AFTER_IDLE_BUDGET_SECONDS}s)"
+  fi
+}
+
 # Usage: expect_rejection <description> <curl arguments...>
 expect_rejection() {
   local description="$1" status message
@@ -197,6 +223,7 @@ main() {
   check_transcript "an English question" "$WORK/english.wav" en "${ENGLISH_KEY_WORDS[@]}"
   check_warm_latency
   check_warm_route
+  check_latency_after_idle
   check_unusable_requests_are_rejected
   check_assistant_end_to_end
   check_log_has_no_transcript
