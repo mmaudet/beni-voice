@@ -16,34 +16,52 @@ export interface TranscriptionClientOptions {
 
 export type ServiceHealth = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
+/** The service's answer, whatever its HTTP status, or why there was none. */
+type ServiceAnswer =
+  | { readonly ok: true; readonly status: number; readonly body: unknown }
+  | { readonly ok: false; readonly error: string };
+
 export function makeTranscriptionClient(options: TranscriptionClientOptions): Transcriber {
-  const endpoint = makeServiceUrl(options.url, 'v1/audio/transcriptions');
+  const transcriptionsEndpoint = makeServiceUrl(options.url, 'v1/audio/transcriptions');
+
+  /** Posts to the service and reads its JSON answer, unless the session ends or time runs out. */
+  const fetchAnswer = async (
+    endpoint: URL,
+    body: FormData | null,
+    timeoutMs: number,
+  ): Promise<ServiceAnswer> => {
+    let response: Response;
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        body,
+        signal: AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]),
+      });
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        error: `the transcription service at ${options.url} did not answer: ${describeError(error)}`,
+      };
+    }
+    return { ok: true, status: response.status, body: await readJson(response) };
+  };
+
   return {
     transcribe: async (wav: Uint8Array, language: SessionLanguage): Promise<Transcription> => {
       const form = new FormData();
       form.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'question.wav');
       form.append('language', language);
-      let response: Response;
-      try {
-        response = await fetch(endpoint, {
-          method: 'POST',
-          body: form,
-          signal: AbortSignal.any([options.signal, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]),
-        });
-      } catch (error: unknown) {
-        return {
-          ok: false,
-          error: `the transcription service at ${options.url} did not answer: ${describeError(error)}`,
-        };
+      const answer = await fetchAnswer(transcriptionsEndpoint, form, TRANSCRIPTION_TIMEOUT_MS);
+      if (!answer.ok) {
+        return answer;
       }
-      const body = await readJson(response);
-      if (!response.ok) {
-        return { ok: false, error: findErrorMessage(body) ?? `HTTP ${String(response.status)}` };
+      if (!isSuccess(answer.status)) {
+        return { ok: false, error: describeRefusal(answer.status, answer.body) };
       }
-      if (!hasText(body)) {
+      if (!hasText(answer.body)) {
         return { ok: false, error: 'the transcription service sent a response without text' };
       }
-      return { ok: true, text: body.text };
+      return { ok: true, text: answer.body.text };
     },
   };
 }
@@ -70,6 +88,15 @@ async function readJson(response: Response): Promise<unknown> {
   } catch {
     return null;
   }
+}
+
+function isSuccess(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+/** Why the service refused a request: the message of its error body, or else its status. */
+function describeRefusal(status: number, body: unknown): string {
+  return findErrorMessage(body) ?? `HTTP ${String(status)}`;
 }
 
 function hasText(body: unknown): body is { text: string } {
