@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { ChatMessage } from '../conversation/ports.ts';
+import type { ChatMessage, ChatTool } from '../conversation/ports.ts';
 import {
   closeFakeHttpServers,
   type FakeHttpServer,
@@ -12,6 +12,14 @@ const QUESTION: readonly ChatMessage[] = [
   { role: 'system', content: 'Tu es Beni.' },
   { role: 'user', content: 'Qui es-tu ?' },
 ];
+
+const AGENDA_TOOL: ChatTool = {
+  name: 'twake-dav__get_todays_schedule',
+  description: 'Get the events scheduled for today.',
+  parameters: { type: 'object', properties: { calendar: { type: 'string' } } },
+};
+
+const AGENDA_CALL = { id: 'call-1', name: 'twake-dav__get_todays_schedule', arguments: '{}' };
 
 /** A hash as long as the one LiteLLM gives of a rejected key. */
 const KEY_HASH = 'e748b48288c01e1e776ae4db36dd8c965c9fcdd25e17f888f83f3cde48c23e2b';
@@ -29,9 +37,9 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       body: { choices: [{ index: 0, message: { role: 'assistant', content: 'Je suis Beni.' } }] },
     });
 
-    const reply = await makeModel(api).complete(QUESTION);
+    const reply = await makeModel(api).complete(QUESTION, []);
 
-    expect(reply).toEqual({ ok: true, text: 'Je suis Beni.' });
+    expect(reply).toEqual({ ok: true, text: 'Je suis Beni.', toolCalls: [] });
     expect(api.requests).toEqual([
       {
         route: 'POST /v1/chat/completions',
@@ -44,6 +52,90 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       },
     ]);
     expect(api.headers.map((headers) => headers.authorization)).toEqual(['Bearer test-key']);
+  });
+
+  it('offers the tools, and returns the calls the model asks for', async () => {
+    const api = await startFakeHttpServer({
+      status: 200,
+      body: {
+        choices: [
+          {
+            index: 0,
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call-1',
+                  type: 'function',
+                  function: { name: 'twake-dav__get_todays_schedule', arguments: '{}' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    const reply = await makeModel(api).complete(QUESTION, [AGENDA_TOOL]);
+
+    expect(reply).toEqual({ ok: true, text: '', toolCalls: [AGENDA_CALL] });
+    expect(api.requests.map((request) => request.body)).toEqual([
+      {
+        model: 'qwen3.8-scaleway',
+        messages: QUESTION,
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'twake-dav__get_todays_schedule',
+              description: 'Get the events scheduled for today.',
+              parameters: { type: 'object', properties: { calendar: { type: 'string' } } },
+            },
+          },
+        ],
+        reasoning_effort: 'none',
+        max_completion_tokens: 300,
+      },
+    ]);
+  });
+
+  it('sends back the calls of the model with their results', async () => {
+    const api = await startFakeHttpServer({
+      status: 200,
+      body: { choices: [{ index: 0, message: { role: 'assistant', content: 'Rien.' } }] },
+    });
+
+    const reply = await makeModel(api).complete(
+      [
+        ...QUESTION,
+        { role: 'assistant', content: '', toolCalls: [AGENDA_CALL] },
+        { role: 'tool', toolCallId: 'call-1', content: 'No events today.' },
+      ],
+      [AGENDA_TOOL],
+    );
+
+    expect(reply).toEqual({ ok: true, text: 'Rien.', toolCalls: [] });
+    expect(api.requests.map((request) => request.body)).toMatchObject([
+      {
+        messages: [
+          ...QUESTION,
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call-1',
+                type: 'function',
+                function: { name: 'twake-dav__get_todays_schedule', arguments: '{}' },
+              },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call-1', content: 'No events today.' },
+        ],
+      },
+    ]);
   });
 
   it('sends and prints nothing from the OpenAI variables of the shell', async () => {
@@ -60,7 +152,11 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       body: { choices: [{ index: 0, message: { role: 'assistant', content: 'Bonjour.' } }] },
     });
 
-    expect(await makeModel(api).complete(QUESTION)).toEqual({ ok: true, text: 'Bonjour.' });
+    expect(await makeModel(api).complete(QUESTION, [])).toEqual({
+      ok: true,
+      text: 'Bonjour.',
+      toolCalls: [],
+    });
     expect(api.headers.map((headers) => headers.authorization)).toEqual(['Bearer test-key']);
     expect(JSON.stringify(api.headers)).not.toContain('from-the-shell');
     for (const print of printed) {
@@ -81,7 +177,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       },
     });
 
-    const reply = await makeModel(api).complete(QUESTION);
+    const reply = await makeModel(api).complete(QUESTION, []);
 
     expect(reply.ok).toBe(false);
     const error = reply.ok ? '' : reply.error;
@@ -93,7 +189,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   it('gives up on a model that does not answer in time', async () => {
     const api = await startFakeHttpServer('no answer');
 
-    const reply = await makeModel(api, { timeoutMs: 200 }).complete(QUESTION);
+    const reply = await makeModel(api, { timeoutMs: 200 }).complete(QUESTION, []);
 
     expect(reply).toEqual({ ok: false, error: 'the model did not answer within 0.2 s' });
   });
@@ -101,7 +197,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   it('reports an answer without text', async () => {
     const api = await startFakeHttpServer({ status: 200, body: { choices: [] } });
 
-    expect(await makeModel(api).complete(QUESTION)).toEqual({
+    expect(await makeModel(api).complete(QUESTION, [])).toEqual({
       ok: false,
       error: 'the model sent no text',
     });

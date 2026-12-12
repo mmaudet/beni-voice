@@ -1,6 +1,10 @@
 import { APIConnectionTimeoutError, APIError, OpenAI } from 'openai';
+import type {
+  ChatCompletionMessageParam,
+  ChatCompletionTool,
+} from 'openai/resources/chat/completions';
 
-import type { ChatModel, ChatReply } from '../conversation/ports.ts';
+import type { ChatMessage, ChatModel, ChatReply, ChatTool } from '../conversation/ports.ts';
 import { describeError, describeTimeout } from '../errors.ts';
 
 /** Beni answers in one to three short sentences; this only stops an answer that runs away. */
@@ -48,16 +52,27 @@ export function makeOpenAiChatModel(settings: OpenAiChatModelSettings): OpenAiCh
     maxRetries: 0,
   });
   return {
-    complete: async (messages): Promise<ChatReply> => {
+    complete: async (messages, tools): Promise<ChatReply> => {
       try {
         const completion = await client.chat.completions.create({
           model: settings.model,
-          messages: messages.map(({ role, content }) => ({ role, content })),
+          messages: messages.map(toMessageParam),
+          // An empty list of tools is not valid for every OpenAI-compatible API.
+          ...(tools.length === 0 ? {} : { tools: tools.map(toToolParam) }),
           reasoning_effort: 'none',
           max_completion_tokens: MAX_ANSWER_TOKENS,
         });
-        const text = completion.choices[0]?.message.content ?? null;
-        return text === null ? { ok: false, error: 'the model sent no text' } : { ok: true, text };
+        const message = completion.choices[0]?.message;
+        const toolCalls = (message?.tool_calls ?? []).flatMap((call) =>
+          call.type === 'function'
+            ? [{ id: call.id, name: call.function.name, arguments: call.function.arguments }]
+            : [],
+        );
+        const text = message?.content ?? null;
+        if (text === null && toolCalls.length === 0) {
+          return { ok: false, error: 'the model sent no text' };
+        }
+        return { ok: true, text: text ?? '', toolCalls };
       } catch (error: unknown) {
         return { ok: false, error: describeApiError(error, settings.timeoutMs) };
       }
@@ -73,6 +88,36 @@ export function makeOpenAiChatModel(settings: OpenAiChatModelSettings): OpenAiCh
         return { ok: false, error: describeApiError(error, settings.timeoutMs) };
       }
     },
+  };
+}
+
+function toMessageParam(message: ChatMessage): ChatCompletionMessageParam {
+  switch (message.role) {
+    case 'system':
+    case 'user':
+      return { role: message.role, content: message.content };
+    case 'assistant':
+      return message.toolCalls.length === 0
+        ? { role: 'assistant', content: message.content }
+        : {
+            role: 'assistant',
+            // The API expects no content beside the calls, rather than an empty one.
+            content: message.content === '' ? null : message.content,
+            tool_calls: message.toolCalls.map((call) => ({
+              id: call.id,
+              type: 'function',
+              function: { name: call.name, arguments: call.arguments },
+            })),
+          };
+    case 'tool':
+      return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
+  }
+}
+
+function toToolParam(tool: ChatTool): ChatCompletionTool {
+  return {
+    type: 'function',
+    function: { name: tool.name, description: tool.description, parameters: tool.parameters },
   };
 }
 

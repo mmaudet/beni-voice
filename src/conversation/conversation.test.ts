@@ -17,6 +17,7 @@ import type {
   RecorderStart,
   SpeechSwayReading,
   Synthesis,
+  ToolCall,
   Transcription,
   TurnEvent,
   TurnTimings,
@@ -52,7 +53,7 @@ interface Script {
    * The chat model's replies, in turn; an Error makes it throw, as no adapter should. Without one,
    * it says the last question back.
    */
-  readonly chatReplies?: readonly (ChatReply | Error)[];
+  readonly chatReplies?: readonly (FakeReply | Error)[];
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
@@ -68,6 +69,11 @@ interface Script {
     readonly playback?: number;
   };
 }
+
+/** A reply of the chat model, which calls no tool unless it says so. */
+type FakeReply =
+  | { readonly ok: true; readonly text: string; readonly toolCalls?: readonly ToolCall[] }
+  | { readonly ok: false; readonly error: string };
 
 interface FakeVoice {
   readonly name: string;
@@ -191,11 +197,14 @@ function setUp(script: Script = {}): Beni {
   const questions = [...(script.questions ?? [])];
   const chatReplies = [...(script.chatReplies ?? [])];
   const chatModel: ChatModel = {
-    complete: (messages) => {
+    complete: (messages): Promise<ChatReply> => {
       beni.chatRequests.push(messages);
       clock.advance(script.durations?.thinking ?? 0);
       const reply = chatReplies.shift() ?? { ok: true, text: messages.at(-1)?.content ?? '' };
-      return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
+      if (reply instanceof Error) {
+        return Promise.reject(reply);
+      }
+      return Promise.resolve(reply.ok ? { ...reply, toolCalls: reply.toolCalls ?? [] } : reply);
     },
   };
   const conversation = new Conversation(
@@ -349,7 +358,7 @@ describe('an answer', () => {
     expect(beni.chatRequests[1]).toEqual([
       { role: 'system', content: PERSONAS.fr },
       { role: 'user', content: "Je m'appelle Camille." },
-      { role: 'assistant', content: 'Enchanté, Camille.' },
+      { role: 'assistant', content: 'Enchanté, Camille.', toolCalls: [] },
       { role: 'user', content: 'Comment je m’appelle ?' },
     ]);
     expect(beni.played).toEqual(['Enchanté, Camille.', 'Vous vous appelez Camille.']);

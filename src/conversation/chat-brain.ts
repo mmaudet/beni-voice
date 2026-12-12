@@ -8,14 +8,17 @@ export function makeChatBrain(model: ChatModel, language: SessionLanguage): Brai
   const persona: ChatMessage = { role: 'system', content: PERSONAS[language] };
   return {
     answer: async (question, history): Promise<Answer> => {
-      const reply = await model.complete([
-        persona,
-        ...history.flatMap(({ question: asked, answer }): ChatMessage[] => [
-          { role: 'user', content: asked },
-          { role: 'assistant', content: answer },
-        ]),
-        { role: 'user', content: question },
-      ]);
+      const reply = await model.complete(
+        [
+          persona,
+          ...history.flatMap(({ question: asked, answer }): ChatMessage[] => [
+            { role: 'user', content: asked },
+            { role: 'assistant', content: answer, toolCalls: [] },
+          ]),
+          { role: 'user', content: question },
+        ],
+        [],
+      );
       if (!reply.ok) {
         return reply;
       }

@@ -71,19 +71,41 @@ export interface Transcriber {
   transcribe(wav: Uint8Array, language: SessionLanguage): Promise<Transcription>;
 }
 
-/** One message of a chat with a language model. */
-export interface ChatMessage {
-  readonly role: 'system' | 'user' | 'assistant';
-  readonly content: string;
+/** A tool offered to the model, under a name that no other tool server uses. */
+export interface ChatTool {
+  readonly name: string;
+  readonly description: string;
+  /** The JSON Schema of its arguments. */
+  readonly parameters: Readonly<Record<string, unknown>>;
 }
 
+/** A call the model asks for, with its arguments as the JSON text the model wrote. */
+export interface ToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: string;
+}
+
+/** One message of a chat with a language model. */
+export type ChatMessage =
+  | { readonly role: 'system' | 'user'; readonly content: string }
+  | {
+      readonly role: 'assistant';
+      readonly content: string;
+      /** The tools the model called in this message, whose results follow it. */
+      readonly toolCalls: readonly ToolCall[];
+    }
+  | { readonly role: 'tool'; readonly toolCallId: string; readonly content: string };
+
+/** The model's next message: its text, empty when it calls tools to answer first. */
 export type ChatReply =
-  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
+  | { readonly ok: true; readonly text: string; readonly toolCalls: readonly ToolCall[] }
+  | { readonly ok: false; readonly error: string };
 
 /** A language model to chat with, such as Qwen behind an OpenAI-compatible API. */
 export interface ChatModel {
-  /** Returns the assistant's next message after these ones. */
-  complete(messages: readonly ChatMessage[]): Promise<ChatReply>;
+  /** Returns the assistant's next message after these ones, which may call the tools offered. */
+  complete(messages: readonly ChatMessage[], tools: readonly ChatTool[]): Promise<ChatReply>;
 }
 
 export type Answer =
