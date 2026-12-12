@@ -1,4 +1,11 @@
-import type { Display, Phase, Stage, TurnEvent, TurnTimings } from '../conversation/ports.ts';
+import type {
+  Display,
+  Phase,
+  Stage,
+  SynthesisAttempt,
+  TurnEvent,
+  TurnTimings,
+} from '../conversation/ports.ts';
 
 const PHASE_LINES: Readonly<Record<Phase, string>> = {
   idle: 'Press Enter to talk to Beni, Ctrl-C to quit.',
@@ -47,9 +54,22 @@ function renderTimings(timings: TurnTimings): string {
     `recording ${formatSeconds(timings.recordingMs)}`,
     `transcription ${formatSeconds(timings.transcriptionMs)}`,
     `thinking ${formatSeconds(timings.thinkingMs)}`,
-    `synthesis ${formatSeconds(timings.synthesisMs)}`,
+    `synthesis ${renderSynthesis(timings.synthesis)}`,
     `first audio ${formatSeconds(timings.firstAudioMs)}`,
   ].join(' · ');
+}
+
+/** Each voice asked, in order, such as "gradium failed 10.00 s, say 0.31 s", where say spoke. */
+function renderSynthesis(attempts: readonly SynthesisAttempt[]): string {
+  if (attempts.length === 0) {
+    return 'n/a';
+  }
+  return attempts
+    .map(
+      ({ voice, durationMs, succeeded }) =>
+        `${voice} ${succeeded ? '' : 'failed '}${formatSeconds(durationMs)}`,
+    )
+    .join(', ');
 }
 
 function formatSeconds(ms: number | null): string {

@@ -45,7 +45,7 @@ const QUESTIONS: readonly {
 
 /** Beni thinks only when it understood the question, which it may not with the room's sound. */
 const TIMINGS_LINE =
-  /recording \d+\.\d\d s · transcription \d+\.\d\d s · thinking (\d+\.\d\d s|n\/a) · synthesis \d+\.\d\d s · first audio \d+\.\d\d s/;
+  /recording \d+\.\d\d s · transcription \d+\.\d\d s · thinking (\d+\.\d\d s|n\/a) · synthesis say \d+\.\d\d s · first audio \d+\.\d\d s/;
 
 let config: Config;
 

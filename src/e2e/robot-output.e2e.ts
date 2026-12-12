@@ -131,7 +131,9 @@ describe('the robot output, against the mock daemon', () => {
       },
     ]);
     const timings = shown.find((event) => event.type === 'timings');
-    expect(timings?.type === 'timings' && timings.timings.synthesisMs).toBeGreaterThan(0);
+    expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
+      { voice: 'say', durationMs: expect.any(Number) as number, succeeded: true },
+    ]);
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
     expect(await fetchDigest()).toMatchObject({
       speech_body_sway: false,

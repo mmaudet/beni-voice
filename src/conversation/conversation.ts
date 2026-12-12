@@ -18,6 +18,7 @@ import type {
   Speaker,
   Stage,
   Synthesis,
+  SynthesisAttempt,
   Transcriber,
   TurnEvent,
   TurnTimings,
@@ -64,12 +65,18 @@ interface Thought {
   readonly thinkingMs: number | null;
 }
 
+/** The audio of the first voice of the chain that could speak the text, if any. */
+interface Synthesized {
+  readonly wav: Uint8Array | null;
+  readonly attempts: readonly SynthesisAttempt[];
+}
+
 interface Spoken {
-  readonly synthesisMs: number | null;
+  readonly attempts: readonly SynthesisAttempt[];
   readonly firstAudioAt: number | null;
 }
 
-const NOTHING_SPOKEN: Spoken = { synthesisMs: null, firstAudioAt: null };
+const NOTHING_SPOKEN: Spoken = { attempts: [], firstAudioAt: null };
 
 /** What the robot's LEDs show: a color, the daemon's own animations, or nothing. */
 type LedState = LedColor | 'released' | 'off';
@@ -146,20 +153,17 @@ export class Conversation {
    * passes the daemon's requests here. The first one during an utterance times its audio.
    */
   async renderSpeech(text: string): Promise<Synthesis> {
-    const started = this.#ports.clock.now();
-    const wav = await this.#synthesize(text);
-    if (wav === null) {
-      return { ok: false, error: 'no voice of the chain could speak the text' };
-    }
-    const handedAt = this.#ports.clock.now();
+    const { wav, attempts } = await this.#synthesize(text);
     const utterance = this.#robotUtterance;
     if (utterance !== null && utterance.rendered === null) {
       utterance.rendered = {
-        synthesisMs: computeDurationMs(started, handedAt),
-        firstAudioAt: handedAt,
+        attempts,
+        firstAudioAt: wav === null ? null : this.#ports.clock.now(),
       };
     }
-    return { ok: true, wav };
+    return wav === null
+      ? { ok: false, error: 'no voice of the chain could speak the text' }
+      : { ok: true, wav };
   }
 
   async #startListening(): Promise<void> {
@@ -221,16 +225,29 @@ export class Conversation {
       output.kind === 'mac'
         ? await this.#speakOnTheMac(thought.text, output.speaker)
         : await this.#speakThroughTheRobot(thought.text, output.body);
+    const { attempts } = spoken;
     const timings: TurnTimings = {
       recordingMs: computeDurationMs(this.#listeningSince, endOfQuestion),
       transcriptionMs: heard.transcriptionMs,
       thinkingMs: thought.thinkingMs,
-      synthesisMs: spoken.synthesisMs,
+      synthesis: attempts,
       firstAudioMs:
         spoken.firstAudioAt === null ? null : computeDurationMs(endOfQuestion, spoken.firstAudioAt),
     };
     this.#show({ type: 'timings', timings });
-    this.#ports.logger.info('turn', { outcome: thought.outcome, ...timings });
+    // Log fields are flat: the voice that spoke, and the time spent asking the chain for audio.
+    this.#ports.logger.info('turn', {
+      outcome: thought.outcome,
+      recordingMs: timings.recordingMs,
+      transcriptionMs: timings.transcriptionMs,
+      thinkingMs: timings.thinkingMs,
+      voice: attempts.find((attempt) => attempt.succeeded)?.voice ?? null,
+      synthesisMs:
+        attempts.length === 0
+          ? null
+          : attempts.reduce((total, { durationMs }) => total + durationMs, 0),
+      firstAudioMs: timings.firstAudioMs,
+    });
     this.#enter('idle');
   }
 
@@ -286,19 +303,17 @@ export class Conversation {
 
   /** Synthesizes the answer and plays it; with no voice left, the answer stays in the terminal. */
   async #speakOnTheMac(text: string, speaker: Speaker): Promise<Spoken> {
-    const started = this.#ports.clock.now();
-    const wav = await this.#synthesize(text);
+    const { wav, attempts } = await this.#synthesize(text);
     if (wav === null) {
-      return NOTHING_SPOKEN;
+      return { attempts, firstAudioAt: null };
     }
     const firstAudioAt = this.#ports.clock.now();
-    const synthesisMs = computeDurationMs(started, firstAudioAt);
     const playback = await speaker.play(wav);
     if (!playback.ok) {
       this.#reportProblem('playback', playback.error);
-      return { synthesisMs, firstAudioAt: null };
+      return { attempts, firstAudioAt: null };
     }
-    return { synthesisMs, firstAudioAt };
+    return { attempts, firstAudioAt };
   }
 
   /**
@@ -320,7 +335,7 @@ export class Conversation {
     this.#robotUtterance = null;
     if (!said.ok) {
       this.#reportProblem('robot', `the robot did not speak: ${said.error}`);
-      return { synthesisMs: utterance.rendered?.synthesisMs ?? null, firstAudioAt: null };
+      return { attempts: utterance.rendered?.attempts ?? [], firstAudioAt: null };
     }
     if (utterance.rendered === null) {
       this.#reportProblem(
@@ -378,16 +393,20 @@ export class Conversation {
     }
   }
 
-  /** Tries each voice of the chain in order; null when none could speak, after showing why. */
-  async #synthesize(text: string): Promise<Uint8Array | null> {
+  /** Tries each voice of the chain in order, until one speaks the text; shows why others failed. */
+  async #synthesize(text: string): Promise<Synthesized> {
+    const attempts: SynthesisAttempt[] = [];
     for (const voice of this.#ports.voices) {
+      const started = this.#ports.clock.now();
       const speech = await voice.synthesize(text, this.#settings.language);
+      const durationMs = computeDurationMs(started, this.#ports.clock.now());
+      attempts.push({ voice: voice.name, durationMs, succeeded: speech.ok });
       if (speech.ok) {
-        return speech.wav;
+        return { wav: speech.wav, attempts };
       }
       this.#reportProblem('synthesis', `${voice.name}: ${speech.error}`);
     }
-    return null;
+    return { wav: null, attempts };
   }
 
   /**

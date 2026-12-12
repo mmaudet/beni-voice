@@ -4,12 +4,22 @@ export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'thinkin
 
 export type Stage = 'recording' | 'transcription' | 'thinking' | 'synthesis' | 'playback' | 'robot';
 
+/** A voice provider's attempt at the audio of an answer. */
+export interface SynthesisAttempt {
+  /** The provider's name, such as gradium or say. */
+  readonly voice: string;
+  readonly durationMs: number;
+  /** Whether it returned audio; the first one that does speaks the answer. */
+  readonly succeeded: boolean;
+}
+
 export interface TurnTimings {
   readonly recordingMs: number;
   readonly transcriptionMs: number | null;
   /** How long the brain took to answer; null when Beni did not understand the question. */
   readonly thinkingMs: number | null;
-  readonly synthesisMs: number | null;
+  /** Each voice of the chain asked for the answer's audio, in order; empty when none was. */
+  readonly synthesis: readonly SynthesisAttempt[];
   /**
    * From the end of the recording to the moment the answer's audio is handed to the speaker, or
    * to the robot's daemon; null when nothing was played.
