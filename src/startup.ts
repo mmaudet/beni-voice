@@ -1,5 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { describeAddCommand, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
+import type { OpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { runProcess } from './adapters/processes.ts';
 import { hasSayVoice, SAY_VOICES } from './adapters/say-voice.ts';
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
@@ -30,12 +32,13 @@ export interface StartupDependencies {
   readonly config: Config;
   readonly recorder: Recorder;
   readonly output: OutputTarget;
+  readonly languageModel: OpenAiChatModel;
   readonly signal: AbortSignal;
 }
 
 /** Returns what keeps beni-voice from starting, each with how to fix it; empty when ready. */
 export async function findStartupProblems(dependencies: StartupDependencies): Promise<string[]> {
-  const { config, recorder, output, signal } = dependencies;
+  const { config, recorder, output, languageModel, signal } = dependencies;
   const problems: string[] = [];
 
   const { tools, hint } = AUDIO_TOOLS[output.kind];
@@ -64,6 +67,11 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
     );
   }
 
+  const languageModelProblem = await findLanguageModelProblem(config, languageModel);
+  if (languageModelProblem !== null) {
+    problems.push(languageModelProblem);
+  }
+
   // Beni is idle at startup, so its LEDs are off; this also tells whether the daemon is ready.
   if (output.kind === 'robot') {
     const lights = await output.body.turnLedsOff();
@@ -82,6 +90,30 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
     }
   }
   return problems;
+}
+
+/** Listing the models also tells whether the API takes the key. */
+async function findLanguageModelProblem(
+  config: Config,
+  languageModel: OpenAiChatModel,
+): Promise<string | null> {
+  const { baseUrl, model } = config.llm;
+  const served = await languageModel.fetchServedModels();
+  if (!served.ok) {
+    return (
+      `The language model's API at ${baseUrl} did not list its models: ${served.error}. ` +
+      'If it refused the key, replace the key with this command, which prompts for it: ' +
+      describeAddCommand(LLM_API_KEY_ITEM)
+    );
+  }
+  if (!served.ids.includes(model)) {
+    return (
+      `The language model's API at ${baseUrl} does not serve ${model}. Set llm.model in ` +
+      `beni-voice.config.json, or BENI_LLM_MODEL, to one of the models it serves: ` +
+      served.ids.join(', ')
+    );
+  }
+  return null;
 }
 
 /**

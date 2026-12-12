@@ -15,6 +15,15 @@ export interface OpenAiChatModelSettings {
   readonly timeoutMs: number;
 }
 
+export type ServedModels =
+  | { readonly ok: true; readonly ids: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
+/** A chat model behind an OpenAI-compatible API, which also lists the models it serves. */
+export interface OpenAiChatModel extends ChatModel {
+  fetchServedModels(): Promise<ServedModels>;
+}
+
 /** The headers beni-voice sends to the API: the client would add others, such as the platform's. */
 const SENT_HEADERS: ReadonlySet<string> = new Set(['accept', 'authorization', 'content-type']);
 
@@ -26,7 +35,7 @@ const SENT_HEADERS: ReadonlySet<string> = new Set(['accept', 'authorization', 'c
  * admin key, organization, project and headers would go to this API, and their log level could
  * print requests in the terminal. None of them is used.
  */
-export function makeOpenAiChatModel(settings: OpenAiChatModelSettings): ChatModel {
+export function makeOpenAiChatModel(settings: OpenAiChatModelSettings): OpenAiChatModel {
   const client = new OpenAI({
     baseURL: settings.baseUrl,
     apiKey: settings.apiKey,
@@ -49,6 +58,17 @@ export function makeOpenAiChatModel(settings: OpenAiChatModelSettings): ChatMode
         });
         const text = completion.choices[0]?.message.content ?? null;
         return text === null ? { ok: false, error: 'the model sent no text' } : { ok: true, text };
+      } catch (error: unknown) {
+        return { ok: false, error: describeApiError(error, settings.timeoutMs) };
+      }
+    },
+    fetchServedModels: async (): Promise<ServedModels> => {
+      try {
+        const ids: string[] = [];
+        for await (const model of client.models.list()) {
+          ids.push(model.id);
+        }
+        return { ok: true, ids };
       } catch (error: unknown) {
         return { ok: false, error: describeApiError(error, settings.timeoutMs) };
       }

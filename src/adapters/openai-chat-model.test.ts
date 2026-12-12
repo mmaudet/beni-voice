@@ -1,8 +1,8 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { ChatMessage, ChatModel } from '../conversation/ports.ts';
-import { makeOpenAiChatModel } from './openai-chat-model.ts';
+import type { ChatMessage } from '../conversation/ports.ts';
+import { makeOpenAiChatModel, type OpenAiChatModel } from './openai-chat-model.ts';
 
 interface ApiRequest {
   /** "METHOD /path" */
@@ -121,9 +121,28 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       error: 'the model sent no text',
     });
   });
+
+  it('lists the models the API serves', async () => {
+    const api = await startFakeApi({
+      status: 200,
+      body: {
+        object: 'list',
+        data: [
+          { id: 'qwen3.8-scaleway', object: 'model' },
+          { id: 'gemma-4-26b', object: 'model' },
+        ],
+      },
+    });
+
+    expect(await makeModel(api).fetchServedModels()).toEqual({
+      ok: true,
+      ids: ['qwen3.8-scaleway', 'gemma-4-26b'],
+    });
+    expect(api.requests.map((request) => request.route)).toEqual(['GET /v1/models']);
+  });
 });
 
-function makeModel(api: FakeApi, options: { readonly timeoutMs?: number } = {}): ChatModel {
+function makeModel(api: FakeApi, options: { readonly timeoutMs?: number } = {}): OpenAiChatModel {
   return makeOpenAiChatModel({
     baseUrl: `${api.url}/v1`,
     model: 'qwen3.8-scaleway',

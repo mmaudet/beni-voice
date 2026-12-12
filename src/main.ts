@@ -81,7 +81,8 @@ async function main(): Promise<number> {
 
   const robotChecks = config.output.kind === 'robot' ? ", the robot's daemon" : '';
   process.stdout.write(
-    `Checking ffmpeg, the voice, the transcription service${robotChecks} and the microphone…\n`,
+    `Checking ffmpeg, the voice, the transcription service, the language model${robotChecks} ` +
+      'and the microphone…\n',
   );
   // The daemon fetches the audio of what Beni says from this endpoint, served by the conversation.
   const tts =
@@ -95,7 +96,13 @@ async function main(): Promise<number> {
   const ttsEndpoint = tts?.ok ? tts.endpoint : null;
   const problems = [
     ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
-    ...(await findStartupProblems({ config, recorder, output, signal: session.signal })),
+    ...(await findStartupProblems({
+      config,
+      recorder,
+      output,
+      languageModel: chatModel,
+      signal: session.signal,
+    })),
   ];
   if (problems.length > 0) {
     await ttsEndpoint?.close();
