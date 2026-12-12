@@ -11,6 +11,9 @@ dependencies = [
     "python-multipart>=0.0.34",
 ]
 
+[project.scripts]
+beni-transcription = "beni_transcription.cli:main"
+
 [build-system]
 requires = ["uv_build>=0.11.29,<0.12.0"]
 build-backend = "uv_build"
