@@ -1,25 +1,12 @@
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChatMessage } from '../conversation/ports.ts';
+import {
+  closeFakeHttpServers,
+  type FakeHttpServer,
+  startFakeHttpServer,
+} from './fake-http-server.ts';
 import { makeOpenAiChatModel, type OpenAiChatModel } from './openai-chat-model.ts';
-
-interface ApiRequest {
-  /** "METHOD /path" */
-  readonly route: string;
-  readonly authorization: string | null;
-  readonly body: unknown;
-}
-
-interface FakeApi {
-  readonly url: string;
-  readonly requests: ApiRequest[];
-  /** The headers of each request. */
-  readonly headers: IncomingHttpHeaders[];
-}
-
-/** What the fake API answers: a status and a JSON body, or nothing at all. */
-type FakeAnswer = { readonly status: number; readonly body: object } | 'no answer';
 
 const QUESTION: readonly ChatMessage[] = [
   { role: 'system', content: 'Tu es Beni.' },
@@ -29,17 +16,15 @@ const QUESTION: readonly ChatMessage[] = [
 /** A hash as long as the one LiteLLM gives of a rejected key. */
 const KEY_HASH = 'e748b48288c01e1e776ae4db36dd8c965c9fcdd25e17f888f83f3cde48c23e2b';
 
-const runningApis: Server[] = [];
-
 afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  await Promise.all(runningApis.splice(0).map((server) => closeApi(server)));
+  await closeFakeHttpServers();
 });
 
 describe('a chat model behind an OpenAI-compatible API', () => {
   it('asks for the next message with the reasoning off, and returns its text', async () => {
-    const api = await startFakeApi({
+    const api = await startFakeHttpServer({
       status: 200,
       body: { choices: [{ index: 0, message: { role: 'assistant', content: 'Je suis Beni.' } }] },
     });
@@ -50,7 +35,6 @@ describe('a chat model behind an OpenAI-compatible API', () => {
     expect(api.requests).toEqual([
       {
         route: 'POST /v1/chat/completions',
-        authorization: 'Bearer test-key',
         body: {
           model: 'qwen3.8-scaleway',
           messages: QUESTION,
@@ -59,6 +43,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
         },
       },
     ]);
+    expect(api.headers.map((headers) => headers.authorization)).toEqual(['Bearer test-key']);
   });
 
   it('sends and prints nothing from the OpenAI variables of the shell', async () => {
@@ -70,13 +55,13 @@ describe('a chat model behind an OpenAI-compatible API', () => {
     const printed = (['debug', 'info', 'warn', 'error', 'log'] as const).map((level) =>
       vi.spyOn(console, level).mockImplementation(() => undefined),
     );
-    const api = await startFakeApi({
+    const api = await startFakeHttpServer({
       status: 200,
       body: { choices: [{ index: 0, message: { role: 'assistant', content: 'Bonjour.' } }] },
     });
 
     expect(await makeModel(api).complete(QUESTION)).toEqual({ ok: true, text: 'Bonjour.' });
-    expect(api.requests[0]?.authorization).toBe('Bearer test-key');
+    expect(api.headers.map((headers) => headers.authorization)).toEqual(['Bearer test-key']);
     expect(JSON.stringify(api.headers)).not.toContain('from-the-shell');
     for (const print of printed) {
       expect(print).not.toHaveBeenCalled();
@@ -84,7 +69,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   });
 
   it('reports a refusal, without the parts of the key that the proxy echoes', async () => {
-    const api = await startFakeApi({
+    const api = await startFakeHttpServer({
       status: 401,
       body: {
         error: {
@@ -106,7 +91,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   });
 
   it('gives up on a model that does not answer in time', async () => {
-    const api = await startFakeApi('no answer');
+    const api = await startFakeHttpServer('no answer');
 
     const reply = await makeModel(api, { timeoutMs: 200 }).complete(QUESTION);
 
@@ -114,7 +99,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   });
 
   it('reports an answer without text', async () => {
-    const api = await startFakeApi({ status: 200, body: { choices: [] } });
+    const api = await startFakeHttpServer({ status: 200, body: { choices: [] } });
 
     expect(await makeModel(api).complete(QUESTION)).toEqual({
       ok: false,
@@ -123,7 +108,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   });
 
   it('lists the models the API serves', async () => {
-    const api = await startFakeApi({
+    const api = await startFakeHttpServer({
       status: 200,
       body: {
         object: 'list',
@@ -142,55 +127,14 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   });
 });
 
-function makeModel(api: FakeApi, options: { readonly timeoutMs?: number } = {}): OpenAiChatModel {
+function makeModel(
+  api: FakeHttpServer,
+  options: { readonly timeoutMs?: number } = {},
+): OpenAiChatModel {
   return makeOpenAiChatModel({
     baseUrl: `${api.url}/v1`,
     model: 'qwen3.8-scaleway',
     apiKey: 'test-key',
     timeoutMs: options.timeoutMs ?? 5_000,
-  });
-}
-
-/** An API that records each request, then answers every one the same way. */
-async function startFakeApi(answer: FakeAnswer): Promise<FakeApi> {
-  const requests: ApiRequest[] = [];
-  const headers: IncomingHttpHeaders[] = [];
-  const server = createServer((request, response) => {
-    headers.push(request.headers);
-    const chunks: Buffer[] = [];
-    request.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
-    });
-    request.on('end', () => {
-      const text = Buffer.concat(chunks).toString();
-      requests.push({
-        route: `${request.method ?? ''} ${request.url ?? ''}`,
-        authorization: request.headers.authorization ?? null,
-        body: text === '' ? null : (JSON.parse(text) as unknown),
-      });
-      if (answer !== 'no answer') {
-        response.writeHead(answer.status, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify(answer.body));
-      }
-    });
-  });
-  runningApis.push(server);
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  if (address === null || typeof address === 'string') {
-    throw new Error('the fake API has no port');
-  }
-  return { url: `http://127.0.0.1:${String(address.port)}`, requests, headers };
-}
-
-/** Resolves once the API no longer listens, dropping the requests it never answered. */
-function closeApi(server: Server): Promise<void> {
-  return new Promise((resolve) => {
-    server.close(() => {
-      resolve();
-    });
-    server.closeAllConnections();
   });
 }
