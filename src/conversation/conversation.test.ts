@@ -312,10 +312,12 @@ function setUp(script: Script = {}): Beni {
           return script.transcription ?? { ok: true, text: questions.shift() ?? 'Bonjour Beni' };
         },
       },
-      brain: makeChatBrain(chatModel, script.language ?? 'fr', {
-        servers: [calendar],
-        maxRounds: script.maxToolRounds ?? 3,
-      }),
+      brain: makeChatBrain(
+        chatModel,
+        script.language ?? 'fr',
+        { servers: [calendar], maxRounds: script.maxToolRounds ?? 3 },
+        clock,
+      ),
       voices: (script.voices ?? [{ name: 'fake voice' }]).map((voice) => ({
         name: voice.name,
         synthesize: (text: string, language: SessionLanguage): Promise<Synthesis> => {
@@ -692,6 +694,7 @@ describe('stage timings', () => {
         recordingMs: 2500,
         transcriptionMs: 420,
         thinkingMs: 650,
+        tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
         firstAudioMs: 1420,
       },
@@ -713,6 +716,7 @@ describe('stage timings', () => {
         recordingMs: 2501,
         transcriptionMs: 420,
         thinkingMs: 650,
+        tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
         firstAudioMs: 1421,
       },
@@ -731,6 +735,33 @@ describe('stage timings', () => {
 
     expect(timingsOf(failed)?.thinkingMs).toBe(8000);
     expect(timingsOf(notUnderstood)?.thinkingMs).toBeNull();
+  });
+
+  it('time each tool call, show the refused ones, and keep the calls of a failed answer', async () => {
+    const answered = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        callingTool('twake-dav__create_event'),
+        { ok: true, text: 'Rien de prévu.' },
+      ],
+      durations: { tool: 250 },
+    });
+    const failed = setUp({
+      chatReplies: [callingTool('twake-dav__get_next_event')],
+      toolResults: { get_next_event: { ok: false, error: 'HTTP 503' } },
+      durations: { tool: 5000 },
+    });
+
+    await askAQuestion(answered);
+    await askAQuestion(failed);
+
+    expect(timingsOf(answered)?.tools).toEqual([
+      { tool: 'twake-dav__get_todays_schedule', durationMs: 250, outcome: 'succeeded' },
+      { tool: 'twake-dav__create_event', durationMs: 0, outcome: 'refused' },
+    ]);
+    expect(timingsOf(failed)?.tools).toEqual([
+      { tool: 'twake-dav__get_next_event', durationMs: 5000, outcome: 'failed' },
+    ]);
   });
 });
 
@@ -754,6 +785,7 @@ describe('a speaker that cannot play', () => {
         recordingMs: 0,
         transcriptionMs: 420,
         thinkingMs: 0,
+        tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
         firstAudioMs: null,
       },
@@ -793,6 +825,7 @@ describe('keeping the transcription service warm', () => {
         recordingMs: 0,
         transcriptionMs: 420,
         thinkingMs: 0,
+        tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
         firstAudioMs: 730,
       },
@@ -944,6 +977,7 @@ describe('the robot output target', () => {
         recordingMs: 2500,
         transcriptionMs: 420,
         thinkingMs: 650,
+        tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
         firstAudioMs: 1420,
       },
@@ -1097,6 +1131,7 @@ describe('the voice chain', () => {
       recordingMs: 0,
       transcriptionMs: 0,
       thinkingMs: 0,
+      tools: [],
       synthesis: [
         { voice: 'gradium', durationMs: 10_000, succeeded: false },
         { voice: 'say', durationMs: 300, succeeded: true },
@@ -1142,6 +1177,7 @@ describe('the voice chain', () => {
       recordingMs: 0,
       transcriptionMs: 0,
       thinkingMs: 0,
+      tools: [],
       synthesis: [
         { voice: 'gradium', durationMs: 120, succeeded: false },
         { voice: 'say', durationMs: 30, succeeded: false },
@@ -1194,6 +1230,8 @@ describe('logs', () => {
         recordingMs: 0,
         transcriptionMs: 420,
         thinkingMs: 650,
+        tools: null,
+        toolsMs: null,
         voice: 'fake voice',
         synthesisMs: 310,
         firstAudioMs: 1380,
@@ -1201,6 +1239,29 @@ describe('logs', () => {
     });
     expect(JSON.stringify(beni.logs)).not.toContain('Paris');
     expect(JSON.stringify(beni.logs)).not.toContain('Lyon');
+  });
+
+  it('name the tools called, the refused ones too, and their time, never what they read', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        callingTool('twake-dav__create_event', { title: 'Déjeuner Martin' }),
+        callingTool('twake-dav__get_events_in_range', { when: 'tomorrow' }),
+        { ok: true, text: 'Vous êtes libre.' },
+      ],
+      toolResults: { get_todays_schedule: { ok: true, content: '10:00 Rendez-vous chez Dupont' } },
+      durations: { tool: 300 },
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      tools:
+        'twake-dav__get_todays_schedule, twake-dav__create_event refused, ' +
+        'twake-dav__get_events_in_range',
+      toolsMs: 600,
+    });
+    expect(JSON.stringify(beni.logs)).not.toMatch(/Dupont|Martin|tomorrow/);
   });
 
   it.each([

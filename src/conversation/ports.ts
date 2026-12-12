@@ -18,6 +18,8 @@ export interface TurnTimings {
   readonly transcriptionMs: number | null;
   /** How long the brain took to answer; null when Beni did not understand the question. */
   readonly thinkingMs: number | null;
+  /** Each tool that the brain called while it thought, in order. */
+  readonly tools: readonly ToolUse[];
   /** Each voice of the chain asked for the answer's audio, in order; empty when none was. */
   readonly synthesis: readonly SynthesisAttempt[];
   /**
@@ -131,8 +133,19 @@ export interface ToolServer {
   callTool(name: string, args: Readonly<Record<string, unknown>>): Promise<ToolResult>;
 }
 
+/** A tool that the brain called during a turn. */
+export interface ToolUse {
+  /** The tool's name, as the model called it. */
+  readonly tool: string;
+  readonly durationMs: number;
+  /** A refused call, to a tool not offered or with arguments that do not parse, ran nothing. */
+  readonly outcome: 'succeeded' | 'failed' | 'refused';
+}
+
+/** The brain's answer, or why it has none, with the tools it called on the way. */
 export type Answer =
-  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
+  | { readonly ok: true; readonly text: string; readonly toolUses: readonly ToolUse[] }
+  | { readonly ok: false; readonly error: string; readonly toolUses: readonly ToolUse[] };
 
 /** A question of the session, and Beni's answer to it. */
 export interface Exchange {

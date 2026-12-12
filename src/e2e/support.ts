@@ -53,7 +53,7 @@ export async function fetchGradiumKey(): Promise<string> {
 
 /** A brain that says the question back, for the tests of the voice chain around the brain. */
 export const ECHO_BRAIN: Brain = {
-  answer: (question) => Promise.resolve({ ok: true, text: question }),
+  answer: (question) => Promise.resolve({ ok: true, text: question, toolUses: [] }),
 };
 
 /** A private temporary folder for one test, which the test removes. */

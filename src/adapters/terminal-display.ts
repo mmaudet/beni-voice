@@ -3,6 +3,7 @@ import type {
   Phase,
   Stage,
   SynthesisAttempt,
+  ToolUse,
   TurnEvent,
   TurnTimings,
 } from '../conversation/ports.ts';
@@ -54,9 +55,26 @@ function renderTimings(timings: TurnTimings): string {
     `recording ${formatSeconds(timings.recordingMs)}`,
     `transcription ${formatSeconds(timings.transcriptionMs)}`,
     `thinking ${formatSeconds(timings.thinkingMs)}`,
+    ...(timings.tools.length === 0 ? [] : [`tools ${renderTools(timings.tools)}`]),
     `synthesis ${renderSynthesis(timings.synthesis)}`,
     `first audio ${formatSeconds(timings.firstAudioMs)}`,
   ].join(' · ');
+}
+
+/** Each tool called, in order, such as "twake-dav__create_event refused", which ran nothing. */
+function renderTools(uses: readonly ToolUse[]): string {
+  return uses
+    .map(({ tool, durationMs, outcome }) => {
+      switch (outcome) {
+        case 'succeeded':
+          return `${tool} ${formatSeconds(durationMs)}`;
+        case 'failed':
+          return `${tool} failed ${formatSeconds(durationMs)}`;
+        case 'refused':
+          return `${tool} refused`;
+      }
+    })
+    .join(', ');
 }
 
 /** Each voice asked, in order, such as "gradium failed 10.00 s, say 0.31 s", where say spoke. */

@@ -1,5 +1,6 @@
 import { describeError } from '../errors.ts';
 import { hasWords } from '../text.ts';
+import { computeDurationMs, computeTotalMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
@@ -19,6 +20,7 @@ import type {
   Stage,
   Synthesis,
   SynthesisAttempt,
+  ToolUse,
   Transcriber,
   TurnEvent,
   TurnTimings,
@@ -58,11 +60,12 @@ interface Heard {
 /** How a turn went, for the logs. */
 type Outcome = 'answered' | 'apologized' | 'not-understood';
 
-/** What Beni will say, and how long the brain took to come up with it. */
+/** What Beni will say, and how long the brain took to come up with it, with which tools. */
 interface Thought {
   readonly text: string;
   readonly outcome: Outcome;
   readonly thinkingMs: number | null;
+  readonly toolUses: readonly ToolUse[];
 }
 
 /** The audio of the first voice of the chain that could speak the text, if any. */
@@ -217,6 +220,7 @@ export class Conversation {
           text: SPOKEN_MESSAGES[this.#settings.language].notUnderstood,
           outcome: 'not-understood',
           thinkingMs: null,
+          toolUses: [],
         };
     this.#show({ type: 'answer', text: thought.text });
     this.#enter('speaking');
@@ -230,22 +234,28 @@ export class Conversation {
       recordingMs: computeDurationMs(this.#listeningSince, endOfQuestion),
       transcriptionMs: heard.transcriptionMs,
       thinkingMs: thought.thinkingMs,
+      tools: thought.toolUses,
       synthesis: attempts,
       firstAudioMs:
         spoken.firstAudioAt === null ? null : computeDurationMs(endOfQuestion, spoken.firstAudioAt),
     };
     this.#show({ type: 'timings', timings });
-    // Log fields are flat: the voice that spoke, and the time spent asking the chain for audio.
+    // Log fields are flat: the tools called and the voice that spoke, with the time each stage took.
+    const { tools } = timings;
     this.#ports.logger.info('turn', {
       outcome: thought.outcome,
       recordingMs: timings.recordingMs,
       transcriptionMs: timings.transcriptionMs,
       thinkingMs: timings.thinkingMs,
-      voice: attempts.find((attempt) => attempt.succeeded)?.voice ?? null,
-      synthesisMs:
-        attempts.length === 0
+      tools:
+        tools.length === 0
           ? null
-          : attempts.reduce((total, { durationMs }) => total + durationMs, 0),
+          : tools
+              .map(({ tool, outcome }) => (outcome === 'succeeded' ? tool : `${tool} ${outcome}`))
+              .join(', '),
+      toolsMs: computeTotalMs(tools),
+      voice: attempts.find((attempt) => attempt.succeeded)?.voice ?? null,
+      synthesisMs: computeTotalMs(attempts),
       firstAudioMs: timings.firstAudioMs,
     });
     this.#enter('idle');
@@ -260,16 +270,18 @@ export class Conversation {
     const started = this.#ports.clock.now();
     const answer = await this.#askTheBrain(question);
     const thinkingMs = computeDurationMs(started, this.#ports.clock.now());
+    const { toolUses } = answer;
     if (!answer.ok) {
       this.#reportProblem('thinking', answer.error);
       return {
         text: SPOKEN_MESSAGES[this.#settings.language].apology,
         outcome: 'apologized',
         thinkingMs,
+        toolUses,
       };
     }
     this.#history.push({ question, answer: answer.text });
-    return { text: answer.text, outcome: 'answered', thinkingMs };
+    return { text: answer.text, outcome: 'answered', thinkingMs, toolUses };
   }
 
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
@@ -277,7 +289,7 @@ export class Conversation {
     try {
       return await this.#ports.brain.answer(question, this.#history);
     } catch (error: unknown) {
-      return { ok: false, error: describeError(error) };
+      return { ok: false, error: describeError(error), toolUses: [] };
     }
   }
 
@@ -444,9 +456,4 @@ export class Conversation {
   #show(event: TurnEvent): void {
     this.#ports.display.show(event);
   }
-}
-
-/** The time between two clock readings, in whole milliseconds. */
-function computeDurationMs(from: number, to: number): number {
-  return Math.round(to - from);
 }

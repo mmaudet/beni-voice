@@ -139,7 +139,8 @@ describe('the beni-voice command', () => {
 
 /** Asks the brain a question as text, at the start of a session. */
 async function fetchBrainAnswer(language: SessionLanguage, question: string): Promise<string> {
-  const answer = await makeChatBrain(makeTestModel(), language, NO_TOOLS).answer(question, []);
+  const brain = makeChatBrain(makeTestModel(), language, NO_TOOLS, SYSTEM_CLOCK);
+  const answer = await brain.answer(question, []);
   if (!answer.ok) {
     throw new Error(`the brain did not answer "${question}": ${answer.error}`);
   }
@@ -180,7 +181,7 @@ async function fetchAnsweredSession(
           url: config.transcriptionUrl,
           signal: session.signal,
         }),
-        brain: makeChatBrain(makeTestModel(), language, NO_TOOLS),
+        brain: makeChatBrain(makeTestModel(), language, NO_TOOLS, SYSTEM_CLOCK),
         voices: [voice],
         output: { kind: 'mac', speaker: { play: () => Promise.resolve({ ok: true }) } },
         display: {

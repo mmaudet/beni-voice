@@ -1,6 +1,7 @@
 import { isRecord } from '../json.ts';
 import { hasWords } from '../text.ts';
 import { ALLOWED_TOOLS } from './allowed-tools.ts';
+import { computeDurationMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { PERSONAS } from './persona.ts';
 import type {
@@ -9,9 +10,11 @@ import type {
   ChatMessage,
   ChatModel,
   ChatTool,
+  Clock,
   ToolCall,
   ToolDescription,
   ToolServer,
+  ToolUse,
 } from './ports.ts';
 
 /** The servers whose tools the model may call, and how many rounds of calls a turn may take. */
@@ -27,11 +30,12 @@ interface OfferedTool {
 }
 
 /**
- * What the model reads back about a call: its result, or why it was not run. A failed call ends
- * the turn instead, as the model would answer without the data it asked for.
+ * What became of a call: the model reads back its result, or why it was not run. A failed call
+ * ends the turn instead, as the model would answer without the data it asked for.
  */
 type CallReport =
-  { readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string };
+  | { readonly outcome: 'succeeded' | 'refused'; readonly content: string }
+  | { readonly outcome: 'failed'; readonly error: string };
 
 /**
  * A brain that answers with a chat model, in Beni's persona and the session's language. The model
@@ -41,6 +45,7 @@ export function makeChatBrain(
   model: ChatModel,
   language: SessionLanguage,
   tools: BrainTools,
+  clock: Clock,
 ): Brain {
   const persona: ChatMessage = { role: 'system', content: PERSONAS[language] };
   const offered = findOfferedTools(tools.servers);
@@ -60,27 +65,38 @@ export function makeChatBrain(
         ]),
         { role: 'user', content: question },
       ];
+      const toolUses: ToolUse[] = [];
       for (let round = 1; ; round += 1) {
         const mayCallTools = round <= tools.maxRounds;
         // A copy, as the next rounds add to the messages.
         const reply = await model.complete([...messages], mayCallTools ? chatTools : []);
         if (!reply.ok) {
-          return reply;
+          return { ok: false, error: reply.error, toolUses };
         }
         if (reply.toolCalls.length === 0) {
           const text = reply.text.trim();
           return hasWords(text)
-            ? { ok: true, text }
-            : { ok: false, error: 'the model answered without words' };
+            ? { ok: true, text, toolUses }
+            : { ok: false, error: 'the model answered without words', toolUses };
         }
         if (!mayCallTools) {
-          return { ok: false, error: 'the model called a tool after its last round of tool calls' };
+          return {
+            ok: false,
+            error: 'the model called a tool after its last round of tool calls',
+            toolUses,
+          };
         }
         messages.push({ role: 'assistant', content: reply.text, toolCalls: reply.toolCalls });
         for (const call of reply.toolCalls) {
+          const started = clock.now();
           const report = await runCall(offered, call);
-          if (!report.ok) {
-            return report;
+          toolUses.push({
+            tool: call.name,
+            durationMs: computeDurationMs(started, clock.now()),
+            outcome: report.outcome,
+          });
+          if (report.outcome === 'failed') {
+            return { ok: false, error: report.error, toolUses };
           }
           messages.push({ role: 'tool', toolCallId: call.id, content: report.content });
         }
@@ -116,21 +132,21 @@ async function runCall(
   const target = offered.get(call.name);
   if (target === undefined) {
     return {
-      ok: true,
+      outcome: 'refused',
       content: `Error: ${call.name} is not one of the tools offered to you, so it was not run.`,
     };
   }
   const args = parseArguments(call.arguments);
   if (args === null) {
     return {
-      ok: true,
+      outcome: 'refused',
       content: `Error: the arguments of ${call.name} are not a JSON object, so it was not run.`,
     };
   }
   const result = await target.server.callTool(target.tool.name, args);
   return result.ok
-    ? { ok: true, content: result.content }
-    : { ok: false, error: `${target.server.name} ${target.tool.name}: ${result.error}` };
+    ? { outcome: 'succeeded', content: result.content }
+    : { outcome: 'failed', error: `${target.server.name} ${target.tool.name}: ${result.error}` };
 }
 
 /** The arguments of a call, or null when they are not a JSON object; none at all means {}. */
