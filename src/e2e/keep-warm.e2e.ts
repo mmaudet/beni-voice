@@ -65,7 +65,7 @@ describe('questions asked after a pause', () => {
             recorder: makeReplayRecorder(questions),
             transcriber,
             voices: [],
-            speaker: { play: () => Promise.resolve({ ok: true }) },
+            output: { kind: 'mac', speaker: { play: () => Promise.resolve({ ok: true }) } },
             display: {
               show: (event) => {
                 shown.push(event);

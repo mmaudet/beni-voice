@@ -1,13 +1,9 @@
-import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
 import { readdirSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { makeFfplaySpeaker } from '../adapters/ffplay-speaker.ts';
-import { makeJsonLogger } from '../adapters/json-logger.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
@@ -16,17 +12,21 @@ import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
+  BeniVoiceProcess,
+  fetchSaidQuestion,
   fetchTestConfig,
+  findFreePort,
+  makeCapturedLogs,
   makeReplayRecorder,
   makeTestTempDir,
-  ROOT,
+  occurrences,
+  SILENT_PLAYBACK,
   TEST_TEMP_DIR_PREFIX,
+  textsOf,
 } from './support.ts';
 
 // End-to-end tests against the real transcription service, say, ffplay and microphone.
-// ffplay plays to SDL's dummy driver, so nothing is heard.
 
-const SILENT_PLAYBACK = { SDL_AUDIODRIVER: 'dummy' };
 process.env.SDL_AUDIODRIVER = SILENT_PLAYBACK.SDL_AUDIODRIVER;
 
 const QUESTIONS: readonly {
@@ -59,31 +59,27 @@ describe.each(QUESTIONS)(
       const tempDir = makeTestTempDir();
       try {
         const voice = makeSayVoice({ tempDir, signal: session.signal });
-        const presenter = await voice.synthesize(question, language);
-        if (!presenter.ok) {
-          throw new Error(`say could not speak the question: ${presenter.error}`);
-        }
+        const said = await fetchSaidQuestion(voice, question, language);
         const speaker = makeFfplaySpeaker({ signal: session.signal });
         const played: number[] = [];
         const shown: TurnEvent[] = [];
-        const logStream = new PassThrough();
-        let logs = '';
-        logStream.on('data', (chunk: Buffer) => {
-          logs += chunk.toString();
-        });
+        const logs = makeCapturedLogs();
         const conversation = new Conversation(
           {
             clock: SYSTEM_CLOCK,
-            recorder: makeReplayRecorder([presenter.wav]),
+            recorder: makeReplayRecorder([said]),
             transcriber: makeTranscriptionClient({
               url: config.transcriptionUrl,
               signal: session.signal,
             }),
             voices: [voice],
-            speaker: {
-              play: (wav) => {
-                played.push(wav.length);
-                return speaker.play(wav);
+            output: {
+              kind: 'mac',
+              speaker: {
+                play: (wav) => {
+                  played.push(wav.length);
+                  return speaker.play(wav);
+                },
               },
             },
             display: {
@@ -91,7 +87,7 @@ describe.each(QUESTIONS)(
                 shown.push(event);
               },
             },
-            logger: makeJsonLogger({ level: 'info', output: logStream }),
+            logger: logs.logger,
           },
           { language },
         );
@@ -108,9 +104,9 @@ describe.each(QUESTIONS)(
         expect(played).toHaveLength(1);
         const timings = shown.find((event) => event.type === 'timings');
         expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
-        expect(logs).toContain('"event":"turn"');
+        expect(logs.text).toContain('"event":"turn"');
         for (const word of keyWords) {
-          expect(logs.toLowerCase()).not.toContain(word);
+          expect(logs.text.toLowerCase()).not.toContain(word);
         }
         expect(readdirSync(tempDir)).toEqual([]);
       } finally {
@@ -193,86 +189,6 @@ describe('the beni-voice command', () => {
   });
 });
 
-/** The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. */
-class BeniVoiceProcess {
-  readonly exited: Promise<number | null>;
-  readonly #cli: ChildProcessWithoutNullStreams;
-  #stdout = '';
-  #stderr = '';
-  #hasExited = false;
-
-  constructor(env: Readonly<Record<string, string>> = {}) {
-    this.#cli = spawn(process.execPath, ['src/main.ts'], {
-      cwd: ROOT,
-      env: { ...process.env, ...SILENT_PLAYBACK, BENI_LOG_LEVEL: 'info', ...env },
-      stdio: 'pipe',
-    });
-    this.#cli.stdout.on('data', (chunk: Buffer) => {
-      this.#stdout += chunk.toString();
-    });
-    this.#cli.stderr.on('data', (chunk: Buffer) => {
-      this.#stderr += chunk.toString();
-    });
-    this.exited = new Promise((resolve) => {
-      this.#cli.on('close', (code) => {
-        this.#hasExited = true;
-        resolve(code);
-      });
-    });
-  }
-
-  get stdout(): string {
-    return this.#stdout;
-  }
-
-  get stderr(): string {
-    return this.#stderr;
-  }
-
-  /** Writing to its stdin cannot fail while it runs, so there is nothing to return. */
-  pressEnter(): void {
-    this.#cli.stdin.write('\n');
-  }
-
-  /** Sends Ctrl-C; its exit code tells how it went. */
-  interrupt(): void {
-    this.#cli.kill('SIGINT');
-  }
-
-  /** Waits until isDone holds, and fails at once if beni-voice stops first. */
-  async until(isDone: () => boolean): Promise<void> {
-    const deadline = Date.now() + 20_000;
-    while (!isDone()) {
-      if (this.#hasExited) {
-        throw new Error(`beni-voice stopped early; its output:\n${this.#stdout}${this.#stderr}`);
-      }
-      if (Date.now() > deadline) {
-        throw new Error(`timed out; output so far:\n${this.#stdout}${this.#stderr}`);
-      }
-      await sleep(50);
-    }
-  }
-
-  /** The ffmpeg processes beni-voice runs, such as its microphone capture. */
-  findFfmpegPids(): number[] {
-    const found = spawnSync('pgrep', ['-P', String(this.#cli.pid ?? -1), 'ffmpeg'], {
-      encoding: 'utf8',
-    });
-    return found.stdout
-      .split('\n')
-      .filter((line) => line !== '')
-      .map(Number);
-  }
-}
-
-function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): string[] {
-  return shown.flatMap((event) => (event.type === type ? [event.text] : []));
-}
-
-function occurrences(text: string, needle: string): number {
-  return text.split(needle).length - 1;
-}
-
 function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -306,21 +222,4 @@ function spokenLines(stdout: string): string[] {
     .split('\n')
     .flatMap((line) => /^(?:You|Beni):\s+(.+)$/.exec(line)?.slice(1) ?? [])
     .filter((text) => text !== '(nothing understood)');
-}
-
-async function findFreePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  await new Promise<void>((resolve) => {
-    server.close(() => {
-      resolve();
-    });
-  });
-  if (address === null || typeof address === 'string') {
-    throw new Error('the system gave no free port');
-  }
-  return address.port;
 }

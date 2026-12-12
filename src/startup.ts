@@ -5,34 +5,47 @@ import { hasSayVoice, SAY_VOICES } from './adapters/say-voice.ts';
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
 import { isDigitalSilence } from './audio/wav.ts';
 import type { Config } from './config.ts';
-import type { Recorder } from './conversation/ports.ts';
+import type { OutputTarget, Recorder } from './conversation/ports.ts';
 
 const MICROPHONE_PROBE_MS = 500;
 
 const MICROPHONE_PERMISSION_HINT =
   'Allow your terminal app in System Settings > Privacy & Security > Microphone, then restart beni-voice.';
 
+/** The audio tools each output target needs: the robot plays Beni's voice itself. */
+const AUDIO_TOOLS: Readonly<
+  Record<OutputTarget['kind'], { readonly tools: readonly string[]; readonly hint: string }>
+> = {
+  mac: {
+    tools: ['ffmpeg', 'ffplay'],
+    hint: 'beni-voice records and plays audio with ffmpeg and ffplay. Install them with: brew install ffmpeg',
+  },
+  robot: {
+    tools: ['ffmpeg'],
+    hint: 'beni-voice records audio with ffmpeg. Install it with: brew install ffmpeg',
+  },
+};
+
 export interface StartupDependencies {
   readonly config: Config;
   readonly recorder: Recorder;
+  readonly output: OutputTarget;
   readonly signal: AbortSignal;
 }
 
 /** Returns what keeps beni-voice from starting, each with how to fix it; empty when ready. */
 export async function findStartupProblems(dependencies: StartupDependencies): Promise<string[]> {
-  const { config, recorder, signal } = dependencies;
+  const { config, recorder, output, signal } = dependencies;
   const problems: string[] = [];
 
+  const { tools, hint } = AUDIO_TOOLS[output.kind];
   const audioTools = await Promise.all(
-    ['ffmpeg', 'ffplay'].map((tool) => runProcess(tool, ['-version'], { signal })),
+    tools.map((tool) => runProcess(tool, ['-version'], { signal })),
   );
   const audioToolErrors = audioTools.flatMap((tool) => (tool.ok ? [] : [tool.error]));
   const hasAudioTools = audioToolErrors.length === 0;
   if (!hasAudioTools) {
-    problems.push(
-      `${audioToolErrors.join('; ')}. beni-voice records and plays audio with ffmpeg and ffplay. ` +
-        'Install them with: brew install ffmpeg',
-    );
+    problems.push(`${audioToolErrors.join('; ')}. ${hint}`);
   }
 
   const voice = SAY_VOICES[config.language];
@@ -49,6 +62,17 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
       `The transcription service is not reachable at ${config.transcriptionUrl} (${health.error}). ` +
         'Start it with: uv run --project transcription beni-transcription serve',
     );
+  }
+
+  // Beni is idle at startup, so its LEDs are off; this also tells whether the daemon is ready.
+  if (output.kind === 'robot') {
+    const lights = await output.body.turnLedsOff();
+    if (!lights.ok) {
+      problems.push(
+        `The robot is not ready, as its LEDs could not be turned off: ${lights.error}. ` +
+          'Start the mock daemon with: scripts/robot-daemon.sh start',
+      );
+    }
   }
 
   if (hasAudioTools) {

@@ -1,6 +1,7 @@
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { Transcriber, Transcription, WarmPeriod } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
+import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from './http.ts';
 
 const HEALTH_TIMEOUT_MS = 2_000;
 // The service opens its warm period and answers at once.
@@ -20,36 +21,25 @@ export interface TranscriptionClientOptions {
 
 export type ServiceHealth = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
-/** The service's answer, whatever its HTTP status, or why there was none. */
-type ServiceAnswer =
-  | { readonly ok: true; readonly status: number; readonly body: unknown }
-  | { readonly ok: false; readonly error: string };
-
 export function makeTranscriptionClient(options: TranscriptionClientOptions): Transcriber {
   const transcriptionsEndpoint = makeServiceUrl(options.url, 'v1/audio/transcriptions');
   const warmEndpoint = makeServiceUrl(options.url, 'warm');
 
   /** Posts to the service and reads its JSON answer, unless the session ends or time runs out. */
-  const fetchAnswer = async (
+  const fetchAnswer = (
     endpoint: URL,
     body: FormData | null,
     timeoutMs: number,
-  ): Promise<ServiceAnswer> => {
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        method: 'POST',
-        body,
-        signal: AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]),
-      });
-    } catch (error: unknown) {
-      return {
-        ok: false,
-        error: `the transcription service at ${options.url} did not answer: ${describeError(error)}`,
-      };
-    }
-    return { ok: true, status: response.status, body: await readJson(response) };
-  };
+  ): Promise<ServiceAnswer> =>
+    fetchServiceAnswer(
+      endpoint,
+      { method: 'POST', body },
+      {
+        signal: options.signal,
+        timeoutMs,
+        service: `the transcription service at ${options.url}`,
+      },
+    );
 
   return {
     keepWarm: async (): Promise<WarmPeriod> => {
@@ -94,22 +84,6 @@ export async function fetchTranscriptionHealth(url: string): Promise<ServiceHeal
   } catch (error: unknown) {
     return { ok: false, error: describeError(error) };
   }
-}
-
-function makeServiceUrl(base: string, path: string): URL {
-  return new URL(path, base.endsWith('/') ? base : `${base}/`);
-}
-
-async function readJson(response: Response): Promise<unknown> {
-  try {
-    return await response.json();
-  } catch {
-    return null;
-  }
-}
-
-function isSuccess(status: number): boolean {
-  return status >= 200 && status < 300;
 }
 
 /** Why the service refused a request: the message of its error body, or else its status. */

@@ -7,11 +7,29 @@ import {
   type SessionLanguage,
   toSessionLanguage,
 } from './conversation/language.ts';
+import type { OutputTarget } from './conversation/ports.ts';
 import { describeError } from './errors.ts';
+import { isRecord } from './json.ts';
+
+type OutputKind = OutputTarget['kind'];
+
+const OUTPUT_KINDS = ['mac', 'robot'] as const satisfies readonly OutputKind[];
+
+/** Where Beni speaks, with what the robot needs. */
+export type OutputSettings =
+  | { readonly kind: 'mac' }
+  | {
+      readonly kind: 'robot';
+      /** Base URL of the oh-my-beni daemon's HTTP API. */
+      readonly daemonUrl: string;
+      /** The port, on 127.0.0.1, of beni-voice's TTS endpoint, where the daemon fetches audio. */
+      readonly ttsPort: number;
+    };
 
 export interface Config {
   readonly language: SessionLanguage;
   readonly transcriptionUrl: string;
+  readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
 
@@ -33,11 +51,18 @@ interface Rejection {
 }
 
 /** A setting's checked value, or why it cannot be used. */
-type Parsed<T extends string> = { readonly ok: true; readonly value: T } | Rejection;
+type Parsed<T extends string | number> = { readonly ok: true; readonly value: T } | Rejection;
+
+type ParsedOutput =
+  | { readonly ok: true; readonly value: OutputSettings }
+  | { readonly ok: false; readonly errors: readonly string[] };
+
+/** Reads a setting from the environment variable when it is set, else from the file's key. */
+type SettingReader = (envName: string, key: string, value: unknown) => Setting;
 
 /**
- * Reads the non-secret config file, then applies the environment overrides
- * BENI_LANGUAGE, BENI_TRANSCRIPTION_URL and BENI_LOG_LEVEL.
+ * Reads the non-secret config file, then applies the environment overrides BENI_LANGUAGE,
+ * BENI_TRANSCRIPTION_URL, BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -50,7 +75,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     return { ok: false, errors: [`The config file ${path} must hold a JSON object`] };
   }
   const fileName = basename(path);
-  const setting = (envName: string, key: string, value: unknown): Setting =>
+  const setting: SettingReader = (envName, key, value) =>
     env[envName] === undefined
       ? { value, source: `"${key}" in ${fileName}` }
       : { value: env[envName], source: envName };
@@ -60,11 +85,15 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const transcriptionUrl = parseHttpUrl(
     setting('BENI_TRANSCRIPTION_URL', 'transcription.url', transcription.url),
   );
+  const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
-  if (!language.ok || !transcriptionUrl.ok || !logLevel.ok) {
-    const errors = [language, transcriptionUrl, logLevel].flatMap((parsed) =>
-      parsed.ok ? [] : [parsed.error],
-    );
+  if (!language.ok || !transcriptionUrl.ok || !output.ok || !logLevel.ok) {
+    const errors = [
+      ...listRejection(language),
+      ...listRejection(transcriptionUrl),
+      ...(output.ok ? [] : output.errors),
+      ...listRejection(logLevel),
+    ];
     return { ok: false, errors };
   }
   return {
@@ -72,9 +101,63 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     config: {
       language: language.value,
       transcriptionUrl: transcriptionUrl.value,
+      output: output.value,
       logLevel: logLevel.value,
     },
   };
+}
+
+/** Where Beni speaks; the robot settings are only read for the robot. */
+function parseOutput(
+  file: Readonly<Record<string, unknown>>,
+  setting: SettingReader,
+): ParsedOutput {
+  const kind = parseOutputKind(setting('BENI_OUTPUT', 'output', file.output));
+  if (!kind.ok) {
+    return { ok: false, errors: [kind.error] };
+  }
+  if (kind.value === 'mac') {
+    return { ok: true, value: { kind: 'mac' } };
+  }
+  const robot = isRecord(file.robot) ? file.robot : {};
+  const daemonUrl = parseHttpUrl(setting('BENI_DAEMON_URL', 'robot.daemonUrl', robot.daemonUrl));
+  const ttsPort = parsePort(setting('BENI_TTS_PORT', 'robot.ttsPort', robot.ttsPort));
+  if (!daemonUrl.ok || !ttsPort.ok) {
+    return { ok: false, errors: [...listRejection(daemonUrl), ...listRejection(ttsPort)] };
+  }
+  return {
+    ok: true,
+    value: { kind: 'robot', daemonUrl: daemonUrl.value, ttsPort: ttsPort.value },
+  };
+}
+
+function parseOutputKind(setting: Setting): Parsed<OutputKind> {
+  const kind = OUTPUT_KINDS.find((candidate) => candidate === setting.value) ?? null;
+  if (kind === null) {
+    return makeRejection(
+      setting,
+      OUTPUT_KINDS.map((choice) => JSON.stringify(choice)).join(' or '),
+    );
+  }
+  return { ok: true, value: kind };
+}
+
+/** A TCP port: a number in the config file, or digits in the environment. */
+function parsePort(setting: Setting): Parsed<number> {
+  const port =
+    typeof setting.value === 'number'
+      ? setting.value
+      : typeof setting.value === 'string' && /^\d+$/.test(setting.value)
+        ? Number(setting.value)
+        : Number.NaN;
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    return makeRejection(setting, 'a port from 1 to 65535');
+  }
+  return { ok: true, value: port };
+}
+
+function listRejection(parsed: Parsed<string | number>): string[] {
+  return parsed.ok ? [] : [parsed.error];
 }
 
 function parseLanguage(setting: Setting): Parsed<SessionLanguage> {
@@ -107,8 +190,4 @@ function makeRejection(setting: Setting, expected: string): Rejection {
     ok: false,
     error: `${setting.source} must be ${expected}, not ${JSON.stringify(setting.value)}`,
   };
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

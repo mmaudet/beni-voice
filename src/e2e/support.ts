@@ -1,10 +1,16 @@
+import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { makeJsonLogger } from '../adapters/json-logger.ts';
 import { type Config, fetchConfig } from '../config.ts';
-import type { Recorder } from '../conversation/ports.ts';
+import type { SessionLanguage } from '../conversation/language.ts';
+import type { Logger, Recorder, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 
 // What the end-to-end tests share.
 
@@ -13,6 +19,9 @@ export const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
 /** The name of every temporary folder a test makes, unlike those of beni-voice itself. */
 export const TEST_TEMP_DIR_PREFIX = 'beni-voice-e2e-';
+
+/** ffplay plays to SDL's dummy driver, so nothing is heard. */
+export const SILENT_PLAYBACK: { readonly SDL_AUDIODRIVER: string } = { SDL_AUDIODRIVER: 'dummy' };
 
 /** The config beni-voice would run with: its config file, with the environment's overrides. */
 export async function fetchTestConfig(): Promise<Config> {
@@ -46,4 +55,145 @@ export function makeReplayRecorder(questions: readonly Uint8Array[]): Recorder {
       });
     },
   };
+}
+
+/** The presenter's question as the voice says it, to replay in place of the microphone. */
+export async function fetchSaidQuestion(
+  voice: VoiceProvider,
+  question: string,
+  language: SessionLanguage,
+): Promise<Uint8Array> {
+  const said = await voice.synthesize(question, language);
+  if (!said.ok) {
+    throw new Error(`say could not speak the question: ${said.error}`);
+  }
+  return said.wav;
+}
+
+/** A JSON logger whose lines a test reads back. */
+export interface CapturedLogs {
+  readonly logger: Logger;
+  /** The lines logged so far. */
+  readonly text: string;
+}
+
+export function makeCapturedLogs(): CapturedLogs {
+  const output = new PassThrough();
+  let text = '';
+  output.on('data', (chunk: Buffer) => {
+    text += chunk.toString();
+  });
+  return {
+    logger: makeJsonLogger({ level: 'info', output }),
+    get text() {
+      return text;
+    },
+  };
+}
+
+/** The texts of the turn events of one type, in order. */
+export function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): string[] {
+  return shown.flatMap((event) => (event.type === type ? [event.text] : []));
+}
+
+/**
+ * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
+ * on the Mac unless env says otherwise, whatever the config file says.
+ */
+export class BeniVoiceProcess {
+  readonly exited: Promise<number | null>;
+  readonly #cli: ChildProcessWithoutNullStreams;
+  #stdout = '';
+  #stderr = '';
+  #hasExited = false;
+
+  constructor(env: Readonly<Record<string, string>> = {}) {
+    this.#cli = spawn(process.execPath, ['src/main.ts'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        ...SILENT_PLAYBACK,
+        BENI_LOG_LEVEL: 'info',
+        BENI_OUTPUT: 'mac',
+        ...env,
+      },
+      stdio: 'pipe',
+    });
+    this.#cli.stdout.on('data', (chunk: Buffer) => {
+      this.#stdout += chunk.toString();
+    });
+    this.#cli.stderr.on('data', (chunk: Buffer) => {
+      this.#stderr += chunk.toString();
+    });
+    this.exited = new Promise((resolve) => {
+      this.#cli.on('close', (code) => {
+        this.#hasExited = true;
+        resolve(code);
+      });
+    });
+  }
+
+  get stdout(): string {
+    return this.#stdout;
+  }
+
+  get stderr(): string {
+    return this.#stderr;
+  }
+
+  /** Writing to its stdin cannot fail while it runs, so there is nothing to return. */
+  pressEnter(): void {
+    this.#cli.stdin.write('\n');
+  }
+
+  /** Sends Ctrl-C; its exit code tells how it went. */
+  interrupt(): void {
+    this.#cli.kill('SIGINT');
+  }
+
+  /** Waits until isDone holds, and fails at once if beni-voice stops first. */
+  async until(isDone: () => boolean): Promise<void> {
+    const deadline = Date.now() + 20_000;
+    while (!isDone()) {
+      if (this.#hasExited) {
+        throw new Error(`beni-voice stopped early; its output:\n${this.#stdout}${this.#stderr}`);
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`timed out; output so far:\n${this.#stdout}${this.#stderr}`);
+      }
+      await sleep(50);
+    }
+  }
+
+  /** The ffmpeg processes beni-voice runs, such as its microphone capture. */
+  findFfmpegPids(): number[] {
+    const found = spawnSync('pgrep', ['-P', String(this.#cli.pid ?? -1), 'ffmpeg'], {
+      encoding: 'utf8',
+    });
+    return found.stdout
+      .split('\n')
+      .filter((line) => line !== '')
+      .map(Number);
+  }
+}
+
+export function occurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+export async function findFreePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  await new Promise<void>((resolve) => {
+    server.close(() => {
+      resolve();
+    });
+  });
+  if (address === null || typeof address === 'string') {
+    throw new Error('the system gave no free port');
+  }
+  return address.port;
 }

@@ -1,15 +1,20 @@
 import { describeError } from '../errors.ts';
+import { hasWords } from '../text.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
   Clock,
   Display,
+  LedColor,
   Logger,
+  OutputTarget,
   Phase,
   Recorder,
   Recording,
+  RobotBody,
   Speaker,
   Stage,
+  Synthesis,
   Transcriber,
   TurnEvent,
   TurnTimings,
@@ -22,7 +27,7 @@ export interface ConversationPorts {
   readonly transcriber: Transcriber;
   /** The voice provider chain, tried in order. */
   readonly voices: readonly VoiceProvider[];
-  readonly speaker: Speaker;
+  readonly output: OutputTarget;
   readonly display: Display;
   readonly logger: Logger;
 }
@@ -49,6 +54,29 @@ interface Spoken {
   readonly firstAudioAt: number | null;
 }
 
+const NOTHING_SPOKEN: Spoken = { synthesisMs: null, firstAudioAt: null };
+
+/** What the robot's LEDs show: a color, the daemon's own animations, or nothing. */
+type LedState = LedColor | 'released' | 'off';
+
+/**
+ * The robot's LEDs in each phase: blue while listening, amber while thinking, off at idle. While
+ * Beni speaks they are released to the daemon, once the sway guard lets Beni speak; null leaves
+ * them as they are.
+ */
+const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
+  idle: 'off',
+  opening: null,
+  listening: 'blue',
+  transcribing: 'amber',
+  speaking: null,
+};
+
+/** An utterance the robot is saying; renderSpeech times the audio the daemon fetches for it. */
+interface RobotUtterance {
+  rendered: Spoken | null;
+}
+
 export class Conversation {
   readonly #ports: ConversationPorts;
   readonly #settings: ConversationSettings;
@@ -56,6 +84,9 @@ export class Conversation {
   #recording: Recording | null = null;
   #listeningSince = 0;
   #closed = false;
+  #robotUtterance: RobotUtterance | null = null;
+  /** The robot's LED changes, in order. Only its speech and the exit wait for them. */
+  #ledChanges: Promise<void> = Promise.resolve();
 
   constructor(ports: ConversationPorts, settings: ConversationSettings) {
     this.#ports = ports;
@@ -77,12 +108,40 @@ export class Conversation {
     }
   }
 
-  /** Stops listening and drops the question, for a clean exit. The audio is simply gone. */
+  /**
+   * Stops listening, drops the question and turns the robot's LEDs off, for a clean exit. The
+   * audio is simply gone.
+   */
   async shutdown(): Promise<void> {
     this.#closed = true;
     const recording = this.#recording;
     this.#recording = null;
     await recording?.discard();
+    if (this.#ports.output.kind === 'robot') {
+      this.#showOnTheLedsAndForget(this.#ports.output.body, 'off');
+      await this.#ledChanges;
+    }
+  }
+
+  /**
+   * Renders text to WAV with the voice chain, for the robot's daemon: beni-voice's TTS endpoint
+   * passes the daemon's requests here. The first one during an utterance times its audio.
+   */
+  async renderSpeech(text: string): Promise<Synthesis> {
+    const started = this.#ports.clock.now();
+    const wav = await this.#synthesize(text);
+    if (wav === null) {
+      return { ok: false, error: 'no voice of the chain could speak the text' };
+    }
+    const handedAt = this.#ports.clock.now();
+    const utterance = this.#robotUtterance;
+    if (utterance !== null && utterance.rendered === null) {
+      utterance.rendered = {
+        synthesisMs: computeDurationMs(started, handedAt),
+        firstAudioAt: handedAt,
+      };
+    }
+    return { ok: true, wav };
   }
 
   async #startListening(): Promise<void> {
@@ -134,7 +193,11 @@ export class Conversation {
     const answer = understood ? heard.text : SPOKEN_MESSAGES[this.#settings.language].notUnderstood;
     this.#show({ type: 'answer', text: answer });
     this.#enter('speaking');
-    const spoken = await this.#speak(answer);
+    const { output } = this.#ports;
+    const spoken =
+      output.kind === 'mac'
+        ? await this.#speakOnTheMac(answer, output.speaker)
+        : await this.#speakThroughTheRobot(answer, output.body);
     const timings: TurnTimings = {
       recordingMs: computeDurationMs(this.#listeningSince, endOfQuestion),
       transcriptionMs: heard.transcriptionMs,
@@ -170,27 +233,116 @@ export class Conversation {
     return { text: transcription.text.trim(), transcriptionMs };
   }
 
-  /** Tries each voice of the chain in order; with none left, the answer stays in the terminal. */
-  async #speak(text: string): Promise<Spoken> {
+  /** Synthesizes the answer and plays it; with no voice left, the answer stays in the terminal. */
+  async #speakOnTheMac(text: string, speaker: Speaker): Promise<Spoken> {
     const started = this.#ports.clock.now();
+    const wav = await this.#synthesize(text);
+    if (wav === null) {
+      return NOTHING_SPOKEN;
+    }
+    const firstAudioAt = this.#ports.clock.now();
+    const synthesisMs = computeDurationMs(started, firstAudioAt);
+    const playback = await speaker.play(wav);
+    if (!playback.ok) {
+      this.#reportProblem('playback', playback.error);
+      return { synthesisMs, firstAudioAt: null };
+    }
+    return { synthesisMs, firstAudioAt };
+  }
+
+  /**
+   * Has the robot say the answer, only once the daemon reads back that the body will not sway.
+   * The daemon fetches the audio through renderSpeech, which times it.
+   */
+  async #speakThroughTheRobot(text: string, body: RobotBody): Promise<Spoken> {
+    // The LED changes still in flight go first, so the daemon gets the turn's requests in order.
+    await this.#ledChanges;
+    if (!(await this.#ensureBodyStill(body))) {
+      return NOTHING_SPOKEN;
+    }
+    // The daemon animates the LEDs while the robot speaks only once they are released.
+    this.#showOnTheLedsAndForget(body, 'released');
+    await this.#ledChanges;
+    const utterance: RobotUtterance = { rendered: null };
+    this.#robotUtterance = utterance;
+    const said = await body.say(text);
+    this.#robotUtterance = null;
+    if (!said.ok) {
+      this.#reportProblem('robot', `the robot did not speak: ${said.error}`);
+      return { synthesisMs: utterance.rendered?.synthesisMs ?? null, firstAudioAt: null };
+    }
+    if (utterance.rendered === null) {
+      this.#reportProblem(
+        'robot',
+        'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
+          'something else. Start the daemon with scripts/robot-daemon.sh, which points its TTS ' +
+          'at beni-voice.',
+      );
+      return NOTHING_SPOKEN;
+    }
+    return utterance.rendered;
+  }
+
+  /**
+   * Asks the daemon to keep the body still while Beni speaks, then reads the setting back. Only a
+   * read-back of false lets Beni speak, whatever the daemon answered to the request.
+   */
+  async #ensureBodyStill(body: RobotBody): Promise<boolean> {
+    const request = await body.disableSpeechSway();
+    if (!request.ok) {
+      this.#ports.logger.warn('speech_sway_request_failed', { message: request.error });
+    }
+    const sway = await body.fetchSpeechSway();
+    if (sway.ok && !sway.enabled) {
+      return true;
+    }
+    const why = sway.ok
+      ? 'the robot still sways its body when it speaks'
+      : `the speech sway could not be read back: ${sway.error}`;
+    this.#reportProblem('robot', `Beni stays silent, as ${why}`);
+    return false;
+  }
+
+  /**
+   * Queues an LED change after the others, so that the changes keep their order without holding
+   * up the turn. The LEDs only show what Beni is doing, so a failure is only logged.
+   */
+  #showOnTheLedsAndForget(body: RobotBody, leds: LedState): void {
+    this.#ledChanges = this.#ledChanges
+      .then(() => this.#showOnTheLeds(body, leds))
+      .catch((error: unknown) => {
+        this.#ports.logger.warn('leds_failed', { leds, message: describeError(error) });
+      });
+  }
+
+  async #showOnTheLeds(body: RobotBody, leds: LedState): Promise<void> {
+    const done =
+      leds === 'off'
+        ? await body.turnLedsOff()
+        : leds === 'released'
+          ? await body.releaseLeds()
+          : await body.lightLeds(leds);
+    if (!done.ok) {
+      this.#ports.logger.warn('leds_failed', { leds, message: done.error });
+    }
+  }
+
+  /** Tries each voice of the chain in order; null when none could speak, after showing why. */
+  async #synthesize(text: string): Promise<Uint8Array | null> {
     for (const voice of this.#ports.voices) {
       const speech = await voice.synthesize(text, this.#settings.language);
       if (speech.ok) {
-        const firstAudioAt = this.#ports.clock.now();
-        const synthesisMs = computeDurationMs(started, firstAudioAt);
-        const playback = await this.#ports.speaker.play(speech.wav);
-        if (!playback.ok) {
-          this.#reportProblem('playback', playback.error);
-          return { synthesisMs, firstAudioAt: null };
-        }
-        return { synthesisMs, firstAudioAt };
+        return speech.wav;
       }
       this.#reportProblem('synthesis', `${voice.name}: ${speech.error}`);
     }
-    return { synthesisMs: null, firstAudioAt: null };
+    return null;
   }
 
-  /** Moves the turn to its next phase. An impossible move is a bug, so it throws. */
+  /**
+   * Moves the turn to its next phase, and shows it on the robot's LEDs. An impossible move is a
+   * bug, so it throws.
+   */
   #enter(phase: Phase): void {
     if (!NEXT_PHASES[this.#phase].includes(phase)) {
       throw new Error(`A turn cannot go from ${this.#phase} to ${phase}`);
@@ -198,6 +350,10 @@ export class Conversation {
     this.#phase = phase;
     this.#show({ type: 'phase', phase });
     this.#ports.logger.info('phase', { phase });
+    const leds = LEDS_BY_PHASE[phase];
+    if (this.#ports.output.kind === 'robot' && leds !== null) {
+      this.#showOnTheLedsAndForget(this.#ports.output.body, leds);
+    }
   }
 
   /** Shows and logs a problem with a stage; the turn goes on, so there is nothing to return. */
@@ -214,8 +370,4 @@ export class Conversation {
 /** The time between two clock readings, in whole milliseconds. */
 function computeDurationMs(from: number, to: number): number {
   return Math.round(to - from);
-}
-
-function hasWords(text: string): boolean {
-  return /[\p{L}\p{N}]/u.test(text);
 }

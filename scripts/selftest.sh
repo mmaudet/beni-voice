@@ -11,13 +11,24 @@
 #     under 0.3 s;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
-# Then the assistant's end-to-end tests (npm run e2e) run against this service.
+# Checks on scripts/robot-daemon.sh, which runs the oh-my-beni daemon in mock mode:
+#   - it starts the daemon, which listens on 127.0.0.1 only;
+#   - no key of the shell reaches the daemon;
+#   - it stops the daemon.
+# Then the assistant's end-to-end tests (npm run e2e) run against this service, the robot ones
+# against the mock daemon: the sway guard, a French question said back through the daemon, and
+# the daemon's request to beni-voice's TTS endpoint in its contract format.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PORT="${BENI_SELFTEST_TRANSCRIPTION_PORT:-18765}"
 URL="http://127.0.0.1:${PORT}"
+DAEMON_PORT="${BENI_SELFTEST_DAEMON_PORT:-18770}"
+DAEMON_TTS_PORT="${BENI_SELFTEST_DAEMON_TTS_PORT:-18771}"
+DAEMON_BIN="${BENI_DAEMON_BIN:-$ROOT/../oh-my-beni/target/release/beni-daemon}"
 WORK="$(mktemp -d)"
+# A stand-in key, given to the daemon script, that must not reach the daemon.
+KEY_CANARY="beni-voice-selftest-canary-$$"
 SERVICE_PID=""
 FAILURES=0
 
@@ -45,6 +56,9 @@ cleanup() {
     kill "$SERVICE_PID" 2>/dev/null || true
     wait "$SERVICE_PID" 2>/dev/null || true
   fi
+  if [ -d "$WORK/robot-daemon" ]; then
+    robot_daemon stop >/dev/null 2>&1 || true
+  fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -56,6 +70,10 @@ require() {
       exit 1
     }
   done
+  [ -x "$DAEMON_BIN" ] || {
+    log "missing prerequisite: the oh-my-beni daemon at $DAEMON_BIN; build it in oh-my-beni with: cargo build --release -p beni-daemon"
+    exit 1
+  }
 }
 
 make_question_audio() {
@@ -96,9 +114,15 @@ is_under() {
   awk -v s="$1" -v budget="$2" 'BEGIN { exit !(s < budget) }'
 }
 
+# Usage: list_listening_addresses <lsof selection, all of which must match>
+# Prints each TCP address that the selected sockets listen on, once.
+list_listening_addresses() {
+  lsof -nP -a "$@" -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u
+}
+
 check_listens_on_loopback_only() {
   local addresses
-  addresses="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u)"
+  addresses="$(list_listening_addresses -iTCP:"$PORT")"
   if [ "$addresses" = "127.0.0.1:$PORT" ]; then
     pass "the service listens on 127.0.0.1 only"
   else
@@ -195,6 +219,45 @@ check_unusable_requests_are_rejected() {
     -F "file=@$WORK/french.wav" -F response_format=srt
 }
 
+# Runs scripts/robot-daemon.sh with the self-test's ports and folder, and the stand-in key.
+robot_daemon() {
+  BENI_DAEMON_RUN_DIR="$WORK/robot-daemon" BENI_DAEMON_URL="http://127.0.0.1:$DAEMON_PORT" \
+    BENI_TTS_PORT="$DAEMON_TTS_PORT" OPENAI_API_KEY="$KEY_CANARY" \
+    "$ROOT/scripts/robot-daemon.sh" "$@"
+}
+
+check_robot_daemon_script() {
+  local pid addresses environment
+  if ! robot_daemon start >"$WORK/robot-daemon-script.log" 2>&1; then
+    fail "the mock daemon did not start; the script said:"
+    cat "$WORK/robot-daemon-script.log"
+    return
+  fi
+  pid="$(cat "$WORK/robot-daemon/daemon.pid")"
+  pass "the script starts the mock daemon on 127.0.0.1:$DAEMON_PORT"
+  addresses="$(list_listening_addresses -p "$pid" -iTCP)"
+  if [ -n "$addresses" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$addresses"; then
+    pass "the mock daemon listens on 127.0.0.1 only, on $(wc -l <<<"$addresses" | tr -d ' ') ports"
+  else
+    fail "the mock daemon listens on: ${addresses:-nothing}"
+  fi
+  # ps shows the environment of the daemon, as it is not a system binary: BENI_TTS_URL proves it.
+  environment="$(ps eww -p "$pid" -o command= 2>/dev/null || true)"
+  if [[ "$environment" != *BENI_TTS_URL=* ]]; then
+    fail "the environment of the mock daemon cannot be read"
+  elif [[ "$environment" == *"$KEY_CANARY"* ]]; then
+    fail "a key of the shell reached the mock daemon"
+  else
+    pass "no key of the shell reaches the mock daemon"
+  fi
+  robot_daemon stop >/dev/null 2>&1 || true
+  if kill -0 "$pid" 2>/dev/null; then
+    fail "the script did not stop the mock daemon (pid $pid)"
+  else
+    pass "the script stops the mock daemon"
+  fi
+}
+
 check_assistant_end_to_end() {
   if (cd "$ROOT" && BENI_TRANSCRIPTION_URL="$URL" npm run --silent e2e); then
     pass "the assistant's end-to-end tests pass"
@@ -225,6 +288,7 @@ main() {
   check_warm_route
   check_latency_after_idle
   check_unusable_requests_are_rejected
+  check_robot_daemon_script
   check_assistant_end_to_end
   check_log_has_no_transcript
   if [ "$FAILURES" -gt 0 ]; then
