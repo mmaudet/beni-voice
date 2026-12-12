@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# Integration self-test of beni-voice against real local services.
+# It needs no robot, no Twake account and no API key.
+#
+# Checks so far, on the transcription service:
+#   - it starts, listens on 127.0.0.1 only and transcribes a French and an English question
+#     spoken by macOS `say`;
+#   - once warm, it transcribes the French question well under a second;
+#   - it rejects unusable requests with a clear error;
+#   - its log carries no transcript text.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PORT="${BENI_SELFTEST_TRANSCRIPTION_PORT:-18765}"
+URL="http://127.0.0.1:${PORT}"
+WORK="$(mktemp -d)"
+SERVICE_PID=""
+FAILURES=0
+
+# Spoken questions, with the words their transcript must contain and the service log must not.
+FRENCH_QUESTION="Qu'est-ce que j'ai à l'agenda aujourd'hui ?"
+FRENCH_KEY_WORDS=(agenda aujourd)
+ENGLISH_QUESTION="What is on my calendar today?"
+ENGLISH_KEY_WORDS=(calendar today)
+WARM_BUDGET_SECONDS=0.5
+
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
+pass() { log "PASS $*"; }
+fail() {
+  log "FAIL $*"
+  FAILURES=$((FAILURES + 1))
+}
+
+cleanup() {
+  if [ -n "$SERVICE_PID" ]; then
+    kill "$SERVICE_PID" 2>/dev/null || true
+    wait "$SERVICE_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+require() {
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null || {
+      log "missing prerequisite: $tool"
+      exit 1
+    }
+  done
+}
+
+make_question_audio() {
+  say -v Thomas --data-format=LEI16@16000 -o "$WORK/french.wav" "$FRENCH_QUESTION"
+  say -v Samantha --data-format=LEI16@16000 -o "$WORK/english.wav" "$ENGLISH_QUESTION"
+}
+
+start_transcription_service() {
+  uv run --locked --project "$ROOT/transcription" beni-transcription serve --port "$PORT" \
+    >"$WORK/transcription.log" 2>&1 &
+  SERVICE_PID=$!
+  local deadline=$((SECONDS + 120))
+  until curl -fsS "$URL/health" >/dev/null 2>&1; do
+    if ! kill -0 "$SERVICE_PID" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; then
+      fail "the transcription service did not become ready; its log follows"
+      cat "$WORK/transcription.log"
+      return 1
+    fi
+    sleep 0.5
+  done
+  pass "the transcription service is ready on $URL"
+}
+
+# Posts to the transcription endpoint with the given curl arguments.
+# Prints "<HTTP status> <seconds>" and leaves the body in $WORK/response.json.
+post_transcription() {
+  curl -sS -o "$WORK/response.json" -w '%{http_code} %{time_total}\n' \
+    "$@" "$URL/v1/audio/transcriptions" || true
+}
+
+check_listens_on_loopback_only() {
+  local addresses
+  addresses="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u)"
+  if [ "$addresses" = "127.0.0.1:$PORT" ]; then
+    pass "the service listens on 127.0.0.1 only"
+  else
+    fail "the service listens on: ${addresses:-nothing}"
+  fi
+}
+
+# Usage: check_transcript <description> <audio file> <language> <key words...>
+# The first request after idle seconds is slower (0.4 to 1.1 s on an M4 Pro), so this check
+# reports its time without a budget; check_warm_latency holds the budget.
+check_transcript() {
+  local description="$1" audio="$2" language="$3" status seconds text word
+  shift 3
+  read -r status seconds < <(post_transcription -F "file=@$audio" -F "language=$language")
+  text="$(jq -r '.text // empty' "$WORK/response.json" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+  for word in "$@"; do
+    if [ "$status" != 200 ] || [[ "$text" != *"$word"* ]]; then
+      fail "$description: HTTP ${status:-none}, transcript: ${text:-none}"
+      return
+    fi
+  done
+  pass "$description is transcribed with its key words (${seconds}s)"
+}
+
+check_warm_latency() {
+  local status seconds
+  read -r status seconds < <(post_transcription -F "file=@$WORK/french.wav" -F language=fr)
+  if [ "$status" = 200 ] && awk -v s="$seconds" -v budget="$WARM_BUDGET_SECONDS" \
+    'BEGIN { exit !(s < budget) }'; then
+    pass "once warm, the French question is transcribed in ${seconds}s (budget ${WARM_BUDGET_SECONDS}s)"
+  else
+    fail "warm transcription: HTTP ${status:-none} in ${seconds:-?}s (budget ${WARM_BUDGET_SECONDS}s)"
+  fi
+}
+
+# Usage: expect_rejection <description> <curl arguments...>
+expect_rejection() {
+  local description="$1" status message
+  shift
+  read -r status _ < <(post_transcription "$@")
+  message="$(jq -r '.error.message // empty' "$WORK/response.json" 2>/dev/null || true)"
+  if [ "$status" = 400 ] && [ -n "$message" ]; then
+    pass "$description is rejected: $message"
+  else
+    fail "$description: expected HTTP 400 with an error message, got HTTP ${status:-none}"
+  fi
+}
+
+check_unusable_requests_are_rejected() {
+  : >"$WORK/empty.wav"
+  printf 'this is not audio\n' >"$WORK/not-audio.wav"
+  expect_rejection "an empty file" -F "file=@$WORK/empty.wav"
+  expect_rejection "a file that is not audio" -F "file=@$WORK/not-audio.wav"
+  expect_rejection "a form without a file" -F language=fr
+  expect_rejection "a body that is not a form" \
+    -H "Content-Type: audio/wav" --data-binary "@$WORK/french.wav"
+  expect_rejection "a language the model does not know" \
+    -F "file=@$WORK/french.wav" -F language=ja
+  expect_rejection "a response format other than json" \
+    -F "file=@$WORK/french.wav" -F response_format=srt
+}
+
+check_log_has_no_transcript() {
+  local word
+  for word in "${FRENCH_KEY_WORDS[@]}" "${ENGLISH_KEY_WORDS[@]}"; do
+    if grep -qi -e "$word" "$WORK/transcription.log"; then
+      fail "the service log contains transcript text"
+      return
+    fi
+  done
+  pass "the service log carries no transcript text"
+}
+
+main() {
+  require uv curl jq say ffmpeg lsof
+  make_question_audio
+  start_transcription_service || exit 1
+  check_listens_on_loopback_only
+  check_transcript "a French question" "$WORK/french.wav" fr "${FRENCH_KEY_WORDS[@]}"
+  check_transcript "an English question" "$WORK/english.wav" en "${ENGLISH_KEY_WORDS[@]}"
+  check_warm_latency
+  check_unusable_requests_are_rejected
+  check_log_has_no_transcript
+  if [ "$FAILURES" -gt 0 ]; then
+    log "$FAILURES check(s) failed"
+    exit 1
+  fi
+  log "all checks passed"
+}
+
+main "$@"

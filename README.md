@@ -5,6 +5,7 @@ A voice assistant for the Twake.ai workplace, embodied by the Beni robot. The sp
 ## Layout
 
 - `transcription/`: the local speech-to-text service, in Python.
+- `scripts/selftest.sh`: the integration self-test against real local services.
 
 ## Transcription service
 
@@ -57,3 +58,19 @@ On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each o
 cd transcription
 uv run ruff check && uv run ruff format --check && uv run mypy
 ```
+
+## Self-test
+
+```sh
+scripts/selftest.sh
+```
+
+It needs uv, ffmpeg, curl, jq, lsof and macOS `say` with the voices Thomas (French) and Samantha (English). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
+
+- the service listens on 127.0.0.1 only;
+- it transcribes a French and an English question spoken by `say`, with their key words;
+- once warm, it transcribes the French question in under 0.5 s;
+- it rejects unusable requests with a clear error;
+- its log carries no transcript text.
+
+The synthetic test audio goes to a temporary folder that the self-test deletes on exit.
