@@ -200,11 +200,7 @@ describe('the robot output, against the mock daemon', () => {
 
   it('runs as a command that turns the LEDs off at startup and on exit', async () => {
     clearRecordedRequests();
-    const beniVoice = new BeniVoiceProcess({
-      BENI_OUTPUT: 'robot',
-      BENI_DAEMON_URL: daemonProxy.url,
-      BENI_TTS_PORT: String(ttsPort),
-    });
+    const beniVoice = startBeniVoiceOnTheRobot(daemonProxy.url);
 
     await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
     const atStartup = daemonProxy.requests.map(describeRequest);
@@ -226,11 +222,7 @@ describe('the robot output, against the mock daemon', () => {
 
   it('refuses to start when the daemon is unreachable, and says how to start it', async () => {
     const unreachable = `http://127.0.0.1:${String(await findFreePort())}`;
-    const beniVoice = new BeniVoiceProcess({
-      BENI_OUTPUT: 'robot',
-      BENI_DAEMON_URL: unreachable,
-      BENI_TTS_PORT: String(ttsPort),
-    });
+    const beniVoice = startBeniVoiceOnTheRobot(unreachable);
 
     expect(await beniVoice.exited).toBe(1);
     expect(beniVoice.stderr).toContain(
@@ -330,6 +322,15 @@ async function runRobotTurn(
     session.abort();
     rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+/** beni-voice as a command, speaking through the robot whose daemon it reaches at url. */
+function startBeniVoiceOnTheRobot(url: string): BeniVoiceProcess {
+  return new BeniVoiceProcess({
+    BENI_OUTPUT: 'robot',
+    BENI_DAEMON_URL: url,
+    BENI_TTS_PORT: String(ttsPort),
+  });
 }
 
 /** Runs the daemon script with the test's settings; a failure throws, failing the test. */
