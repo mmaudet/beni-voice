@@ -1,0 +1,46 @@
+import type { Display, Phase, TurnEvent, TurnTimings } from '../conversation/ports.ts';
+
+const PHASE_LINES: Readonly<Record<Phase, string>> = {
+  idle: 'Press Enter to talk to Beni, Ctrl-C to quit.',
+  opening: 'Opening the microphone…',
+  listening: 'Listening. Press Enter when you are done.',
+  transcribing: 'Transcribing…',
+  speaking: 'Speaking…',
+};
+
+/** Shows each turn to the presenter: phases, what Beni heard and said, and stage timings. */
+export function makeTerminalDisplay(output: NodeJS.WritableStream): Display {
+  return {
+    show: (event: TurnEvent) => {
+      output.write(`${renderEvent(event)}\n`);
+    },
+  };
+}
+
+function renderEvent(event: TurnEvent): string {
+  switch (event.type) {
+    case 'phase':
+      return event.phase === 'idle' ? `\n${PHASE_LINES.idle}` : PHASE_LINES[event.phase];
+    case 'heard':
+      return `You:  ${event.text === '' ? '(nothing understood)' : event.text}`;
+    case 'answer':
+      return `Beni: ${event.text}`;
+    case 'timings':
+      return renderTimings(event.timings);
+    case 'problem':
+      return `Problem with ${event.stage}: ${event.message}`;
+  }
+}
+
+function renderTimings(timings: TurnTimings): string {
+  return [
+    `recording ${formatSeconds(timings.recordingMs)}`,
+    `transcription ${formatSeconds(timings.transcriptionMs)}`,
+    `synthesis ${formatSeconds(timings.synthesisMs)}`,
+    `first audio ${formatSeconds(timings.firstAudioMs)}`,
+  ].join(' · ');
+}
+
+function formatSeconds(ms: number | null): string {
+  return ms === null ? 'n/a' : `${(ms / 1000).toFixed(2)} s`;
+}
