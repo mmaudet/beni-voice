@@ -108,7 +108,7 @@ async function main(): Promise<number> {
         url: config.transcriptionUrl,
         signal: session.signal,
       }),
-      brain: makeChatBrain(chatModel, config.language),
+      brain: makeChatBrain(chatModel, config.language, { servers: [], maxRounds: 0 }),
       voices,
       output,
       display,

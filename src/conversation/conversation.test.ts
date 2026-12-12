@@ -18,6 +18,9 @@ import type {
   SpeechSwayReading,
   Synthesis,
   ToolCall,
+  ToolDescription,
+  ToolResult,
+  ToolServer,
   Transcription,
   TurnEvent,
   TurnTimings,
@@ -54,6 +57,10 @@ interface Script {
    * it says the last question back.
    */
   readonly chatReplies?: readonly (FakeReply | Error)[];
+  /** What each calendar tool returns, by its name on the server; by default it finds nothing. */
+  readonly toolResults?: Readonly<Record<string, ToolResult>>;
+  /** How many rounds of tool calls a turn may take; 3 by default. */
+  readonly maxToolRounds?: number;
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
@@ -65,6 +72,7 @@ interface Script {
     readonly stop?: number;
     readonly transcription?: number;
     readonly thinking?: number;
+    readonly tool?: number;
     readonly synthesis?: number;
     readonly playback?: number;
   };
@@ -74,6 +82,44 @@ interface Script {
 type FakeReply =
   | { readonly ok: true; readonly text: string; readonly toolCalls?: readonly ToolCall[] }
   | { readonly ok: false; readonly error: string };
+
+/** Twake Calendar's tools as its server lists them, writes included. */
+const CALENDAR_CATALOGUE: readonly ToolDescription[] = [
+  makeToolDescription('get_todays_schedule', true),
+  makeToolDescription('get_events_in_range', true),
+  makeToolDescription('get_next_event', true),
+  makeToolDescription('search_events', true),
+  // Allowed, but its server no longer says that it only reads.
+  makeToolDescription('list_calendars', false),
+  makeToolDescription('check_availability', true),
+  makeToolDescription('create_event', false),
+  makeToolDescription('delete_event', false),
+];
+
+const OFFERED_TOOLS = [
+  'twake-dav__get_todays_schedule',
+  'twake-dav__get_events_in_range',
+  'twake-dav__get_next_event',
+  'twake-dav__search_events',
+];
+
+function makeToolDescription(name: string, readOnly: boolean): ToolDescription {
+  return {
+    name,
+    description: `The ${name} tool.`,
+    inputSchema: { type: 'object', properties: {} },
+    readOnly,
+  };
+}
+
+/** A reply of the model that calls one tool. */
+function callingTool(name: string, args: Readonly<Record<string, unknown>> = {}): FakeReply {
+  return {
+    ok: true,
+    text: '',
+    toolCalls: [{ id: 'call-1', name, arguments: JSON.stringify(args) }],
+  };
+}
 
 interface FakeVoice {
   readonly name: string;
@@ -110,6 +156,10 @@ interface Beni {
   readonly transcribed: { wav: Uint8Array; language: SessionLanguage }[];
   /** The messages of each request to the chat model. */
   readonly chatRequests: (readonly ChatMessage[])[];
+  /** The names of the tools offered with each request to the chat model. */
+  readonly toolsOffered: string[][];
+  /** The calls that the calendar's server ran. */
+  readonly toolCalls: { tool: string; args: Readonly<Record<string, unknown>> }[];
   readonly synthesized: { text: string; language: SessionLanguage }[];
   /** The voices of the chain asked for audio, in order. */
   readonly voicesAsked: string[];
@@ -131,6 +181,8 @@ function setUp(script: Script = {}): Beni {
     keepWarmRequests: [],
     transcribed: [],
     chatRequests: [],
+    toolsOffered: [],
+    toolCalls: [],
     synthesized: [],
     voicesAsked: [],
     played: [],
@@ -197,14 +249,24 @@ function setUp(script: Script = {}): Beni {
   const questions = [...(script.questions ?? [])];
   const chatReplies = [...(script.chatReplies ?? [])];
   const chatModel: ChatModel = {
-    complete: (messages): Promise<ChatReply> => {
+    complete: (messages, tools): Promise<ChatReply> => {
       beni.chatRequests.push(messages);
+      beni.toolsOffered.push(tools.map((tool) => tool.name));
       clock.advance(script.durations?.thinking ?? 0);
       const reply = chatReplies.shift() ?? { ok: true, text: messages.at(-1)?.content ?? '' };
       if (reply instanceof Error) {
         return Promise.reject(reply);
       }
       return Promise.resolve(reply.ok ? { ...reply, toolCalls: reply.toolCalls ?? [] } : reply);
+    },
+  };
+  const calendar: ToolServer = {
+    name: 'twake-dav',
+    tools: CALENDAR_CATALOGUE,
+    callTool: (name, args): Promise<ToolResult> => {
+      beni.toolCalls.push({ tool: name, args });
+      clock.advance(script.durations?.tool ?? 0);
+      return Promise.resolve(script.toolResults?.[name] ?? { ok: true, content: 'No events.' });
     },
   };
   const conversation = new Conversation(
@@ -250,7 +312,10 @@ function setUp(script: Script = {}): Beni {
           return script.transcription ?? { ok: true, text: questions.shift() ?? 'Bonjour Beni' };
         },
       },
-      brain: makeChatBrain(chatModel, script.language ?? 'fr'),
+      brain: makeChatBrain(chatModel, script.language ?? 'fr', {
+        servers: [calendar],
+        maxRounds: script.maxToolRounds ?? 3,
+      }),
       voices: (script.voices ?? [{ name: 'fake voice' }]).map((voice) => ({
         name: voice.name,
         synthesize: (text: string, language: SessionLanguage): Promise<Synthesis> => {
@@ -362,6 +427,128 @@ describe('an answer', () => {
       { role: 'user', content: 'Comment je m’appelle ?' },
     ]);
     expect(beni.played).toEqual(['Enchanté, Camille.', 'Vous vous appelez Camille.']);
+  });
+});
+
+describe('the calendar tools', () => {
+  it('are offered to the model when they are allowed and their server says they only read', async () => {
+    const beni = setUp();
+
+    await askAQuestion(beni);
+
+    expect(beni.toolsOffered).toEqual([OFFERED_TOOLS]);
+  });
+
+  it('answer a question from a read, then a follow-up that sees the answer only', async () => {
+    const beni = setUp({
+      questions: ["Qu'est-ce que j'ai à l'agenda aujourd'hui ?", 'Et demain ?'],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Vous avez le point équipe à dix heures.' },
+        callingTool('twake-dav__get_events_in_range', { when: 'tomorrow' }),
+        { ok: true, text: 'Demain, votre agenda est libre.' },
+      ],
+      toolResults: { get_todays_schedule: { ok: true, content: '10:00 Point équipe' } },
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toEqual([
+      { tool: 'get_todays_schedule', args: {} },
+      { tool: 'get_events_in_range', args: { when: 'tomorrow' } },
+    ]);
+    expect(beni.chatRequests[1]?.slice(-2)).toEqual([
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'call-1', name: 'twake-dav__get_todays_schedule', arguments: '{}' }],
+      },
+      { role: 'tool', toolCallId: 'call-1', content: '10:00 Point équipe' },
+    ]);
+    expect(beni.chatRequests[2]).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" },
+      { role: 'assistant', content: 'Vous avez le point équipe à dix heures.', toolCalls: [] },
+      { role: 'user', content: 'Et demain ?' },
+    ]);
+    expect(beni.played).toEqual([
+      'Vous avez le point équipe à dix heures.',
+      'Demain, votre agenda est libre.',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it.each([
+    ['twake-dav__create_event', '{}', 'twake-dav__create_event is not one of the tools offered'],
+    ['twake-dav__check_availability', '{}', 'twake-dav__check_availability is not one of the'],
+    ['twake-dav__list_calendars', '{}', 'twake-dav__list_calendars is not one of the tools'],
+    ['twake-mail__send_email', '{}', 'twake-mail__send_email is not one of the tools offered'],
+    ['get_todays_schedule', '{}', 'get_todays_schedule is not one of the tools offered to you'],
+    ['twake-dav__get_events_in_range', 'demain', 'the arguments of twake-dav__get_events_in'],
+  ])(
+    'refuse a call to %s with %s, run nothing, and tell the model why',
+    async (name, args, why) => {
+      const beni = setUp({
+        chatReplies: [
+          { ok: true, text: '', toolCalls: [{ id: 'call-1', name, arguments: args }] },
+          { ok: true, text: 'Je ne peux pas faire cela.' },
+        ],
+      });
+
+      await askAQuestion(beni);
+
+      expect(beni.toolCalls).toEqual([]);
+      const report = beni.chatRequests[1]?.at(-1);
+      expect(report).toMatchObject({ role: 'tool', toolCallId: 'call-1' });
+      expect(report?.content).toMatch(new RegExp(`^Error: ${why}.*, so it was not run\\.$`));
+      expect(beni.played).toEqual(['Je ne peux pas faire cela.']);
+    },
+  );
+
+  it('have Beni apologize when a call fails, and show why', async () => {
+    const beni = setUp({
+      chatReplies: [callingTool('twake-dav__get_todays_schedule')],
+      toolResults: {
+        get_todays_schedule: { ok: false, error: 'Twake Calendar did not answer within 5 s' },
+      },
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Désolé, je ne peux pas vous répondre pour le moment.']);
+    expect(problemsOf(beni)).toEqual([
+      {
+        type: 'problem',
+        stage: 'thinking',
+        message: 'twake-dav get_todays_schedule: Twake Calendar did not answer within 5 s',
+      },
+    ]);
+    expect(beni.chatRequests).toHaveLength(1);
+  });
+
+  it('may be called for a few rounds; a call after them has Beni apologize', async () => {
+    const beni = setUp({
+      maxToolRounds: 2,
+      chatReplies: [
+        callingTool('twake-dav__get_next_event'),
+        callingTool('twake-dav__get_todays_schedule'),
+        callingTool('twake-dav__get_todays_schedule'),
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolsOffered).toEqual([OFFERED_TOOLS, OFFERED_TOOLS, []]);
+    expect(beni.toolCalls).toHaveLength(2);
+    expect(beni.played).toEqual(['Désolé, je ne peux pas vous répondre pour le moment.']);
+    expect(problemsOf(beni)).toEqual([
+      {
+        type: 'problem',
+        stage: 'thinking',
+        message: 'the model called a tool after its last round of tool calls',
+      },
+    ]);
   });
 });
 

@@ -8,7 +8,7 @@ import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import type { Config } from '../config.ts';
-import { makeChatBrain } from '../conversation/chat-brain.ts';
+import { type BrainTools, makeChatBrain } from '../conversation/chat-brain.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
@@ -30,6 +30,9 @@ const ANSWER_TIMEOUT_MS = 20_000;
 
 /** A key as the Keychain holds it, which no output may show. */
 const KEY_LIKE = /sk-[\w-]{6,}/;
+
+/** These tests are about the persona's answers, which need no tool. */
+const NO_TOOLS: BrainTools = { servers: [], maxRounds: 0 };
 
 let config: Config;
 let apiKey: string;
@@ -136,7 +139,7 @@ describe('the beni-voice command', () => {
 
 /** Asks the brain a question as text, at the start of a session. */
 async function fetchBrainAnswer(language: SessionLanguage, question: string): Promise<string> {
-  const answer = await makeChatBrain(makeTestModel(), language).answer(question, []);
+  const answer = await makeChatBrain(makeTestModel(), language, NO_TOOLS).answer(question, []);
   if (!answer.ok) {
     throw new Error(`the brain did not answer "${question}": ${answer.error}`);
   }
@@ -177,7 +180,7 @@ async function fetchAnsweredSession(
           url: config.transcriptionUrl,
           signal: session.signal,
         }),
-        brain: makeChatBrain(makeTestModel(), language),
+        brain: makeChatBrain(makeTestModel(), language, NO_TOOLS),
         voices: [voice],
         output: { kind: 'mac', speaker: { play: () => Promise.resolve({ ok: true }) } },
         display: {

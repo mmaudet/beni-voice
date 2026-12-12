@@ -108,6 +108,29 @@ export interface ChatModel {
   complete(messages: readonly ChatMessage[], tools: readonly ChatTool[]): Promise<ChatReply>;
 }
 
+/** A tool as its server describes it. */
+export interface ToolDescription {
+  readonly name: string;
+  readonly description: string;
+  /** The JSON Schema of its arguments. */
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  /** Whether its server says that it only reads, and changes nothing. */
+  readonly readOnly: boolean;
+}
+
+export type ToolResult =
+  { readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string };
+
+/** A server of tools, such as Twake Calendar's MCP server. */
+export interface ToolServer {
+  /** Its name, such as twake-dav, which prefixes the names of its tools for the model. */
+  readonly name: string;
+  /** The tools it offered when it started. */
+  readonly tools: readonly ToolDescription[];
+  /** Runs one of its tools, and returns the result as text. */
+  callTool(name: string, args: Readonly<Record<string, unknown>>): Promise<ToolResult>;
+}
+
 export type Answer =
   { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
 
