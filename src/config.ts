@@ -8,6 +8,7 @@ import {
   toSessionLanguage,
 } from './conversation/language.ts';
 import { describeError } from './errors.ts';
+import { isRecord } from './json.ts';
 
 export interface Config {
   readonly language: SessionLanguage;
@@ -107,8 +108,4 @@ function makeRejection(setting: Setting, expected: string): Rejection {
     ok: false,
     error: `${setting.source} must be ${expected}, not ${JSON.stringify(setting.value)}`,
   };
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
