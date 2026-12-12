@@ -1,0 +1,122 @@
+"""Speech-to-text with parakeet-mlx, run locally on Apple silicon."""
+
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import mlx.core as mx
+import numpy as np
+import numpy.typing as npt
+from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import LocalEntryNotFoundError
+from parakeet_mlx import BaseParakeet, from_pretrained
+from parakeet_mlx.audio import get_logmel
+
+MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
+# Pinned, so that a change to the model upstream cannot change transcriptions unnoticed.
+MODEL_REVISION = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+MODEL_FILES = ("config.json", "model.safetensors")
+# Push-to-talk turns are short. Past two minutes parakeet-mlx's own command line splits audio into
+# chunks; this service rejects such audio instead.
+MAX_AUDIO_SECONDS = 120
+# A clip this short cannot hold a word, and the model fails on clips of a few samples.
+MIN_SPEECH_SECONDS = 0.1
+
+
+class ModelNotDownloadedError(Exception):
+    """The model is missing from the local Hugging Face cache."""
+
+
+class AudioError(Exception):
+    """The uploaded file is not audio that the service can transcribe."""
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str
+    audio_seconds: float
+    decode_ms: int
+    inference_ms: int
+
+
+class Engine:
+    """Turns audio into text. Call it from one thread at a time."""
+
+    def __init__(self, model: BaseParakeet) -> None:
+        self._model = model
+        self._sample_rate: int = model.preprocessor_config.sample_rate
+
+    def transcribe(self, audio: bytes) -> Transcript:
+        """Raises AudioError when the file cannot be decoded, holds no samples or is too long."""
+        started = time.perf_counter()
+        samples = _decode(audio, self._sample_rate)
+        decoded = time.perf_counter()
+        seconds = samples.size / self._sample_rate
+        if samples.size == 0:
+            raise AudioError("the audio contains no samples")
+        if seconds > MAX_AUDIO_SECONDS:
+            raise AudioError(f"the audio lasts {seconds:.0f} s; the limit is {MAX_AUDIO_SECONDS} s")
+        text = self._infer(samples) if seconds >= MIN_SPEECH_SECONDS else ""
+        finished = time.perf_counter()
+        return Transcript(
+            text=text,
+            audio_seconds=seconds,
+            decode_ms=_milliseconds(decoded - started),
+            inference_ms=_milliseconds(finished - decoded),
+        )
+
+    def warm_up(self) -> None:
+        """Transcribes one second of silence, so that the first real request is already fast."""
+        self._infer(np.zeros(self._sample_rate, dtype=np.int16))
+
+    def _infer(self, samples: npt.NDArray[np.int16]) -> str:
+        audio = mx.array(samples).astype(mx.float32) / 32768.0
+        mel = get_logmel(audio, self._model.preprocessor_config)
+        text: str = self._model.generate(mel)[0].text
+        return text.strip()
+
+
+def load_engine() -> Engine:
+    """Loads the model from the local Hugging Face cache, offline, and warms it up."""
+    # Given a directory, from_pretrained reads local files; given a model id, it would query the
+    # Hugging Face Hub on every start.
+    engine = Engine(from_pretrained(str(_cached_model_dir())))
+    engine.warm_up()
+    return engine
+
+
+def download_model() -> None:
+    """Fetches the model into the local Hugging Face cache."""
+    for name in MODEL_FILES:
+        hf_hub_download(MODEL_ID, name, revision=MODEL_REVISION)
+
+
+def _cached_model_dir() -> Path:
+    try:
+        paths = [
+            Path(hf_hub_download(MODEL_ID, name, revision=MODEL_REVISION, local_files_only=True))
+            for name in MODEL_FILES
+        ]
+    except LocalEntryNotFoundError as error:
+        raise ModelNotDownloadedError(MODEL_ID) from error
+    return paths[0].parent
+
+
+def _decode(audio: bytes, sample_rate: int) -> npt.NDArray[np.int16]:
+    """Decodes any format ffmpeg reads to mono 16-bit PCM at the model's rate, through pipes."""
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", "pipe:0",
+        "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", str(sample_rate),
+        "pipe:1",
+    ]  # fmt: skip
+    try:
+        completed = subprocess.run(command, input=audio, capture_output=True, check=True)
+    except subprocess.CalledProcessError as error:
+        raise AudioError("the file is not audio that ffmpeg can decode") from error
+    return np.frombuffer(completed.stdout, dtype=np.int16)
+
+
+def _milliseconds(seconds: float) -> int:
+    return round(seconds * 1000)

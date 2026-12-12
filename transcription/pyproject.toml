@@ -1,0 +1,39 @@
+[project]
+name = "beni-transcription"
+version = "0.1.0"
+description = "Local speech-to-text service for beni-voice, built on parakeet-mlx."
+requires-python = ">=3.14"
+dependencies = [
+    "huggingface-hub>=2.7.0",
+    "mlx>=0.32.5",
+    "numpy>=2.5.5",
+    "parakeet-mlx==0.5.2",
+    "python-multipart>=0.0.34",
+]
+
+[project.scripts]
+beni-transcription = "beni_transcription.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.29,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["parakeet_mlx", "parakeet_mlx.*"]
+ignore_missing_imports = true
