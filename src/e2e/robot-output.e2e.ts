@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { makeDaemonBody } from '../adapters/daemon-body.ts';
@@ -21,6 +22,7 @@ import {
   makeCapturedLogs,
   makeReplayRecorder,
   makeTestTempDir,
+  occurrences,
   ROOT,
   textsOf,
 } from './support.ts';
@@ -208,6 +210,36 @@ describe('the robot output, against the mock daemon', () => {
   });
 });
 
+describe('the Mac output', () => {
+  it('never contacts the robot daemon, even with its settings at hand', async () => {
+    const recorder = await startRecordingProxy(null);
+    const unusedTtsPort = await findFreePort();
+    try {
+      const beniVoice = new BeniVoiceProcess({
+        BENI_OUTPUT: 'mac',
+        BENI_DAEMON_URL: recorder.url,
+        BENI_TTS_PORT: String(unusedTtsPort),
+      });
+
+      await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
+      const ttsListeners = listListeningAddresses(unusedTtsPort);
+      beniVoice.pressEnter();
+      await beniVoice.until(() => beniVoice.stdout.includes('Listening'));
+      await sleep(1_500);
+      beniVoice.pressEnter();
+      await beniVoice.until(() => occurrences(beniVoice.stdout, 'Press Enter to talk') === 2);
+      beniVoice.interrupt();
+
+      expect(await beniVoice.exited).toBe(0);
+      expect(beniVoice.stdout).toContain("Beni speaks on the Mac's speaker.");
+      expect(ttsListeners).toEqual([]);
+      expect(recorder.requests).toEqual([]);
+    } finally {
+      await recorder.close();
+    }
+  });
+});
+
 /**
  * One turn with the presenter's question, through every real adapter but the microphone, then
  * the exit.
@@ -277,8 +309,8 @@ function runRobotDaemonScript(command: 'start' | 'stop'): void {
   }
 }
 
-/** Records each request, then forwards it to target and passes its answer back. */
-async function startRecordingProxy(target: string): Promise<RecordingProxy> {
+/** Records each request, then forwards it to target and passes its answer back; null answers 503. */
+async function startRecordingProxy(target: string | null): Promise<RecordingProxy> {
   const requests: RecordedRequest[] = [];
   const server = createServer((request, response) => {
     forward(request, response, target, requests).catch((error: unknown) => {
@@ -308,7 +340,7 @@ async function startRecordingProxy(target: string): Promise<RecordingProxy> {
 async function forward(
   request: IncomingMessage,
   response: ServerResponse,
-  target: string,
+  target: string | null,
   requests: RecordedRequest[],
 ): Promise<void> {
   const chunks: Buffer[] = [];
@@ -321,6 +353,10 @@ async function forward(
     authorization: request.headers.authorization ?? null,
     body: body === '' ? null : (JSON.parse(body) as unknown),
   });
+  if (target === null) {
+    response.writeHead(503).end();
+    return;
+  }
   const headers: Record<string, string> = {};
   if (request.headers['content-type'] !== undefined) {
     headers['Content-Type'] = request.headers['content-type'];
