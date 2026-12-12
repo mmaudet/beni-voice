@@ -8,6 +8,7 @@
 #   - once warm, it transcribes the French question well under a second;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
+# Then the assistant's end-to-end tests (npm run e2e) run against this service.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -142,6 +143,14 @@ check_unusable_requests_are_rejected() {
     -F "file=@$WORK/french.wav" -F response_format=srt
 }
 
+check_assistant_end_to_end() {
+  if (cd "$ROOT" && BENI_TRANSCRIPTION_URL="$URL" npm run --silent e2e); then
+    pass "the assistant's end-to-end tests pass"
+  else
+    fail "the assistant's end-to-end tests failed"
+  fi
+}
+
 check_log_has_no_transcript() {
   local word
   for word in "${FRENCH_KEY_WORDS[@]}" "${ENGLISH_KEY_WORDS[@]}"; do
@@ -154,7 +163,7 @@ check_log_has_no_transcript() {
 }
 
 main() {
-  require uv curl jq say ffmpeg lsof
+  require uv curl jq say ffmpeg ffplay lsof npm
   make_question_audio
   start_transcription_service || exit 1
   check_listens_on_loopback_only
@@ -162,6 +171,7 @@ main() {
   check_transcript "an English question" "$WORK/english.wav" en "${ENGLISH_KEY_WORDS[@]}"
   check_warm_latency
   check_unusable_requests_are_rejected
+  check_assistant_end_to_end
   check_log_has_no_transcript
   if [ "$FAILURES" -gt 0 ]; then
     log "$FAILURES check(s) failed"

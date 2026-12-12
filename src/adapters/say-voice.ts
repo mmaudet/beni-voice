@@ -1,0 +1,65 @@
+import { randomUUID } from 'node:crypto';
+import { readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import type { SessionLanguage } from '../conversation/language.ts';
+import type { Synthesis, VoiceProvider } from '../conversation/ports.ts';
+import { describeError } from '../errors.ts';
+import { runProcess } from './processes.ts';
+
+export const SAY_VOICES: Readonly<Record<SessionLanguage, string>> = {
+  fr: 'Thomas',
+  en: 'Samantha',
+};
+
+export interface SayVoiceOptions {
+  /** A private directory for the one file say needs; each file is deleted right after use. */
+  readonly tempDir: string;
+  /** Aborting it stops any synthesis. */
+  readonly signal: AbortSignal;
+}
+
+/** Synthesizes WAV with macOS say, which can only write audio to a file. */
+export function makeSayVoice(options: SayVoiceOptions): VoiceProvider {
+  return {
+    name: 'say',
+    synthesize: async (text: string, language: SessionLanguage): Promise<Synthesis> => {
+      const file = join(options.tempDir, `${randomUUID()}.wav`);
+      try {
+        const said = await runProcess(
+          'say',
+          [
+            ...['-v', SAY_VOICES[language], '-o', file],
+            ...['--file-format=WAVE', '--data-format=LEI16@22050', '-f', '-'],
+          ],
+          { input: text, signal: options.signal },
+        );
+        if (!said.ok) {
+          return { ok: false, error: said.error };
+        }
+        return { ok: true, wav: await readFile(file) };
+      } catch (error: unknown) {
+        return { ok: false, error: describeError(error) };
+      } finally {
+        await rm(file, { force: true });
+      }
+    },
+  };
+}
+
+/**
+ * Tells whether a say voice is installed. say falls back to the default voice without any error
+ * when the one asked for is missing, so this is the only way to know.
+ */
+export async function hasSayVoice(voice: string, signal: AbortSignal): Promise<boolean> {
+  const listed = await runProcess('say', ['-v', '?'], { signal });
+  if (!listed.ok) {
+    return false;
+  }
+  // Lines look like "Thomas (Français (France)) fr_FR    # Bonjour…", with a localized suffix.
+  return listed.stdout
+    .toString()
+    .split('\n')
+    .map((line) => /^(.+?)\s+[a-z]{2,3}_\w+\s+#/u.exec(line)?.[1] ?? '')
+    .some((name) => name === voice || name.startsWith(`${voice} (`));
+}

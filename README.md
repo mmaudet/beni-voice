@@ -4,8 +4,79 @@ A voice assistant for the Twake.ai workplace, embodied by the Beni robot. The sp
 
 ## Layout
 
+- `src/`: the assistant, in TypeScript.
+  - `src/conversation/` is the conversation core: the turn state machine and the ports it depends on.
+  - `src/adapters/` connects the ports to ffmpeg, the transcription service, `say`, ffplay and the terminal.
+- `beni-voice.config.json`: the assistant's non-secret settings.
 - `transcription/`: the local speech-to-text service, in Python.
 - `scripts/selftest.sh`: the integration self-test against real local services.
+
+## Echo turn
+
+The assistant runs in the terminal. For now, Beni repeats what it understood.
+
+- The presenter presses Enter, speaks, and presses Enter again.
+- The recording stays in memory and goes to the transcription service.
+- Beni repeats the transcript out loud with macOS `say`, in the voice of the session language, on the Mac speaker.
+- When the transcript is empty or unusable, Beni says it did not understand.
+
+### Prerequisites
+
+- Node 22.18 or later, which runs the TypeScript sources directly.
+- ffmpeg, which comes with ffplay: `brew install ffmpeg`. ffmpeg records the default input device, and ffplay plays Beni's voice from memory.
+- The macOS voices Thomas (French) and Samantha (English).
+- The transcription service, running (see below).
+- Microphone access for your terminal app. macOS asks for it on first use, and System Settings > Privacy & Security > Microphone changes it.
+
+### Run
+
+```sh
+npm install
+npm start
+```
+
+At startup, beni-voice checks ffmpeg, the voice of the session language, the transcription service and the microphone. Whatever is missing is reported with how to fix it.
+
+- Enter starts listening, as soon as the microphone is open, and Enter again ends the question.
+- Each turn shows what Beni heard and said. It also shows how long recording, transcription and synthesis took, and the first audio: the time from the end of the question until the answer's audio is handed to ffplay.
+- Ctrl-C stops any recording and quits.
+
+`say` can only write audio to a file. Each answer goes through one file in a private temporary folder, deleted as soon as it is read, and the folder is removed on exit.
+
+On an M4 Pro, `say` takes 1.2 to 1.7 s to synthesize a 2 s sentence, the largest share of the time to first audio. ffplay then adds 0.3 to 0.4 s per answer, part of it before the first sound, which the first audio does not include.
+
+### Configuration
+
+`beni-voice.config.json` holds the settings, and an environment variable overrides each one:
+
+- `language`, or `BENI_LANGUAGE`: the session language, `fr` or `en`. It selects Beni's voice and spoken messages.
+- `transcription.url`, or `BENI_TRANSCRIPTION_URL`: the base URL of the transcription service.
+- `logLevel`, or `BENI_LOG_LEVEL`: `info`, `warn` or `error`. Logs go to stderr as JSON lines. They carry metadata only, such as phases, durations and statuses, never what was said.
+
+```sh
+BENI_LANGUAGE=en npm start
+```
+
+### Checks
+
+```sh
+npm run check
+```
+
+It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes and a fake clock.
+
+The end-to-end tests need the transcription service running, and they use the microphone:
+
+```sh
+npm run e2e
+```
+
+- A French and an English question, spoken by `say` in place of the microphone, go through the real transcription service, `say` and ffplay. Beni must say back the key words, and the logs must not contain them.
+- The real `beni-voice` command starts, records 1.5 s from the microphone, answers, and quits cleanly on Ctrl-C, leaving no ffmpeg process and no temporary folder.
+- When its microphone capture dies during a question, the command reports it and Beni says it did not understand.
+- Without ffmpeg, or without a reachable transcription service, the command refuses to start and says how to fix it.
+
+ffplay plays to a silent audio driver during these tests, so nothing is heard. A missing microphone permission is not covered, as a test cannot revoke it.
 
 ## Transcription service
 
@@ -65,12 +136,13 @@ uv run ruff check && uv run ruff format --check && uv run mypy
 scripts/selftest.sh
 ```
 
-It needs uv, ffmpeg, curl, jq, lsof and macOS `say` with the voices Thomas (French) and Samantha (English). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
+It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, and macOS `say` with the voices Thomas (French) and Samantha (English). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
 
 - the service listens on 127.0.0.1 only;
 - it transcribes a French and an English question spoken by `say`, with their key words;
 - once warm, it transcribes the French question in under 0.5 s;
 - it rejects unusable requests with a clear error;
+- the assistant's end-to-end tests pass against it (`npm run e2e`, above);
 - its log carries no transcript text.
 
 The synthetic test audio goes to a temporary folder that the self-test deletes on exit.
