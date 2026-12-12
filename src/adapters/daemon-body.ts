@@ -26,6 +26,10 @@ export interface DaemonBodyOptions {
   readonly signal: AbortSignal;
 }
 
+/** The daemon's state, or why it could not be read. */
+type StateReading =
+  { readonly ok: true; readonly state: unknown } | { readonly ok: false; readonly error: string };
+
 /**
  * The robot's body through the oh-my-beni daemon's HTTP API. It calls only /api/safety,
  * /api/state, /api/led/pixels, /api/led/preset and /api/voice/say.
@@ -64,18 +68,27 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     return { ok: true };
   };
 
+  const fetchState = async (): Promise<StateReading> => {
+    const answer = await fetchAnswer('api/state', null, COMMAND_TIMEOUT_MS);
+    if (!answer.ok) {
+      return answer;
+    }
+    if (!isSuccess(answer.status)) {
+      return { ok: false, error: describeRefusal(answer.status, answer.body) };
+    }
+    return { ok: true, state: answer.body };
+  };
+
   return {
     disableSpeechSway: () => command('api/safety', { speech_body_sway: false }),
     fetchSpeechSway: async (): Promise<SpeechSwayReading> => {
-      const answer = await fetchAnswer('api/state', null, COMMAND_TIMEOUT_MS);
-      if (!answer.ok) {
-        return answer;
+      const reading = await fetchState();
+      if (!reading.ok) {
+        return reading;
       }
-      if (!isSuccess(answer.status)) {
-        return { ok: false, error: describeRefusal(answer.status, answer.body) };
-      }
-      const enabled = findSpeechSway(answer.body);
-      if (enabled === null) {
+      const keys = ['data', 'body_state', 'digest', 'speech_body_sway'];
+      const enabled = findStateValue(reading.state, keys);
+      if (typeof enabled !== 'boolean') {
         return { ok: false, error: 'the daemon state has no speech_body_sway setting' };
       }
       return { ok: true, enabled };
@@ -109,11 +122,11 @@ function describeRefusal(status: number, answer: unknown): string {
   return typeof error === 'string' && error !== '' ? error : `HTTP ${String(status)}`;
 }
 
-/** Reads data.body_state.digest.speech_body_sway from the daemon's state; null when missing. */
-function findSpeechSway(state: unknown): boolean | null {
+/** The value at a path of keys in the daemon's state; null when the path is missing. */
+function findStateValue(state: unknown, keys: readonly string[]): unknown {
   let value = state;
-  for (const key of ['data', 'body_state', 'digest', 'speech_body_sway']) {
+  for (const key of keys) {
     value = isRecord(value) ? value[key] : null;
   }
-  return typeof value === 'boolean' ? value : null;
+  return value ?? null;
 }
