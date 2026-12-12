@@ -131,8 +131,11 @@ uv run ruff check && uv run ruff format --check && uv run mypy
 ```
 
 ## Self-test
+uv run python -m unittest discover -s tests
 
 ```sh
+The unit tests drive warm periods with a fake clock and a fake silent inference.
+
 scripts/selftest.sh
 ```
 
