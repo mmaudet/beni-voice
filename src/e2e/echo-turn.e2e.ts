@@ -60,7 +60,11 @@ describe.each(QUESTIONS)(
       const session = new AbortController();
       const tempDir = makeTestTempDir();
       try {
-        const voice = makeSayVoice({ tempDir, signal: session.signal });
+        const voice = makeSayVoice({
+          voices: config.voices.say,
+          tempDir,
+          signal: session.signal,
+        });
         const said = await fetchSaidQuestion(voice, question, language);
         const speaker = makeFfplaySpeaker({ signal: session.signal });
         const played: number[] = [];

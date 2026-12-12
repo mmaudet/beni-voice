@@ -6,6 +6,7 @@ import {
   SESSION_LANGUAGES,
   type SessionLanguage,
   toSessionLanguage,
+  type VoicesByLanguage,
 } from './conversation/language.ts';
 import type { OutputTarget } from './conversation/ports.ts';
 import { describeError } from './errors.ts';
@@ -33,10 +34,26 @@ export interface LlmSettings {
   readonly model: string;
 }
 
+const VOICE_PROVIDERS = ['gradium', 'say'] as const;
+
+export type VoiceProviderName = (typeof VOICE_PROVIDERS)[number];
+
+/** The voice providers to try, in order, for each answer, with their voice in each language. */
+export interface VoiceSettings {
+  readonly order: readonly VoiceProviderName[];
+  /** Base URL of Gradium's API, such as https://eu.api.gradium.ai/api. */
+  readonly gradiumUrl: string;
+  /** Gradium's voice id for each session language. */
+  readonly gradium: VoicesByLanguage;
+  /** The macOS say voice for each session language. */
+  readonly say: VoicesByLanguage;
+}
+
 export interface Config {
   readonly language: SessionLanguage;
   readonly transcriptionUrl: string;
   readonly llm: LlmSettings;
+  readonly voices: VoiceSettings;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -61,8 +78,9 @@ interface Rejection {
 /** A setting's checked value, or why it cannot be used. */
 type Parsed<T extends string | number> = { readonly ok: true; readonly value: T } | Rejection;
 
-type ParsedOutput =
-  | { readonly ok: true; readonly value: OutputSettings }
+/** A group of settings' checked values, or why those that cannot be used cannot. */
+type ParsedGroup<T extends object> =
+  | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly errors: readonly string[] };
 
 /** Reads a setting from the environment variable when it is set, else from the file's key. */
@@ -70,8 +88,9 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
 
 /**
  * Reads the non-secret config file, then applies the environment overrides BENI_LANGUAGE,
- * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_OUTPUT, BENI_DAEMON_URL,
- * BENI_TTS_PORT and BENI_LOG_LEVEL.
+ * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES, BENI_GRADIUM_URL,
+ * BENI_GRADIUM_VOICE_FR, BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN,
+ * BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -96,7 +115,8 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     setting('BENI_TRANSCRIPTION_URL', 'transcription.url', transcription.url),
   );
   const llmBaseUrl = parseHttpUrl(setting('BENI_LLM_BASE_URL', 'llm.baseUrl', llm.baseUrl));
-  const llmModel = parseModelName(setting('BENI_LLM_MODEL', 'llm.model', llm.model));
+  const llmModel = parseName(setting('BENI_LLM_MODEL', 'llm.model', llm.model), 'a model name');
+  const voices = parseVoices(file, setting);
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
@@ -104,6 +124,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !transcriptionUrl.ok ||
     !llmBaseUrl.ok ||
     !llmModel.ok ||
+    !voices.ok ||
     !output.ok ||
     !logLevel.ok
   ) {
@@ -112,6 +133,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...listRejection(transcriptionUrl),
       ...listRejection(llmBaseUrl),
       ...listRejection(llmModel),
+      ...(voices.ok ? [] : voices.errors),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -123,17 +145,71 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       language: language.value,
       transcriptionUrl: transcriptionUrl.value,
       llm: { baseUrl: llmBaseUrl.value, model: llmModel.value },
+      voices: voices.value,
       output: output.value,
       logLevel: logLevel.value,
     },
   };
 }
 
+function parseVoices(
+  file: Readonly<Record<string, unknown>>,
+  setting: SettingReader,
+): ParsedGroup<VoiceSettings> {
+  const voices = isRecord(file.voices) ? file.voices : {};
+  const gradium = isRecord(voices.gradium) ? voices.gradium : {};
+  const say = isRecord(voices.say) ? voices.say : {};
+  const order = parseVoiceOrder(setting('BENI_VOICES', 'voices.order', voices.order));
+  const gradiumUrl = parseHttpUrl(setting('BENI_GRADIUM_URL', 'voices.gradium.url', gradium.url));
+  const parseVoice = (envName: string, key: string, value: unknown): Parsed<string> =>
+    parseName(setting(envName, key, value), 'a voice name');
+  const gradiumFr = parseVoice('BENI_GRADIUM_VOICE_FR', 'voices.gradium.fr', gradium.fr);
+  const gradiumEn = parseVoice('BENI_GRADIUM_VOICE_EN', 'voices.gradium.en', gradium.en);
+  const sayFr = parseVoice('BENI_SAY_VOICE_FR', 'voices.say.fr', say.fr);
+  const sayEn = parseVoice('BENI_SAY_VOICE_EN', 'voices.say.en', say.en);
+  if (!order.ok || !gradiumUrl.ok || !gradiumFr.ok || !gradiumEn.ok || !sayFr.ok || !sayEn.ok) {
+    return {
+      ok: false,
+      errors: [
+        ...(order.ok ? [] : [order.error]),
+        ...[gradiumUrl, gradiumFr, gradiumEn, sayFr, sayEn].flatMap(listRejection),
+      ],
+    };
+  }
+  return {
+    ok: true,
+    value: {
+      order: order.value,
+      gradiumUrl: gradiumUrl.value,
+      gradium: { fr: gradiumFr.value, en: gradiumEn.value },
+      say: { fr: sayFr.value, en: sayEn.value },
+    },
+  };
+}
+
+/** The providers in order: a list, or names separated by commas, as in the environment. */
+function parseVoiceOrder(
+  setting: Setting,
+): { readonly ok: true; readonly value: readonly VoiceProviderName[] } | Rejection {
+  const names =
+    typeof setting.value === 'string'
+      ? setting.value.split(',').map((name) => name.trim())
+      : Array.isArray(setting.value)
+        ? (setting.value as unknown[])
+        : [];
+  const order = names.flatMap((name) => VOICE_PROVIDERS.filter((provider) => provider === name));
+  if (order.length === 0 || order.length !== names.length || new Set(order).size !== order.length) {
+    const choices = VOICE_PROVIDERS.map((choice) => JSON.stringify(choice)).join(' and ');
+    return makeRejection(setting, `a list of voice providers among ${choices}, each once`);
+  }
+  return { ok: true, value: order };
+}
+
 /** Where Beni speaks; the robot settings are only read for the robot. */
 function parseOutput(
   file: Readonly<Record<string, unknown>>,
   setting: SettingReader,
-): ParsedOutput {
+): ParsedGroup<OutputSettings> {
   const kind = parseOutputKind(setting('BENI_OUTPUT', 'output', file.output));
   if (!kind.ok) {
     return { ok: false, errors: [kind.error] };
@@ -199,9 +275,10 @@ function parseHttpUrl(setting: Setting): Parsed<string> {
   return { ok: true, value: url.href };
 }
 
-function parseModelName(setting: Setting): Parsed<string> {
+/** A name, such as a model's or a voice's, which the error message calls what it is. */
+function parseName(setting: Setting, expected: string): Parsed<string> {
   if (typeof setting.value !== 'string' || setting.value.trim() === '') {
-    return makeRejection(setting, 'a model name');
+    return makeRejection(setting, expected);
   }
   return { ok: true, value: setting.value.trim() };
 }

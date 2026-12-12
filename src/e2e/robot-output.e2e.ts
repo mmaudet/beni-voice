@@ -250,7 +250,7 @@ async function runRobotTurn(): Promise<RobotTurn> {
   const tempDir = makeTestTempDir();
   const logs = makeCapturedLogs();
   try {
-    const voice = makeSayVoice({ tempDir, signal: session.signal });
+    const voice = makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal });
     const said = await fetchSaidQuestion(voice, QUESTION, 'fr');
     const shown: TurnEvent[] = [];
     const conversation = new Conversation(

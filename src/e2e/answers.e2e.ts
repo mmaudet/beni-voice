@@ -162,7 +162,7 @@ async function fetchAnsweredSession(
   const session = new AbortController();
   const tempDir = makeTestTempDir();
   try {
-    const voice = makeSayVoice({ tempDir, signal: session.signal });
+    const voice = makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal });
     const said: Uint8Array[] = [];
     for (const question of questions) {
       said.push(await fetchSaidQuestion(voice, question, language));

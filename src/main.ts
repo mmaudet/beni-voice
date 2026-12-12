@@ -71,7 +71,7 @@ async function main(): Promise<number> {
         signal: session.signal,
       }),
       brain: makeChatBrain(chatModel, config.language),
-      voices: [makeSayVoice({ tempDir, signal: session.signal })],
+      voices: [makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal })],
       output,
       display,
       logger,
