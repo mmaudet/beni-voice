@@ -49,11 +49,20 @@ export interface VoiceSettings {
   readonly say: VoicesByLanguage;
 }
 
+/** How the model may call Twake's tools in one turn. */
+export interface ToolSettings {
+  /** How many rounds of tool calls a turn may take, after which the model must answer. */
+  readonly maxRounds: number;
+  /** How long one tool call may take, after which Beni apologizes. */
+  readonly timeoutMs: number;
+}
+
 export interface Config {
   readonly language: SessionLanguage;
   readonly transcriptionUrl: string;
   readonly llm: LlmSettings;
   readonly voices: VoiceSettings;
+  readonly tools: ToolSettings;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -90,7 +99,8 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * Reads the non-secret config file, then applies the environment overrides BENI_LANGUAGE,
  * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES, BENI_GRADIUM_URL,
  * BENI_GRADIUM_VOICE_FR, BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN,
- * BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and BENI_LOG_LEVEL.
+ * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and
+ * BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -117,6 +127,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const llmBaseUrl = parseHttpUrl(setting('BENI_LLM_BASE_URL', 'llm.baseUrl', llm.baseUrl));
   const llmModel = parseName(setting('BENI_LLM_MODEL', 'llm.model', llm.model), 'a model name');
   const voices = parseVoices(file, setting);
+  const tools = parseTools(file, setting);
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
@@ -125,6 +136,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !llmBaseUrl.ok ||
     !llmModel.ok ||
     !voices.ok ||
+    !tools.ok ||
     !output.ok ||
     !logLevel.ok
   ) {
@@ -134,6 +146,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...listRejection(llmBaseUrl),
       ...listRejection(llmModel),
       ...(voices.ok ? [] : voices.errors),
+      ...(tools.ok ? [] : tools.errors),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -146,10 +159,30 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       transcriptionUrl: transcriptionUrl.value,
       llm: { baseUrl: llmBaseUrl.value, model: llmModel.value },
       voices: voices.value,
+      tools: tools.value,
       output: output.value,
       logLevel: logLevel.value,
     },
   };
+}
+
+function parseTools(
+  file: Readonly<Record<string, unknown>>,
+  setting: SettingReader,
+): ParsedGroup<ToolSettings> {
+  const tools = isRecord(file.tools) ? file.tools : {};
+  const maxRounds = parseWholeNumber(
+    setting('BENI_TOOL_ROUNDS', 'tools.maxRounds', tools.maxRounds),
+    { min: 1, max: 5, expected: 'a number of rounds from 1 to 5' },
+  );
+  const timeoutMs = parseWholeNumber(
+    setting('BENI_TOOL_TIMEOUT_MS', 'tools.timeoutMs', tools.timeoutMs),
+    { min: 1_000, max: 30_000, expected: 'a duration in milliseconds from 1000 to 30000' },
+  );
+  if (!maxRounds.ok || !timeoutMs.ok) {
+    return { ok: false, errors: [...listRejection(maxRounds), ...listRejection(timeoutMs)] };
+  }
+  return { ok: true, value: { maxRounds: maxRounds.value, timeoutMs: timeoutMs.value } };
 }
 
 function parseVoices(

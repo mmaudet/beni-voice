@@ -17,6 +17,7 @@ const BASE_FILE = {
     gradium: { url: 'https://eu.api.gradium.ai/api', fr: 'gradium-fr', en: 'gradium-en' },
     say: { fr: 'Thomas', en: 'Samantha' },
   },
+  tools: { maxRounds: 3, timeoutMs: 5000 },
   logLevel: 'warn',
 };
 
@@ -150,6 +151,41 @@ describe('the voice settings', () => {
         '"voices.gradium.url" in beni-voice.config.json must be an http(s) URL, not "wss://eu.api.gradium.ai/api"',
         '"voices.gradium.fr" in beni-voice.config.json must be a voice name, not ""',
         '"voices.say.en" in beni-voice.config.json must be a voice name, not undefined',
+      ],
+    });
+  });
+});
+
+describe('the tool settings', () => {
+  it('allow three rounds of calls of five seconds at most, in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.tools).toEqual({ maxRounds: 3, timeoutMs: 5000 });
+  });
+
+  it('are overridden by the environment', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_TOOL_ROUNDS: '2', BENI_TOOL_TIMEOUT_MS: '8000' });
+
+    expect(loaded.ok && loaded.config.tools).toEqual({ maxRounds: 2, timeoutMs: 8000 });
+  });
+
+  it('reject no round, and a timeout out of range', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      tools: { maxRounds: 0, timeoutMs: 60_000 },
+    });
+
+    const loaded = await fetchConfig(path, { BENI_TOOL_ROUNDS: '6' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        'BENI_TOOL_ROUNDS must be a number of rounds from 1 to 5, not "6"',
+        '"tools.timeoutMs" in beni-voice.config.json must be a duration in milliseconds from ' +
+          '1000 to 30000, not 60000',
       ],
     });
   });

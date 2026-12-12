@@ -10,6 +10,9 @@ import { describeError, describeTimeout } from '../errors.ts';
 /** Beni answers in one to three short sentences; this only stops an answer that runs away. */
 const MAX_ANSWER_TOKENS = 300;
 
+/** At the API's default, Qwen sometimes invented an agenda it had not read, or said answers twice. */
+const TEMPERATURE = 0.2;
+
 export interface OpenAiChatModelSettings {
   /** Base URL of the API, such as https://ai-api.linagora.com/v1. */
   readonly baseUrl: string;
@@ -61,6 +64,7 @@ export function makeOpenAiChatModel(settings: OpenAiChatModelSettings): OpenAiCh
           ...(tools.length === 0 ? {} : { tools: tools.map(toToolParam) }),
           reasoning_effort: 'none',
           max_completion_tokens: MAX_ANSWER_TOKENS,
+          temperature: TEMPERATURE,
         });
         const message = completion.choices[0]?.message;
         const toolCalls = (message?.tool_calls ?? []).flatMap((call) =>
