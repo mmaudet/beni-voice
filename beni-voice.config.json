@@ -3,5 +3,10 @@
   "transcription": {
     "url": "http://127.0.0.1:8765"
   },
+  "output": "mac",
+  "robot": {
+    "daemonUrl": "http://127.0.0.1:8770",
+    "ttsPort": 8771
+  },
   "logLevel": "warn"
 }
