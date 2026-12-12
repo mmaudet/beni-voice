@@ -1,6 +1,8 @@
 import type {
   BodyCommandResult,
   LedColor,
+  LedState,
+  Logger,
   RobotBody,
   SpeechSwayReading,
 } from '../conversation/ports.ts';
@@ -18,17 +20,28 @@ const LED_PIXELS: Readonly<Record<LedColor, number>> = {
   blue: packRgbw(0, 60, 255, 0),
   amber: packRgbw(255, 110, 0, 0),
 };
+// The daemon shows a paused or faulted body with its alert_red LED preset, which its LED routes
+// paint over, as they do not look at the body's mode (oh-my-beni core.rs, pause and HMS faults;
+// http_api.rs). It reports the mode as soon as it pauses, while the digest's is_paused only
+// follows the robot's telemetry.
+const STOPPED_MODES: readonly string[] = ['PAUSED', 'FAULT'];
 
 export interface DaemonBodyOptions {
   /** Base URL of the oh-my-beni daemon's HTTP API. */
   readonly url: string;
   /** Aborting it cancels any request. */
   readonly signal: AbortSignal;
+  /** Logs each LED change left undone while the robot is paused or faulted. */
+  readonly logger: Logger;
 }
 
 /** The daemon's state, or why it could not be read. */
 type StateReading =
   { readonly ok: true; readonly state: unknown } | { readonly ok: false; readonly error: string };
+
+/** The body's mode as the daemon names it, such as READY or PAUSED, or why it could not be read. */
+type ModeReading =
+  { readonly ok: true; readonly mode: string } | { readonly ok: false; readonly error: string };
 
 /**
  * The robot's body through the oh-my-beni daemon's HTTP API. It calls only /api/safety,
@@ -79,6 +92,38 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     return { ok: true, state: answer.body };
   };
 
+  const fetchBodyMode = async (): Promise<ModeReading> => {
+    const reading = await fetchState();
+    if (!reading.ok) {
+      return reading;
+    }
+    const mode = findStateValue(reading.state, ['data', 'body_state', 'mode']);
+    if (typeof mode !== 'string') {
+      return { ok: false, error: 'the daemon state has no body mode' };
+    }
+    return { ok: true, mode };
+  };
+
+  /**
+   * The operator must keep seeing the red of a stopped robot, so an LED change is then skipped and
+   * logged. When the body's mode cannot be read, the LEDs are left alone too, and the change fails.
+   */
+  const changeLedsUnlessStopped = async (
+    leds: LedState,
+    path: string,
+    payload: object,
+  ): Promise<BodyCommandResult> => {
+    const reading = await fetchBodyMode();
+    if (!reading.ok) {
+      return { ok: false, error: `the body mode could not be read: ${reading.error}` };
+    }
+    if (isStoppedMode(reading.mode)) {
+      options.logger.info('leds_skipped', { leds, mode: reading.mode });
+      return { ok: true };
+    }
+    return command(path, payload);
+  };
+
   return {
     disableSpeechSway: () => command('api/safety', { speech_body_sway: false }),
     fetchSpeechSway: async (): Promise<SpeechSwayReading> => {
@@ -94,13 +139,13 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
       return { ok: true, enabled };
     },
     lightLeds: (color: LedColor) =>
-      command('api/led/pixels', {
+      changeLedsUnlessStopped(color, 'api/led/pixels', {
         pixels: Array.from({ length: LED_COUNT }, () => LED_PIXELS[color]),
       }),
     // "auto" hands the LEDs back to the daemon's voice animations; "off" locks them off
     // (oh-my-beni core.rs, set_led_preset).
-    releaseLeds: () => command('api/led/preset', { preset: 'auto' }),
-    turnLedsOff: () => command('api/led/preset', { preset: 'off' }),
+    releaseLeds: () => changeLedsUnlessStopped('released', 'api/led/preset', { preset: 'auto' }),
+    turnLedsOff: () => changeLedsUnlessStopped('off', 'api/led/preset', { preset: 'off' }),
     // An explicit provider: without one, the daemon would fall back to its own cloud voices.
     say: (text: string) => command('api/voice/say', { text, provider: 'http' }, SAY_TIMEOUT_MS),
   };
@@ -109,6 +154,11 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
 /** A pixel as the daemon packs it: 0xRRGGBBWW (oh-my-beni core.rs, pack_rgbw). */
 function packRgbw(red: number, green: number, blue: number, white: number): number {
   return ((red << 24) | (green << 16) | (blue << 8) | white) >>> 0;
+}
+
+/** Whether the robot is stopped in this mode, paused or faulted, which its LEDs show. */
+function isStoppedMode(mode: string): boolean {
+  return STOPPED_MODES.includes(mode);
 }
 
 /** The daemon answers {"ok": true, ...}, or {"ok": false, "error": "..."} with a 4xx status. */

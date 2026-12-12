@@ -18,14 +18,15 @@
 #   - it stops the daemon.
 # Then the assistant's end-to-end tests (npm run e2e) run against this service, the robot ones
 # against the mock daemon: the sway guard, a French question said back through the daemon, the
-# daemon's request to beni-voice's TTS endpoint in its contract format, and Gradium's audio
-# played by the daemon. The answer ones call the language model's real API: Beni's persona, a
-# follow-up in one session, and the startup checks of the key and the model. The Gradium ones
-# call Gradium's real API: a French and an English sentence heard back, and the command with
-# Gradium first, without its key, and with Gradium refusing. The Twake ones only read Twake
-# Calendar and Mail, through their live MCP servers: each allowed tool listed as read-only,
-# today's agenda, "Et demain ?" as a follow-up, the important unread mail, which stays unread,
-# and requests to add an event, to reply to a mail and to send one, which Beni declines.
+# daemon's request to beni-voice's TTS endpoint in its contract format, Gradium's audio played by
+# the daemon, and the red LEDs of the paused robot left alone. The answer ones call the language
+# model's real API: Beni's persona, a follow-up in one session, and the startup checks of the key
+# and the model. The Gradium ones call Gradium's real API: a French and an English sentence heard
+# back, and the command with Gradium first, without its key, and with Gradium refusing. The Twake
+# ones only read Twake Calendar and Mail, through their live MCP servers: each allowed tool listed
+# as read-only, today's agenda, "Et demain ?" as a follow-up, the important unread mail, which
+# stays unread, and requests to add an event, to reply to a mail and to send one, which Beni
+# declines.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

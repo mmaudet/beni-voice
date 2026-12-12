@@ -73,7 +73,8 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
     problems.push(languageModelProblem);
   }
 
-  // Beni is idle at startup, so its LEDs are off; this also tells whether the daemon is ready.
+  // Beni is idle at startup, so its LEDs are off, unless the robot is paused or faulted; this also
+  // tells whether the daemon is ready.
   if (output.kind === 'robot') {
     const lights = await output.body.turnLedsOff();
     if (!lights.ok) {

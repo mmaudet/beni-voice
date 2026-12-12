@@ -9,7 +9,7 @@ import type {
   Clock,
   Display,
   Exchange,
-  LedColor,
+  LedState,
   Logger,
   OutputTarget,
   Phase,
@@ -80,9 +80,6 @@ interface Spoken {
 }
 
 const NOTHING_SPOKEN: Spoken = { attempts: [], firstAudioAt: null };
-
-/** What the robot's LEDs show: a color, the daemon's own animations, or nothing. */
-type LedState = LedColor | 'released' | 'off';
 
 /**
  * The robot's LEDs in each phase: blue while listening, amber from the end of the question until

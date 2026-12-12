@@ -183,9 +183,13 @@ export type SpeechSwayReading =
 
 export type LedColor = 'blue' | 'amber';
 
+/** What the robot's LEDs show: a color, the daemon's own animations, or nothing. */
+export type LedState = LedColor | 'released' | 'off';
+
 /**
  * The robot's body, through the oh-my-beni daemon. It offers only what beni-voice may do with the
- * robot: speak and light its LEDs, never move.
+ * robot: speak and light its LEDs, never move. While the robot is paused or faulted, its LEDs show
+ * it, so the LED commands leave them alone.
  */
 export interface RobotBody {
   /** Asks the daemon to keep the body still while Beni speaks. */
