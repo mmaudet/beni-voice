@@ -1,6 +1,9 @@
 # Node
 node_modules/
 
+# The mock robot daemon's working directory: its settings, log and socket
+.robot-daemon/
+
 # Python
 .venv/
 __pycache__/
