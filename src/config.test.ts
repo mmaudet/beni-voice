@@ -11,6 +11,7 @@ const SHIPPED_CONFIG = fileURLToPath(new URL('../beni-voice.config.json', import
 const BASE_FILE = {
   language: 'fr',
   transcription: { url: 'http://127.0.0.1:8765' },
+  llm: { baseUrl: 'https://ai-api.linagora.com/v1', model: 'qwen3.8-scaleway' },
   logLevel: 'warn',
 };
 
@@ -29,6 +30,49 @@ function writeConfigFile(content: object): string {
   writeFileSync(path, JSON.stringify(content));
   return path;
 }
+
+describe('the language model settings', () => {
+  it('are Qwen on Scaleway, through ai-api.linagora.com, in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.llm).toEqual({
+      baseUrl: 'https://ai-api.linagora.com/v1',
+      model: 'qwen3.8-scaleway',
+    });
+  });
+
+  it('are overridden by the environment', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, {
+      BENI_LLM_BASE_URL: 'http://127.0.0.1:9000/v1',
+      BENI_LLM_MODEL: 'deepseek-v4.1-flash-1017-scaleway',
+    });
+
+    expect(loaded.ok && loaded.config.llm).toEqual({
+      baseUrl: 'http://127.0.0.1:9000/v1',
+      model: 'deepseek-v4.1-flash-1017-scaleway',
+    });
+  });
+
+  it('rejects a base URL that is not http(s), and a model without a name', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      llm: { baseUrl: 'ftp://ai-api.linagora.com/v1', model: ' ' },
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"llm.baseUrl" in beni-voice.config.json must be an http(s) URL, not "ftp://ai-api.linagora.com/v1"',
+        '"llm.model" in beni-voice.config.json must be a model name, not " "',
+      ],
+    });
+  });
+});
 
 describe('the output target setting', () => {
   it('is the Mac in the shipped config', async () => {

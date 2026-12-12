@@ -3,6 +3,10 @@
   "transcription": {
     "url": "http://127.0.0.1:8765"
   },
+  "llm": {
+    "baseUrl": "https://ai-api.linagora.com/v1",
+    "model": "qwen3.8-scaleway"
+  },
   "output": "mac",
   "robot": {
     "daemonUrl": "http://127.0.0.1:8770",

@@ -26,9 +26,17 @@ export type OutputSettings =
       readonly ttsPort: number;
     };
 
+/** The OpenAI-compatible chat model that answers; its API key is in the macOS Keychain. */
+export interface LlmSettings {
+  /** Base URL of the API, such as https://ai-api.linagora.com/v1. */
+  readonly baseUrl: string;
+  readonly model: string;
+}
+
 export interface Config {
   readonly language: SessionLanguage;
   readonly transcriptionUrl: string;
+  readonly llm: LlmSettings;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -62,7 +70,8 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
 
 /**
  * Reads the non-secret config file, then applies the environment overrides BENI_LANGUAGE,
- * BENI_TRANSCRIPTION_URL, BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and BENI_LOG_LEVEL.
+ * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_OUTPUT, BENI_DAEMON_URL,
+ * BENI_TTS_PORT and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -80,17 +89,29 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ? { value, source: `"${key}" in ${fileName}` }
       : { value: env[envName], source: envName };
   const transcription = isRecord(file.transcription) ? file.transcription : {};
+  const llm = isRecord(file.llm) ? file.llm : {};
 
   const language = parseLanguage(setting('BENI_LANGUAGE', 'language', file.language));
   const transcriptionUrl = parseHttpUrl(
     setting('BENI_TRANSCRIPTION_URL', 'transcription.url', transcription.url),
   );
+  const llmBaseUrl = parseHttpUrl(setting('BENI_LLM_BASE_URL', 'llm.baseUrl', llm.baseUrl));
+  const llmModel = parseModelName(setting('BENI_LLM_MODEL', 'llm.model', llm.model));
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
-  if (!language.ok || !transcriptionUrl.ok || !output.ok || !logLevel.ok) {
+  if (
+    !language.ok ||
+    !transcriptionUrl.ok ||
+    !llmBaseUrl.ok ||
+    !llmModel.ok ||
+    !output.ok ||
+    !logLevel.ok
+  ) {
     const errors = [
       ...listRejection(language),
       ...listRejection(transcriptionUrl),
+      ...listRejection(llmBaseUrl),
+      ...listRejection(llmModel),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -101,6 +122,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     config: {
       language: language.value,
       transcriptionUrl: transcriptionUrl.value,
+      llm: { baseUrl: llmBaseUrl.value, model: llmModel.value },
       output: output.value,
       logLevel: logLevel.value,
     },
@@ -175,6 +197,13 @@ function parseHttpUrl(setting: Setting): Parsed<string> {
     return makeRejection(setting, 'an http(s) URL');
   }
   return { ok: true, value: url.href };
+}
+
+function parseModelName(setting: Setting): Parsed<string> {
+  if (typeof setting.value !== 'string' || setting.value.trim() === '') {
+    return makeRejection(setting, 'a model name');
+  }
+  return { ok: true, value: setting.value.trim() };
 }
 
 function parseLogLevel(setting: Setting): Parsed<LogLevel> {
