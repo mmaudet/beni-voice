@@ -114,7 +114,7 @@ The service loads the model from the cache without network access and warms it u
 
 - `GET /health` answers `{"status": "ok", "model": "..."}` once the model is loaded and warm.
 - `POST /v1/audio/transcriptions` follows OpenAI's transcription API. It takes a `multipart/form-data` form with the audio in `file`, and answers `{"text": "..."}`.
-  - Any format ffmpeg reads is accepted, up to 25 MiB and 120 s.
+  - Any format ffmpeg reads is accepted, up to 25 MiB and 120 s. A whole WAV that is already 16 kHz mono 16-bit, as beni-voice records it, is read without starting ffmpeg, which saves about 0.1 s.
   - `language` is optional, for example `fr`, `en` or `fr-FR`. The model always detects the spoken language by itself, so this field cannot steer it and there is no default language. The field is only checked against the 25 languages the model knows.
   - `response_format` can only be `json`. Other fields, such as `model`, are ignored.
   - Errors answer `{"error": {"message": "..."}}`, with status 400, 411, 413 or 500.
@@ -124,7 +124,7 @@ The service loads the model from the cache without network access and warms it u
 curl -F file=@question.wav -F language=fr http://127.0.0.1:8765/v1/audio/transcriptions
 ```
 
-On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each other. After some idle seconds the GPU slows down, and the next request takes 0.4 to 1.1 s. With a warm period opened while the presenter speaks, a 2 to 5 s question asked after 15 s of idle took 0.21 to 0.26 s in the end-to-end test. About half of that time goes to decoding the audio with ffmpeg.
+On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each other. After some idle seconds the GPU slows down, and the next request takes 0.4 to 1.1 s. With a warm period opened while the presenter speaks, a 2 to 5 s question asked after 15 s of idle took 0.11 to 0.14 s in the end-to-end test.
 
 ### Checks
 

@@ -1,7 +1,9 @@
 """Speech-to-text with parakeet-mlx, run locally on Apple silicon."""
 
+import io
 import subprocess
 import time
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,7 +52,7 @@ class Engine:
     def transcribe(self, audio: bytes) -> Transcript:
         """Raises AudioError when the file cannot be decoded, holds no samples or is too long."""
         started = time.perf_counter()
-        samples = _decode(audio, self._sample_rate)
+        samples = decode_audio(audio, self._sample_rate)
         decoded = time.perf_counter()
         seconds = samples.size / self._sample_rate
         if samples.size == 0:
@@ -107,8 +109,14 @@ def _cached_model_dir() -> Path:
     return paths[0].parent
 
 
-def _decode(audio: bytes, sample_rate: int) -> npt.NDArray[np.int16]:
-    """Decodes any format ffmpeg reads to mono 16-bit PCM at the model's rate, through pipes."""
+def decode_audio(audio: bytes, sample_rate: int) -> npt.NDArray[np.int16]:
+    """Decodes any format ffmpeg reads to mono 16-bit PCM at the model's rate, through pipes.
+
+    Raises AudioError when ffmpeg cannot decode it.
+    """
+    samples = _read_model_ready_wav(audio, sample_rate)
+    if samples is not None:
+        return samples
     command = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-i", "pipe:0",
@@ -120,6 +128,26 @@ def _decode(audio: bytes, sample_rate: int) -> npt.NDArray[np.int16]:
     except subprocess.CalledProcessError as error:
         raise AudioError("the file is not audio that ffmpeg can decode") from error
     return np.frombuffer(completed.stdout, dtype=np.int16)
+
+
+def _read_model_ready_wav(audio: bytes, sample_rate: int) -> npt.NDArray[np.int16] | None:
+    """Reads a whole WAV of mono 16-bit PCM at the model's rate, as beni-voice records it.
+
+    Starting ffmpeg costs about 0.1 s, a third of the latency budget of a question. Anything else
+    returns None, for ffmpeg: other formats, and a WAV whose data does not match its declared
+    size, such as a streamed WAV that declares none.
+    """
+    try:
+        with wave.open(io.BytesIO(audio)) as wav:
+            if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, sample_rate):
+                return None
+            declared_bytes = wav.getnframes() * 2
+            frames = wav.readframes(wav.getnframes())
+    except wave.Error, EOFError:
+        return None
+    if declared_bytes == 0 or len(frames) != declared_bytes:
+        return None
+    return np.frombuffer(frames, dtype=np.int16)
 
 
 def _milliseconds(seconds: float) -> int:
