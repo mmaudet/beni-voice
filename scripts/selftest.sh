@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Integration self-test of beni-voice against real local services, the language model's and
-# Gradium's APIs, and the MCP servers of Twake Calendar and Mail. It needs no robot, but it needs
-# both keys in the Keychain, and mcp-twake-ai logged in to Twake.
+# Gradium's APIs, and the MCP servers of Twake Calendar, Mail and Chat. It needs no robot, but it
+# needs both keys in the Keychain, and mcp-twake-ai logged in to Twake and connected to Twake Chat.
 #
 # Checks so far, on the transcription service:
 #   - it starts, listens on 127.0.0.1 only and transcribes two French questions, one as short
@@ -23,9 +23,11 @@
 # model's real API: Beni's persona, a follow-up in one session, and the startup checks of the key
 # and the model. The Gradium ones call Gradium's real API: a French and an English sentence heard
 # back, and the command with Gradium first, without its key, and with Gradium refusing. The Twake
-# ones only read Twake Calendar and Mail, through their live MCP servers: each allowed tool listed
-# as read-only, today's agenda, "Et demain ?" as a follow-up, the important unread mail, which
-# stays unread, and requests to add an event, to reply to a mail and to send one, which Beni
+# ones only read Twake Calendar, Mail and Chat, through their live MCP servers: each allowed tool
+# listed as read-only, the newest unread mail and the unread chat rooms left unread once read
+# directly, today's agenda, "Et demain ?" as a follow-up, the important unread mail, which stays
+# unread, the latest chat mentions, which leave the rooms unread, and requests to add an event,
+# to reply to, send or forward a mail, and to write or send a message in the chat, which Beni
 # declines.
 set -euo pipefail
 

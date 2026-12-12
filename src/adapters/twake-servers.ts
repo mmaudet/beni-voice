@@ -52,8 +52,15 @@ export const TWAKE_MAIL: TwakeService = {
   loginArgs: [],
 };
 
+export const TWAKE_CHAT: TwakeService = {
+  displayName: 'Twake Chat',
+  launcherName: 'chat',
+  serverName: 'twake-chat',
+  loginArgs: ['--chat', '--agent', AGENT],
+};
+
 /** The services whose servers start with beni-voice. */
-export const TWAKE_SERVICES: readonly TwakeService[] = [TWAKE_CALENDAR, TWAKE_MAIL];
+export const TWAKE_SERVICES: readonly TwakeService[] = [TWAKE_CALENDAR, TWAKE_MAIL, TWAKE_CHAT];
 
 /** The command that starts the service's server, as the presenter would type it. */
 export function describeTwakeCommand(service: TwakeService): string {

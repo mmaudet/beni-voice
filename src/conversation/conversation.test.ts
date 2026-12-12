@@ -112,6 +112,19 @@ const MAIL_CATALOGUE: readonly ToolDescription[] = [
   makeToolDescription('send_email', false),
 ];
 
+/** Twake Chat's tools as its server lists them, writes included. */
+const CHAT_CATALOGUE: readonly ToolDescription[] = [
+  makeToolDescription('list_rooms', true),
+  makeToolDescription('get_room_info', true),
+  makeToolDescription('get_messages', true),
+  makeToolDescription('get_thread', true),
+  makeToolDescription('get_unread', true),
+  makeToolDescription('get_mentions', true),
+  makeToolDescription('search_messages', true),
+  makeToolDescription('send_message', false),
+  makeToolDescription('react', false),
+];
+
 const OFFERED_TOOLS = [
   'twake-dav__get_todays_schedule',
   'twake-dav__get_events_in_range',
@@ -122,6 +135,12 @@ const OFFERED_TOOLS = [
   'twake-mail__get_thread',
   'twake-mail__get_thread_emails',
   'twake-mail__list_mailboxes',
+  'twake-chat__list_rooms',
+  'twake-chat__get_room_info',
+  'twake-chat__get_messages',
+  'twake-chat__get_thread',
+  'twake-chat__get_unread',
+  'twake-chat__get_mentions',
 ];
 
 function makeToolDescription(name: string, readOnly: boolean): ToolDescription {
@@ -299,6 +318,7 @@ function setUp(script: Script = {}): Beni {
   const servers = [
     makeToolServer('twake-dav', CALENDAR_CATALOGUE),
     makeToolServer('twake-mail', MAIL_CATALOGUE),
+    makeToolServer('twake-chat', CHAT_CATALOGUE),
   ];
   const conversation = new Conversation(
     {
@@ -554,6 +574,41 @@ describe('the tools of the Twake services', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 
+  it('answer a question about chat mentions with the call that its server runs', async () => {
+    const beni = setUp({
+      questions: ['Qui m’a mentionné dans le chat ?'],
+      chatReplies: [
+        callingTool('twake-chat__get_mentions'),
+        { ok: true, text: 'Camille vous a mentionné dans le salon Budget, pour une relecture.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toEqual([{ server: 'twake-chat', tool: 'get_mentions', args: {} }]);
+    expect(beni.played).toEqual([
+      'Camille vous a mentionné dans le salon Budget, pour une relecture.',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('run get_thread on the server that its name carries, mail or chat', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-chat__get_thread', { room: 'Budget', thread_id: '$root' }),
+        callingTool('twake-mail__get_thread', { threadId: 'thread-1' }),
+        { ok: true, text: 'Le fil parle du budget.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toEqual([
+      { server: 'twake-chat', tool: 'get_thread', args: { room: 'Budget', thread_id: '$root' } },
+      { server: 'twake-mail', tool: 'get_thread', args: { threadId: 'thread-1' } },
+    ]);
+  });
+
   it.each([
     ['twake-dav__create_event', '{}', 'twake-dav__create_event is not one of the tools offered'],
     ['twake-dav__check_availability', '{}', 'twake-dav__check_availability is not one of the'],
@@ -561,6 +616,9 @@ describe('the tools of the Twake services', () => {
     ['twake-mail__send_email', '{}', 'twake-mail__send_email is not one of the tools offered'],
     ['twake-mail__mark_as_read', '{}', 'twake-mail__mark_as_read is not one of the tools'],
     ['twake-mail__get_attachments', '{}', 'twake-mail__get_attachments is not one of the'],
+    ['twake-chat__send_message', '{}', 'twake-chat__send_message is not one of the tools'],
+    ['twake-chat__react', '{}', 'twake-chat__react is not one of the tools offered to you'],
+    ['twake-chat__search_messages', '{}', 'twake-chat__search_messages is not one of the'],
     ['get_todays_schedule', '{}', 'get_todays_schedule is not one of the tools offered to you'],
     ['twake-dav__get_events_in_range', 'demain', 'the arguments of twake-dav__get_events_in'],
   ])(

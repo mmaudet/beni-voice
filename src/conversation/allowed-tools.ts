@@ -11,4 +11,12 @@ export const ALLOWED_TOOLS: Readonly<Record<string, readonly string[]>> = {
     'list_calendars',
   ],
   'twake-mail': ['search_emails', 'get_email', 'get_thread', 'get_thread_emails', 'list_mailboxes'],
+  'twake-chat': [
+    'get_mentions',
+    'get_unread',
+    'get_messages',
+    'get_thread',
+    'list_rooms',
+    'get_room_info',
+  ],
 };

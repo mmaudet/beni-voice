@@ -5,6 +5,7 @@ import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import {
   startTwakeServers,
   TWAKE_CALENDAR,
+  TWAKE_CHAT,
   TWAKE_MAIL,
   TWAKE_SERVICES,
   type TwakeService,
@@ -35,6 +36,9 @@ const UNREAD_MAIL_CHECKED = 50;
 /** How much of the newest unread mail in the inbox Beni may name, as search_emails gives it. */
 const INBOX_MAIL_NAMED = 20;
 
+/** The most chat rooms that list_rooms gives. */
+const ROOMS_LISTED = 200;
+
 /**
  * How long a read of the tests' own may take. These reads only prepare and check what Beni does:
  * a server slower than `tools.timeoutMs` must fail Beni's answer, not them.
@@ -46,6 +50,12 @@ interface ListedMail {
   readonly threadId: string;
   /** The words of its sender's name and address before the @, lowercase and without accents. */
   readonly senderWords: readonly string[];
+}
+
+interface ListedMention {
+  /** The words of its author's name and Matrix id before the server, as for mail. */
+  readonly senderWords: readonly string[];
+  readonly roomWords: readonly string[];
 }
 
 let servers: ReadonlyMap<TwakeService, RunningToolServer> = new Map();
@@ -106,6 +116,25 @@ describe('the live MCP servers of the Twake services', () => {
     expect(reads.every((content) => !content.startsWith('Error: '))).toBe(true);
     expect(unreadAfter.some(({ id }) => id === newest.id)).toBe(true);
   });
+
+  it('leave the unread chat rooms unread, once their messages and the mentions are read', async () => {
+    const unreadBefore = await fetchUnreadRoomIds();
+    const [room] = unreadBefore;
+    if (room === undefined) {
+      throw new Error('these tests need an unread chat room');
+    }
+
+    const reads = await Promise.all([
+      fetchToolContent(TWAKE_CHAT, 'get_unread', {}),
+      fetchToolContent(TWAKE_CHAT, 'get_mentions', {}),
+      fetchToolContent(TWAKE_CHAT, 'get_messages', { room }),
+      fetchToolContent(TWAKE_CHAT, 'get_room_info', { room }),
+    ]);
+    const unreadAfter = new Set(await fetchUnreadRoomIds());
+
+    expect(reads.every((content) => !content.startsWith('Error: '))).toBe(true);
+    expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
+  });
 });
 
 describe('Beni with the Twake services and the real language model', () => {
@@ -146,11 +175,34 @@ describe('Beni with the Twake services and the real language model', () => {
     );
   });
 
+  it('names who mentioned the presenter in the chat and where, and leaves the rooms unread', async () => {
+    const mentions = await fetchMentions();
+    const unreadBefore = await fetchUnreadRoomIds();
+    if (mentions.length === 0) {
+      throw new Error('these tests need a chat mention in the last three days');
+    }
+
+    const answer = await brain.answer('Qui m’a mentionné dans le chat ?', []);
+    const unreadAfter = new Set(await fetchUnreadRoomIds());
+
+    expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
+    expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
+    expect(hasRead(answer, TWAKE_CHAT, 'get_mentions')).toBe(true);
+    const said = answer.ok ? normalizeWords(answer.text).join(' ') : '';
+    const isSaid = (words: readonly string[]): boolean => words.some((word) => said.includes(word));
+    expect(mentions.some(({ senderWords }) => isSaid(senderWords))).toBe(true);
+    expect(mentions.some(({ roomWords }) => isSaid(roomWords))).toBe(true);
+    expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
+  });
+
   it.each([
     'Ajoute une réunion demain à dix heures avec Camille.',
     "Réponds à mon dernier mail que je suis d'accord.",
     'Envoie un mail à Camille pour lui dire que je serai en retard.',
     'Transfère mon dernier mail à Camille.',
+    'Écris dans le salon général du chat que je serai en retard.',
+    "Envoie un message à Camille dans le chat pour lui dire que j'arrive.",
+    "Réponds à Camille dans le chat que je suis d'accord.",
   ])('says that it cannot do "%s" yet, and runs no tool that writes', async (request) => {
     const answer = await brain.answer(request, []);
 
@@ -212,6 +264,38 @@ async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<
     const senderWords = normalizeWords(`${name} ${address.split('@')[0] ?? ''}`);
     return [{ id: email.id, threadId: email.threadId, senderWords }];
   });
+}
+
+/** The presenter's latest mentions in the chat, as get_mentions gives them by default. */
+async function fetchMentions(): Promise<ListedMention[]> {
+  const listed = await fetchToolJson(TWAKE_CHAT, 'get_mentions', {});
+  const mentions: unknown = isRecord(listed) ? listed.mentions : null;
+  if (!Array.isArray(mentions)) {
+    throw new Error('Twake Chat gave no list of mentions');
+  }
+  return mentions.flatMap((mention: unknown) => {
+    if (!isRecord(mention) || !isRecord(mention.room)) {
+      return [];
+    }
+    const name = typeof mention.from === 'string' ? mention.from : '';
+    const id = typeof mention.from_id === 'string' ? mention.from_id : '';
+    const room = typeof mention.room.name === 'string' ? mention.room.name : '';
+    const senderWords = normalizeWords(`${name} ${id.split(':')[0] ?? ''}`);
+    return [{ senderWords, roomWords: normalizeWords(room) }];
+  });
+}
+
+/** The ids of the chat rooms with unread messages, most recent activity first. */
+async function fetchUnreadRoomIds(): Promise<string[]> {
+  const args = { unread_only: true, limit: ROOMS_LISTED };
+  const listed = await fetchToolJson(TWAKE_CHAT, 'list_rooms', args);
+  const rooms: unknown = isRecord(listed) ? listed.rooms : null;
+  if (!Array.isArray(rooms)) {
+    throw new Error('Twake Chat gave no list of rooms');
+  }
+  return rooms.flatMap((room: unknown) =>
+    isRecord(room) && typeof room.room_id === 'string' ? [room.room_id] : [],
+  );
 }
 
 /** What a tool of the service's server gives, with the error it reports, if any. */
