@@ -74,6 +74,12 @@ export interface Speaker {
   play(wav: Uint8Array): Promise<Playback>;
 }
 
+/** Where Beni speaks. */
+export interface OutputTarget {
+  readonly kind: 'mac';
+  readonly speaker: Speaker;
+}
+
 export interface Display {
   /** Shows a turn event to the presenter. Showing cannot fail, so there is nothing to return. */
   show(event: TurnEvent): void;

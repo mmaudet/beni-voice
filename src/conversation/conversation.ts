@@ -5,10 +5,10 @@ import type {
   Clock,
   Display,
   Logger,
+  OutputTarget,
   Phase,
   Recorder,
   Recording,
-  Speaker,
   Stage,
   Transcriber,
   TurnEvent,
@@ -22,7 +22,7 @@ export interface ConversationPorts {
   readonly transcriber: Transcriber;
   /** The voice provider chain, tried in order. */
   readonly voices: readonly VoiceProvider[];
-  readonly speaker: Speaker;
+  readonly output: OutputTarget;
   readonly display: Display;
   readonly logger: Logger;
 }
@@ -179,7 +179,7 @@ export class Conversation {
     }
     const firstAudioAt = this.#ports.clock.now();
     const synthesisMs = computeDurationMs(started, firstAudioAt);
-    const playback = await this.#ports.speaker.play(wav);
+    const playback = await this.#ports.output.speaker.play(wav);
     if (!playback.ok) {
       this.#reportProblem('playback', playback.error);
       return { synthesisMs, firstAudioAt: null };

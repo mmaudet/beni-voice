@@ -80,10 +80,13 @@ describe.each(QUESTIONS)(
               signal: session.signal,
             }),
             voices: [voice],
-            speaker: {
-              play: (wav) => {
-                played.push(wav.length);
-                return speaker.play(wav);
+            output: {
+              kind: 'mac',
+              speaker: {
+                play: (wav) => {
+                  played.push(wav.length);
+                  return speaker.play(wav);
+                },
               },
             },
             display: {

@@ -135,14 +135,17 @@ function setUp(script: Script = {}): Beni {
           },
         },
       ],
-      speaker: {
-        play: (wav): Promise<Playback> => {
-          beni.played.push(new TextDecoder().decode(wav));
-          clock.advance(script.durations?.playback ?? 0);
-          if (script.playbackError !== undefined) {
-            return Promise.resolve({ ok: false, error: script.playbackError });
-          }
-          return Promise.resolve({ ok: true });
+      output: {
+        kind: 'mac',
+        speaker: {
+          play: (wav): Promise<Playback> => {
+            beni.played.push(new TextDecoder().decode(wav));
+            clock.advance(script.durations?.playback ?? 0);
+            if (script.playbackError !== undefined) {
+              return Promise.resolve({ ok: false, error: script.playbackError });
+            }
+            return Promise.resolve({ ok: true });
+          },
         },
       },
       display: {

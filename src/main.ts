@@ -57,7 +57,7 @@ async function main(): Promise<number> {
         signal: session.signal,
       }),
       voices: [makeSayVoice({ tempDir, signal: session.signal })],
-      speaker: makeFfplaySpeaker({ signal: session.signal }),
+      output: { kind: 'mac', speaker: makeFfplaySpeaker({ signal: session.signal }) },
       display,
       logger,
     },
