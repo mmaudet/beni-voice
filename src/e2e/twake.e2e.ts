@@ -84,9 +84,9 @@ describe('the live MCP servers of the Twake services', () => {
     }
 
     const reads = await Promise.all([
-      fetchMailContent('get_email', { emailId: newest.id }),
-      fetchMailContent('get_thread', { threadId: newest.threadId }),
-      fetchMailContent('get_thread_emails', { threadId: newest.threadId }),
+      fetchToolContent(TWAKE_MAIL, 'get_email', { emailId: newest.id }),
+      fetchToolContent(TWAKE_MAIL, 'get_thread', { threadId: newest.threadId }),
+      fetchToolContent(TWAKE_MAIL, 'get_thread_emails', { threadId: newest.threadId }),
     ]);
     const unreadAfter = await fetchUnreadMail({});
 
@@ -171,8 +171,7 @@ function isAllowedTool(offeredName: string): boolean {
 }
 
 async function fetchInboxId(): Promise<string> {
-  const args = { role: 'inbox' };
-  const mailboxes = parseMailJson('list_mailboxes', await fetchMailContent('list_mailboxes', args));
+  const mailboxes = await fetchToolJson(TWAKE_MAIL, 'list_mailboxes', { role: 'inbox' });
   const inbox: unknown = Array.isArray(mailboxes)
     ? mailboxes.find((mailbox: unknown) => isRecord(mailbox) && mailbox.role === 'inbox')
     : null;
@@ -185,7 +184,7 @@ async function fetchInboxId(): Promise<string> {
 /** The newest unread mail, in a mailbox or in all of them, as Twake Mail's server lists it. */
 async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<ListedMail[]> {
   const args = { ...where, unreadOnly: true, limit: UNREAD_MAIL_LISTED };
-  const listed = parseMailJson('search_emails', await fetchMailContent('search_emails', args));
+  const listed = await fetchToolJson(TWAKE_MAIL, 'search_emails', args);
   const emails: unknown = isRecord(listed) ? listed.emails : null;
   if (!Array.isArray(emails)) {
     throw new Error('Twake Mail gave no list of unread mail');
@@ -202,24 +201,31 @@ async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<
   });
 }
 
-/** What a tool of Twake Mail's server gives, with the error it reports, if any. */
-async function fetchMailContent(
+/** What a tool of the service's server gives, with the error it reports, if any. */
+async function fetchToolContent(
+  service: TwakeService,
   tool: string,
   args: Readonly<Record<string, unknown>>,
 ): Promise<string> {
-  const result = await servers.get(TWAKE_MAIL)?.callTool(tool, args);
+  const result = await servers.get(service)?.callTool(tool, args);
   if (!result?.ok) {
-    throw new Error(`Twake Mail's ${tool} failed: ${result?.error ?? 'no server'}`);
+    throw new Error(`${service.displayName}'s ${tool} failed: ${result?.error ?? 'no server'}`);
   }
   return result.content;
 }
 
-function parseMailJson(tool: string, content: string): unknown {
+/** What a tool of the service's server gives, read as JSON. */
+async function fetchToolJson(
+  service: TwakeService,
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+): Promise<unknown> {
+  const content = await fetchToolContent(service, tool, args);
   try {
     return JSON.parse(content);
   } catch {
-    // The parser's own error would quote what the mail holds.
-    throw new Error(`Twake Mail's ${tool} did not give JSON`);
+    // The parser's own error would quote what the service holds.
+    throw new Error(`${service.displayName}'s ${tool} did not give JSON`);
   }
 }
 
