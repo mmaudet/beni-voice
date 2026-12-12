@@ -170,24 +170,33 @@ export class Conversation {
     return { text: transcription.text.trim(), transcriptionMs };
   }
 
-  /** Tries each voice of the chain in order; with none left, the answer stays in the terminal. */
+  /** Synthesizes the answer and plays it; with no voice left, the answer stays in the terminal. */
   async #speak(text: string): Promise<Spoken> {
     const started = this.#ports.clock.now();
+    const wav = await this.#synthesize(text);
+    if (wav === null) {
+      return { synthesisMs: null, firstAudioAt: null };
+    }
+    const firstAudioAt = this.#ports.clock.now();
+    const synthesisMs = computeDurationMs(started, firstAudioAt);
+    const playback = await this.#ports.speaker.play(wav);
+    if (!playback.ok) {
+      this.#reportProblem('playback', playback.error);
+      return { synthesisMs, firstAudioAt: null };
+    }
+    return { synthesisMs, firstAudioAt };
+  }
+
+  /** Tries each voice of the chain in order; null when none could speak, after showing why. */
+  async #synthesize(text: string): Promise<Uint8Array | null> {
     for (const voice of this.#ports.voices) {
       const speech = await voice.synthesize(text, this.#settings.language);
       if (speech.ok) {
-        const firstAudioAt = this.#ports.clock.now();
-        const synthesisMs = computeDurationMs(started, firstAudioAt);
-        const playback = await this.#ports.speaker.play(speech.wav);
-        if (!playback.ok) {
-          this.#reportProblem('playback', playback.error);
-          return { synthesisMs, firstAudioAt: null };
-        }
-        return { synthesisMs, firstAudioAt };
+        return speech.wav;
       }
       this.#reportProblem('synthesis', `${voice.name}: ${speech.error}`);
     }
-    return { synthesisMs: null, firstAudioAt: null };
+    return null;
   }
 
   /** Moves the turn to its next phase. An impossible move is a bug, so it throws. */
