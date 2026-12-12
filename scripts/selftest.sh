@@ -6,6 +6,7 @@
 #   - it starts, listens on 127.0.0.1 only and transcribes a French and an English question
 #     spoken by macOS `say`;
 #   - once warm, it transcribes the French question well under a second;
+#   - its warm route opens a warm period, which a transcription ends;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
 # Then the assistant's end-to-end tests (npm run e2e) run against this service.
@@ -125,6 +126,22 @@ check_warm_latency() {
   fi
 }
 
+check_warm_route() {
+  local answer
+  answer="$(curl -sS -X POST "$URL/warm" || true)"
+  if [ "$(jq -r '.status // empty' <<<"$answer" 2>/dev/null || true)" = warm ]; then
+    pass "the warm route opens a warm period of $(jq -r .seconds <<<"$answer") s"
+  else
+    fail "the warm route answered: ${answer:-nothing}"
+  fi
+  post_french_question >/dev/null
+  if grep -q 'warm period ended by a transcription request' "$WORK/transcription.log"; then
+    pass "a transcription ends the warm period"
+  else
+    fail "the service log shows no warm period ended by a transcription"
+  fi
+}
+
 # Usage: expect_rejection <description> <curl arguments...>
 expect_rejection() {
   local description="$1" status message
@@ -179,6 +196,7 @@ main() {
   check_transcript "a French question" "$WORK/french.wav" fr "${FRENCH_KEY_WORDS[@]}"
   check_transcript "an English question" "$WORK/english.wav" en "${ENGLISH_KEY_WORDS[@]}"
   check_warm_latency
+  check_warm_route
   check_unusable_requests_are_rejected
   check_assistant_end_to_end
   check_log_has_no_transcript
