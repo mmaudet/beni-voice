@@ -57,10 +57,11 @@ interface Heard {
 /** How a turn went, for the logs. */
 type Outcome = 'answered' | 'apologized' | 'not-understood';
 
-/** What Beni will say. */
+/** What Beni will say, and how long the brain took to come up with it. */
 interface Thought {
   readonly text: string;
   readonly outcome: Outcome;
+  readonly thinkingMs: number | null;
 }
 
 interface Spoken {
@@ -208,7 +209,11 @@ export class Conversation {
     this.#show({ type: 'heard', text: heard.text });
     const thought: Thought = hasWords(heard.text)
       ? await this.#think(heard.text)
-      : { text: SPOKEN_MESSAGES[this.#settings.language].notUnderstood, outcome: 'not-understood' };
+      : {
+          text: SPOKEN_MESSAGES[this.#settings.language].notUnderstood,
+          outcome: 'not-understood',
+          thinkingMs: null,
+        };
     this.#show({ type: 'answer', text: thought.text });
     this.#enter('speaking');
     const { output } = this.#ports;
@@ -219,6 +224,7 @@ export class Conversation {
     const timings: TurnTimings = {
       recordingMs: computeDurationMs(this.#listeningSince, endOfQuestion),
       transcriptionMs: heard.transcriptionMs,
+      thinkingMs: thought.thinkingMs,
       synthesisMs: spoken.synthesisMs,
       firstAudioMs:
         spoken.firstAudioAt === null ? null : computeDurationMs(endOfQuestion, spoken.firstAudioAt),
@@ -234,13 +240,19 @@ export class Conversation {
    */
   async #think(question: string): Promise<Thought> {
     this.#enter('thinking');
+    const started = this.#ports.clock.now();
     const answer = await this.#askTheBrain(question);
+    const thinkingMs = computeDurationMs(started, this.#ports.clock.now());
     if (!answer.ok) {
       this.#reportProblem('thinking', answer.error);
-      return { text: SPOKEN_MESSAGES[this.#settings.language].apology, outcome: 'apologized' };
+      return {
+        text: SPOKEN_MESSAGES[this.#settings.language].apology,
+        outcome: 'apologized',
+        thinkingMs,
+      };
     }
     this.#history.push({ question, answer: answer.text });
-    return { text: answer.text, outcome: 'answered' };
+    return { text: answer.text, outcome: 'answered', thinkingMs };
   }
 
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */

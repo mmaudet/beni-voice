@@ -7,6 +7,8 @@ export type Stage = 'recording' | 'transcription' | 'thinking' | 'synthesis' | '
 export interface TurnTimings {
   readonly recordingMs: number;
   readonly transcriptionMs: number | null;
+  /** How long the brain took to answer; null when Beni did not understand the question. */
+  readonly thinkingMs: number | null;
   readonly synthesisMs: number | null;
   /**
    * From the end of the recording to the moment the answer's audio is handed to the speaker, or

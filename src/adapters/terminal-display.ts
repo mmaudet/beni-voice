@@ -46,6 +46,7 @@ function renderTimings(timings: TurnTimings): string {
   return [
     `recording ${formatSeconds(timings.recordingMs)}`,
     `transcription ${formatSeconds(timings.transcriptionMs)}`,
+    `thinking ${formatSeconds(timings.thinkingMs)}`,
     `synthesis ${formatSeconds(timings.synthesisMs)}`,
     `first audio ${formatSeconds(timings.firstAudioMs)}`,
   ].join(' · ');

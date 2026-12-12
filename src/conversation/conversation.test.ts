@@ -19,6 +19,7 @@ import type {
   Synthesis,
   Transcription,
   TurnEvent,
+  TurnTimings,
   WarmPeriod,
 } from './ports.ts';
 
@@ -61,6 +62,7 @@ interface Script {
   readonly durations?: {
     readonly stop?: number;
     readonly transcription?: number;
+    readonly thinking?: number;
     readonly synthesis?: number;
     readonly playback?: number;
   };
@@ -179,6 +181,7 @@ function setUp(script: Script = {}): Beni {
   const chatModel: ChatModel = {
     complete: (messages) => {
       beni.chatRequests.push(messages);
+      clock.advance(script.durations?.thinking ?? 0);
       const reply = chatReplies.shift() ?? { ok: true, text: messages.at(-1)?.content ?? '' };
       return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
     },
@@ -270,6 +273,11 @@ async function askAQuestion(beni: Beni): Promise<void> {
 
 function problemsOf(beni: Beni): TurnEvent[] {
   return beni.shown.filter((event) => event.type === 'problem');
+}
+
+/** The timings of the last turn, or null before any. */
+function timingsOf(beni: Beni): TurnTimings | null {
+  return beni.shown.findLast((event) => event.type === 'timings')?.timings ?? null;
 }
 
 /** The timeline from the moment Beni starts speaking. */
@@ -461,7 +469,7 @@ describe('a question Beni did not understand', () => {
 describe('stage timings', () => {
   it('times each stage on the clock, and the first audio from the end of the question', async () => {
     const beni = setUp({
-      durations: { stop: 40, transcription: 420, synthesis: 310, playback: 1800 },
+      durations: { stop: 40, transcription: 420, thinking: 650, synthesis: 310, playback: 1800 },
     });
 
     await beni.conversation.pushToTalk();
@@ -470,12 +478,20 @@ describe('stage timings', () => {
 
     expect(beni.shown).toContainEqual({
       type: 'timings',
-      timings: { recordingMs: 2500, transcriptionMs: 420, synthesisMs: 310, firstAudioMs: 770 },
+      timings: {
+        recordingMs: 2500,
+        transcriptionMs: 420,
+        thinkingMs: 650,
+        synthesisMs: 310,
+        firstAudioMs: 1420,
+      },
     });
   });
 
   it('rounds them to whole milliseconds', async () => {
-    const beni = setUp({ durations: { stop: 40.2, transcription: 420.4, synthesis: 310.3 } });
+    const beni = setUp({
+      durations: { stop: 40.2, transcription: 420.4, thinking: 650.4, synthesis: 310.3 },
+    });
 
     await beni.conversation.pushToTalk();
     beni.clock.advance(2500.6);
@@ -483,8 +499,28 @@ describe('stage timings', () => {
 
     expect(beni.shown).toContainEqual({
       type: 'timings',
-      timings: { recordingMs: 2501, transcriptionMs: 420, synthesisMs: 310, firstAudioMs: 771 },
+      timings: {
+        recordingMs: 2501,
+        transcriptionMs: 420,
+        thinkingMs: 650,
+        synthesisMs: 310,
+        firstAudioMs: 1421,
+      },
     });
+  });
+
+  it('time a failed answer too, and no thinking when Beni did not understand', async () => {
+    const failed = setUp({
+      chatReplies: [{ ok: false, error: 'HTTP 503' }],
+      durations: { thinking: 8000 },
+    });
+    const notUnderstood = setUp({ transcription: { ok: true, text: '' } });
+
+    await askAQuestion(failed);
+    await askAQuestion(notUnderstood);
+
+    expect(timingsOf(failed)?.thinkingMs).toBe(8000);
+    expect(timingsOf(notUnderstood)?.thinkingMs).toBeNull();
   });
 });
 
@@ -504,7 +540,13 @@ describe('a speaker that cannot play', () => {
     });
     expect(beni.shown).toContainEqual({
       type: 'timings',
-      timings: { recordingMs: 0, transcriptionMs: 420, synthesisMs: 310, firstAudioMs: null },
+      timings: {
+        recordingMs: 0,
+        transcriptionMs: 420,
+        thinkingMs: 0,
+        synthesisMs: 310,
+        firstAudioMs: null,
+      },
     });
   });
 });
@@ -537,7 +579,13 @@ describe('keeping the transcription service warm', () => {
     expect(beni.played).toEqual(['Bonjour Beni']);
     expect(beni.shown).toContainEqual({
       type: 'timings',
-      timings: { recordingMs: 0, transcriptionMs: 420, synthesisMs: 310, firstAudioMs: 730 },
+      timings: {
+        recordingMs: 0,
+        transcriptionMs: 420,
+        thinkingMs: 0,
+        synthesisMs: 310,
+        firstAudioMs: 730,
+      },
     });
   });
 
@@ -673,7 +721,7 @@ describe('the robot output target', () => {
   it('times the synthesis the daemon fetches, and the first audio from the end of the question', async () => {
     const beni = setUp({
       output: 'robot',
-      durations: { stop: 40, transcription: 420, synthesis: 310, playback: 1800 },
+      durations: { stop: 40, transcription: 420, thinking: 650, synthesis: 310, playback: 1800 },
     });
 
     await beni.conversation.pushToTalk();
@@ -682,7 +730,13 @@ describe('the robot output target', () => {
 
     expect(beni.shown).toContainEqual({
       type: 'timings',
-      timings: { recordingMs: 2500, transcriptionMs: 420, synthesisMs: 310, firstAudioMs: 770 },
+      timings: {
+        recordingMs: 2500,
+        transcriptionMs: 420,
+        thinkingMs: 650,
+        synthesisMs: 310,
+        firstAudioMs: 1420,
+      },
     });
   });
 
@@ -802,7 +856,13 @@ describe('when no voice can speak', () => {
     });
     expect(beni.shown).toContainEqual({
       type: 'timings',
-      timings: { recordingMs: 0, transcriptionMs: 0, synthesisMs: null, firstAudioMs: null },
+      timings: {
+        recordingMs: 0,
+        transcriptionMs: 0,
+        thinkingMs: 0,
+        synthesisMs: null,
+        firstAudioMs: null,
+      },
     });
   });
 });
@@ -812,7 +872,7 @@ describe('logs', () => {
     const beni = setUp({
       transcription: { ok: true, text: 'Quel temps fait-il à Paris ?' },
       chatReplies: [{ ok: true, text: 'Il pleut sur Lyon.' }],
-      durations: { transcription: 420, synthesis: 310 },
+      durations: { transcription: 420, thinking: 650, synthesis: 310 },
     });
 
     await askAQuestion(beni);
@@ -829,8 +889,9 @@ describe('logs', () => {
         outcome: 'answered',
         recordingMs: 0,
         transcriptionMs: 420,
+        thinkingMs: 650,
         synthesisMs: 310,
-        firstAudioMs: 730,
+        firstAudioMs: 1380,
       },
     });
     expect(JSON.stringify(beni.logs)).not.toContain('Paris');
