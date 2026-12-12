@@ -1,11 +1,9 @@
 import { readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { makeFfplaySpeaker } from '../adapters/ffplay-speaker.ts';
-import { makeJsonLogger } from '../adapters/json-logger.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
@@ -15,13 +13,16 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
   BeniVoiceProcess,
+  fetchSaidQuestion,
   fetchTestConfig,
   findFreePort,
+  makeCapturedLogs,
   makeReplayRecorder,
   makeTestTempDir,
   occurrences,
   SILENT_PLAYBACK,
   TEST_TEMP_DIR_PREFIX,
+  textsOf,
 } from './support.ts';
 
 // End-to-end tests against the real transcription service, say, ffplay and microphone.
@@ -58,22 +59,15 @@ describe.each(QUESTIONS)(
       const tempDir = makeTestTempDir();
       try {
         const voice = makeSayVoice({ tempDir, signal: session.signal });
-        const presenter = await voice.synthesize(question, language);
-        if (!presenter.ok) {
-          throw new Error(`say could not speak the question: ${presenter.error}`);
-        }
+        const said = await fetchSaidQuestion(voice, question, language);
         const speaker = makeFfplaySpeaker({ signal: session.signal });
         const played: number[] = [];
         const shown: TurnEvent[] = [];
-        const logStream = new PassThrough();
-        let logs = '';
-        logStream.on('data', (chunk: Buffer) => {
-          logs += chunk.toString();
-        });
+        const logs = makeCapturedLogs();
         const conversation = new Conversation(
           {
             clock: SYSTEM_CLOCK,
-            recorder: makeReplayRecorder([presenter.wav]),
+            recorder: makeReplayRecorder([said]),
             transcriber: makeTranscriptionClient({
               url: config.transcriptionUrl,
               signal: session.signal,
@@ -93,7 +87,7 @@ describe.each(QUESTIONS)(
                 shown.push(event);
               },
             },
-            logger: makeJsonLogger({ level: 'info', output: logStream }),
+            logger: logs.logger,
           },
           { language },
         );
@@ -110,9 +104,9 @@ describe.each(QUESTIONS)(
         expect(played).toHaveLength(1);
         const timings = shown.find((event) => event.type === 'timings');
         expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
-        expect(logs).toContain('"event":"turn"');
+        expect(logs.text).toContain('"event":"turn"');
         for (const word of keyWords) {
-          expect(logs.toLowerCase()).not.toContain(word);
+          expect(logs.text.toLowerCase()).not.toContain(word);
         }
         expect(readdirSync(tempDir)).toEqual([]);
       } finally {
@@ -194,10 +188,6 @@ describe('the beni-voice command', () => {
     expect(beniVoice.stdout).not.toContain('Beni is ready');
   });
 });
-
-function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): string[] {
-  return shown.flatMap((event) => (event.type === type ? [event.text] : []));
-}
 
 function isRunning(pid: number): boolean {
   try {

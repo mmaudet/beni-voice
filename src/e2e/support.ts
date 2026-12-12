@@ -3,11 +3,14 @@ import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { makeJsonLogger } from '../adapters/json-logger.ts';
 import { type Config, fetchConfig } from '../config.ts';
-import type { Recorder } from '../conversation/ports.ts';
+import type { SessionLanguage } from '../conversation/language.ts';
+import type { Logger, Recorder, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 
 // What the end-to-end tests share.
 
@@ -52,6 +55,45 @@ export function makeReplayRecorder(questions: readonly Uint8Array[]): Recorder {
       });
     },
   };
+}
+
+/** The presenter's question as the voice says it, to replay in place of the microphone. */
+export async function fetchSaidQuestion(
+  voice: VoiceProvider,
+  question: string,
+  language: SessionLanguage,
+): Promise<Uint8Array> {
+  const said = await voice.synthesize(question, language);
+  if (!said.ok) {
+    throw new Error(`say could not speak the question: ${said.error}`);
+  }
+  return said.wav;
+}
+
+/** A JSON logger whose lines a test reads back. */
+export interface CapturedLogs {
+  readonly logger: Logger;
+  /** The lines logged so far. */
+  readonly text: string;
+}
+
+export function makeCapturedLogs(): CapturedLogs {
+  const output = new PassThrough();
+  let text = '';
+  output.on('data', (chunk: Buffer) => {
+    text += chunk.toString();
+  });
+  return {
+    logger: makeJsonLogger({ level: 'info', output }),
+    get text() {
+      return text;
+    },
+  };
+}
+
+/** The texts of the turn events of one type, in order. */
+export function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): string[] {
+  return shown.flatMap((event) => (event.type === type ? [event.text] : []));
 }
 
 /** The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. */
