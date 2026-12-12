@@ -96,7 +96,10 @@ export function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): 
   return shown.flatMap((event) => (event.type === type ? [event.text] : []));
 }
 
-/** The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. */
+/**
+ * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
+ * on the Mac unless env says otherwise, whatever the config file says.
+ */
 export class BeniVoiceProcess {
   readonly exited: Promise<number | null>;
   readonly #cli: ChildProcessWithoutNullStreams;
@@ -107,7 +110,13 @@ export class BeniVoiceProcess {
   constructor(env: Readonly<Record<string, string>> = {}) {
     this.#cli = spawn(process.execPath, ['src/main.ts'], {
       cwd: ROOT,
-      env: { ...process.env, ...SILENT_PLAYBACK, BENI_LOG_LEVEL: 'info', ...env },
+      env: {
+        ...process.env,
+        ...SILENT_PLAYBACK,
+        BENI_LOG_LEVEL: 'info',
+        BENI_OUTPUT: 'mac',
+        ...env,
+      },
       stdio: 'pipe',
     });
     this.#cli.stdout.on('data', (chunk: Buffer) => {
