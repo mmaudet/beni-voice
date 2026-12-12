@@ -240,18 +240,25 @@ function parseOutputKind(setting: Setting): Parsed<OutputKind> {
   return { ok: true, value: kind };
 }
 
-/** A TCP port: a number in the config file, or digits in the environment. */
 function parsePort(setting: Setting): Parsed<number> {
-  const port =
+  return parseWholeNumber(setting, { min: 1, max: 65_535, expected: 'a port from 1 to 65535' });
+}
+
+/** A whole number in a range: a number in the config file, or digits in the environment. */
+function parseWholeNumber(
+  setting: Setting,
+  range: { readonly min: number; readonly max: number; readonly expected: string },
+): Parsed<number> {
+  const value =
     typeof setting.value === 'number'
       ? setting.value
       : typeof setting.value === 'string' && /^\d+$/.test(setting.value)
         ? Number(setting.value)
         : Number.NaN;
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    return makeRejection(setting, 'a port from 1 to 65535');
+  if (!Number.isInteger(value) || value < range.min || value > range.max) {
+    return makeRejection(setting, range.expected);
   }
-  return { ok: true, value: port };
+  return { ok: true, value };
 }
 
 function listRejection(parsed: Parsed<string | number>): string[] {
