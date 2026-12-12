@@ -2,15 +2,15 @@ import type { SessionLanguage } from './language.ts';
 
 export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'speaking';
 
-export type Stage = 'recording' | 'transcription' | 'synthesis' | 'playback';
+export type Stage = 'recording' | 'transcription' | 'synthesis' | 'playback' | 'robot';
 
 export interface TurnTimings {
   readonly recordingMs: number;
   readonly transcriptionMs: number | null;
   readonly synthesisMs: number | null;
   /**
-   * From the end of the recording to the moment the answer's audio is handed to the speaker;
-   * null when nothing was played.
+   * From the end of the recording to the moment the answer's audio is handed to the speaker, or
+   * to the robot's daemon; null when nothing was played.
    */
   readonly firstAudioMs: number | null;
 }
@@ -74,11 +74,33 @@ export interface Speaker {
   play(wav: Uint8Array): Promise<Playback>;
 }
 
-/** Where Beni speaks. */
-export interface OutputTarget {
-  readonly kind: 'mac';
-  readonly speaker: Speaker;
+/** How a command to the robot's body went. */
+export type BodyCommandResult =
+  { readonly ok: true } | { readonly ok: false; readonly error: string };
+
+export type SpeechSwayReading =
+  { readonly ok: true; readonly enabled: boolean } | { readonly ok: false; readonly error: string };
+
+/**
+ * The robot's body, through the oh-my-beni daemon. It offers only what beni-voice may do with the
+ * robot: speak, never move.
+ */
+export interface RobotBody {
+  /** Asks the daemon to keep the body still while Beni speaks. */
+  disableSpeechSway(): Promise<BodyCommandResult>;
+  /** Reads back whether the daemon sways the body while Beni speaks. */
+  fetchSpeechSway(): Promise<SpeechSwayReading>;
+  /**
+   * Has Beni say the text, and resolves once it is said. The daemon fetches the audio from
+   * beni-voice's TTS endpoint, which passes the request to Conversation.renderSpeech.
+   */
+  say(text: string): Promise<BodyCommandResult>;
 }
+
+/** Where Beni speaks: on the Mac's speaker, or through the robot's body. */
+export type OutputTarget =
+  | { readonly kind: 'mac'; readonly speaker: Speaker }
+  | { readonly kind: 'robot'; readonly body: RobotBody };
 
 export interface Display {
   /** Shows a turn event to the presenter. Showing cannot fail, so there is nothing to return. */

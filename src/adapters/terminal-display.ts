@@ -1,4 +1,4 @@
-import type { Display, Phase, TurnEvent, TurnTimings } from '../conversation/ports.ts';
+import type { Display, Phase, Stage, TurnEvent, TurnTimings } from '../conversation/ports.ts';
 
 const PHASE_LINES: Readonly<Record<Phase, string>> = {
   idle: 'Press Enter to talk to Beni, Ctrl-C to quit.',
@@ -6,6 +6,14 @@ const PHASE_LINES: Readonly<Record<Phase, string>> = {
   listening: 'Listening. Press Enter when you are done.',
   transcribing: 'Transcribing…',
   speaking: 'Speaking…',
+};
+
+const STAGE_NAMES: Readonly<Record<Stage, string>> = {
+  recording: 'recording',
+  transcription: 'transcription',
+  synthesis: 'synthesis',
+  playback: 'playback',
+  robot: 'the robot',
 };
 
 /** Shows each turn to the presenter: phases, what Beni heard and said, and stage timings. */
@@ -28,7 +36,7 @@ function renderEvent(event: TurnEvent): string {
     case 'timings':
       return renderTimings(event.timings);
     case 'problem':
-      return `Problem with ${event.stage}: ${event.message}`;
+      return `Problem with ${STAGE_NAMES[event.stage]}: ${event.message}`;
   }
 }
 
