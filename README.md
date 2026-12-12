@@ -70,7 +70,7 @@ npm run check
 
 It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes and a fake clock, and the transcription client against a fake service.
 
-The end-to-end tests need the transcription service running, and they use the microphone:
+The end-to-end tests use the microphone. They start their own transcription service from the checkout, on a free port, so that they always measure the current code; set `BENI_TRANSCRIPTION_URL` to run them against a service that is already running instead:
 
 ```sh
 npm run e2e
