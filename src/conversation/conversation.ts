@@ -318,7 +318,9 @@ export class Conversation {
       return { attempts, firstAudioAt: null };
     }
     const firstAudioAt = this.#ports.clock.now();
-    const playback = await speaker.play(wav);
+    const output = speaker.start();
+    output.write(wav);
+    const playback = await output.finish();
     if (!playback.ok) {
       this.#reportProblem('playback', playback.error);
       return { attempts, firstAudioAt: null };

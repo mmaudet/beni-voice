@@ -187,8 +187,21 @@ export interface VoiceProvider {
 export type Playback = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 export interface Speaker {
-  /** Plays WAV audio and resolves once it has played. */
-  play(wav: Uint8Array): Promise<Playback>;
+  /** Starts playing a WAV that comes in pieces, the first of which holds its header. */
+  start(): PlayingAudio;
+}
+
+/** A WAV playing as its pieces come. */
+export interface PlayingAudio {
+  /**
+   * Hands on the next piece, which the player keeps until it plays it, so there is nothing to wait
+   * for: a failure to play shows in the result of finish.
+   */
+  write(piece: Uint8Array): void;
+  /** Says that the WAV is whole, and resolves once all of it has played. */
+  finish(): Promise<Playback>;
+  /** Stops the playback where it is. The turn could do nothing with a failure to stop. */
+  stop(): Promise<void>;
 }
 
 /** How a command to the robot's body went. */

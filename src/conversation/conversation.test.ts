@@ -14,9 +14,11 @@ import type {
   LogFields,
   OutputTarget,
   Playback,
+  PlayingAudio,
   ReasoningEffort,
   RecordedAudio,
   RecorderStart,
+  Speaker,
   SpeechPiece,
   SpeechSwayReading,
   ToolCall,
@@ -233,6 +235,12 @@ function hearText(wav: Uint8Array): string {
   return new TextDecoder().decode(wav.subarray(WAV_HEADER_BYTES));
 }
 
+/** What the Mac's speaker got: so much audio at a clock time, then how the playback ended. */
+type SpeakerEvent =
+  | { readonly audioMs: number; readonly atMs: number }
+  | 'finished'
+  | { readonly stoppedAtMs: number };
+
 interface RobotScript {
   /** What the daemon reads back once asked to keep the body still; 'unreadable' fails the read. */
   readonly swayReadBack?: boolean | 'unreadable';
@@ -271,6 +279,8 @@ interface Beni {
   readonly voicesAsked: string[];
   /** What was heard, on the Mac's speaker or through the robot. */
   readonly played: string[];
+  /** What the Mac's speaker got, playback after playback. */
+  readonly speaker: SpeakerEvent[];
   /** What Beni asked the robot to say. */
   readonly said: string[];
   /** The phases shown and the commands to the robot's body, in order. */
@@ -293,19 +303,43 @@ function setUp(script: Script = {}): Beni {
     synthesized: [],
     voicesAsked: [],
     played: [],
+    speaker: [],
     said: [],
     timeline: [],
     shown: [],
     logs: [],
   };
-  const speaker = {
-    play: (wav: Uint8Array): Promise<Playback> => {
-      beni.played.push(hearText(wav));
-      clock.advance(script.durations?.playback ?? 0);
-      if (script.playbackError !== undefined) {
-        return Promise.resolve({ ok: false, error: script.playbackError });
-      }
-      return Promise.resolve({ ok: true });
+  const speaker: Speaker = {
+    start: (): PlayingAudio => {
+      const received: Uint8Array[] = [];
+      return {
+        write: (piece: Uint8Array): void => {
+          const before = Math.max(0, Buffer.concat(received).length - WAV_HEADER_BYTES);
+          received.push(piece);
+          const after = Math.max(0, Buffer.concat(received).length - WAV_HEADER_BYTES);
+          const audioMs = (after - before) * FAKE_MS_PER_BYTE;
+          const atMs = clock.now();
+          const last = beni.speaker.at(-1);
+          if (typeof last === 'object' && 'atMs' in last && last.atMs === atMs) {
+            beni.speaker[beni.speaker.length - 1] = { audioMs: last.audioMs + audioMs, atMs };
+          } else {
+            beni.speaker.push({ audioMs, atMs });
+          }
+        },
+        finish: (): Promise<Playback> => {
+          beni.speaker.push('finished');
+          beni.played.push(hearText(Buffer.concat(received)));
+          clock.advance(script.durations?.playback ?? 0);
+          if (script.playbackError !== undefined) {
+            return Promise.resolve({ ok: false, error: script.playbackError });
+          }
+          return Promise.resolve({ ok: true });
+        },
+        stop: (): Promise<void> => {
+          beni.speaker.push({ stoppedAtMs: clock.now() });
+          return Promise.resolve();
+        },
+      };
     },
   };
   const robot = script.robot ?? {};
@@ -1344,6 +1378,14 @@ describe('the voice chain', () => {
       expect(beni.played).toEqual(['Bonjour Beni']);
     },
   );
+
+  it("hands the voice's audio to the Mac's speaker, then says that it is whole", async () => {
+    const beni = setUp({ voices: [{ name: 'gradium', pieces: 3 }] });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([{ audioMs: 60, atMs: 0 }, 'finished']);
+  });
 
   it.each(['mac', 'robot'] as const)(
     'has the next voice speak on the %s when one ends without any samples',

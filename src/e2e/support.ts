@@ -18,7 +18,14 @@ import {
 import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { Brain, Logger, Recorder, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
+import type {
+  Brain,
+  Logger,
+  Recorder,
+  Speaker,
+  TurnEvent,
+  VoiceProvider,
+} from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 
 // What the end-to-end tests share.
@@ -118,6 +125,15 @@ export function makeReplayRecorder(questions: readonly Uint8Array[]): Recorder {
     },
   };
 }
+
+/** A speaker that plays nothing, for the tests that do not listen to Beni. */
+export const SILENT_SPEAKER: Speaker = {
+  start: () => ({
+    write: () => undefined,
+    finish: () => Promise.resolve({ ok: true }),
+    stop: () => Promise.resolve(),
+  }),
+};
 
 /** The presenter's question as the voice says it, to replay in place of the microphone. */
 export async function fetchSaidQuestion(
@@ -232,14 +248,17 @@ export class BeniVoiceProcess {
 
   /** The ffmpeg processes beni-voice runs, such as its microphone capture. */
   findFfmpegPids(): number[] {
-    const found = spawnSync('pgrep', ['-P', String(this.#cli.pid ?? -1), 'ffmpeg'], {
-      encoding: 'utf8',
-    });
-    return found.stdout
-      .split('\n')
-      .filter((line) => line !== '')
-      .map(Number);
+    return findChildPids(this.#cli.pid ?? -1, 'ffmpeg');
   }
+}
+
+/** The processes of that name that the parent runs. */
+export function findChildPids(parentPid: number, name: string): number[] {
+  const found = spawnSync('pgrep', ['-P', String(parentPid), name], { encoding: 'utf8' });
+  return found.stdout
+    .split('\n')
+    .filter((line) => line !== '')
+    .map(Number);
 }
 
 export function occurrences(text: string, needle: string): number {
