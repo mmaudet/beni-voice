@@ -111,7 +111,9 @@ They take about three minutes, and the robot tests need the daemon built (see [R
 Beni's answers come from Qwen, which Scaleway serves through LINAGORA's OpenAI-compatible API.
 
 - The API is at `https://ai-api.linagora.com/v1`, and the model is `qwen3.8-scaleway`, both confirmed by listing the models with the key. `ai.linagora.com` itself is a web app, which refuses the key.
-- The API lists no separate instruct variant of Qwen, and `qwen3.8-scaleway` reasons before it answers unless told otherwise. beni-voice turns that off with `reasoning_effort: "none"`, which brought a short answer from about 0.8 s down to 0.2 to 0.6 s.
+- The API lists no separate instruct variant of Qwen, and `qwen3.8-scaleway` reasons before it answers unless told otherwise. beni-voice asks for `reasoning_effort: "low"` on the first call for each question, and `"none"` on the calls that follow tool results.
+  - Turning the reasoning off brought a short answer from about 0.8 s down to 0.2 to 0.6 s, but then the model often answered a question about Twake without reading Twake, and made the data up.
+  - With the low effort on the first call, it read Twake in each of 6 runs of each question about it. In runs alternating with the reasoning off, an answer about the agenda or the mail took 0.3 to 0.9 s more in a first series, an answer about the agenda 0.1 to 0.3 s more in a second one, and "Et demain ?" after it 0 to 0.2 s more.
 - The system prompt makes Beni answer in the session language, in one to three short spoken sentences, without lists, markdown, links or emojis, with numbers, times and dates in words. In French, Beni says "vous". It reads the presenter's calendar and mail (see [Twake services](#twake-services)), but cannot reach chat messages yet, and says so.
 - The conversation keeps the session's questions and answers in memory and gives them to the brain, so a follow-up question is answered in context. A question that gets no answer stays out of them. They are gone when beni-voice exits.
 - After 8 s without an answer, or on an error, Beni says a short apology and the terminal shows why. A failed request is not retried.
@@ -146,7 +148,7 @@ Beni reads the presenter's Twake Calendar and Mail, and never changes them.
 - They read dates in English, so the system prompt has the model pass periods such as `tomorrow`, and read the calendar again for a follow-up such as "Et demain ?".
 - Asked to create, change or delete an event, Beni says it is not possible yet.
 
-On an M4 Pro, the calendar's server starts in about 2 s and closes in 2 s. A first call takes about 1 s, the next ones about 0.3 s. A question about today's agenda, or "Et demain ?" after it, is answered in about 1.2 s, and a request to add an event in about 0.5 s.
+On an M4 Pro, the calendar's server starts in about 2 s and closes in 2 s. A first call takes about 1 s, the next ones about 0.3 s. After a first call, a question about today's agenda is answered in 1.2 to 1.5 s, "Et demain ?" after it in 2.1 to 2.4 s, and a request to add an event in about 0.6 s. "Et demain ?" took 2.1 to 2.2 s with the reasoning off too.
 
 ### Mail
 
@@ -155,7 +157,7 @@ On an M4 Pro, the calendar's server starts in about 2 s and closes in 2 s. A fir
 - Asked what a mail says, the model reads it with `get_email` and sums it up in a few words, rather than reading it out in full.
 - Asked to send, reply to or forward a mail, Beni says it is not possible yet.
 
-On an M4 Pro, the mail's server starts in about 3 s and closes at once. A question about the important unread mail, or about what the latest mail says, is answered in about 3 s.
+On an M4 Pro, the mail's server starts in about 3 s and closes at once. A question about the important unread mail, or about what the latest mail says, is answered in 3 to 3.5 s, the server's first call included.
 
 ## Voices
 
