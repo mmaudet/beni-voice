@@ -127,7 +127,7 @@ security add-generic-password -U -s beni-voice -a ai.linagora.com -w
 The command prompts for the key, which so stays out of the shell history.
 
 - At startup, beni-voice lists the API's models, which checks the key and the model: it does not start when the API does not answer, refuses the key or does not list the model.
-- The proxy behind the API puts the end of a refused key in its error messages; beni-voice hides it.
+- The proxy behind the API puts the end of a refused key in its error messages, and the key's alias when the key is over budget; beni-voice hides both.
 - beni-voice ignores the shell's `OPENAI_*` variables, which are meant for other tools. Of the headers the OpenAI client would send, it keeps only `Authorization`, `Content-Type` and `Accept`.
 
 ## Twake services

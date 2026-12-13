@@ -138,11 +138,17 @@ function fetchWithSentHeadersOnly(
   return fetch(input, { ...init, headers });
 }
 
-/** Why a request failed, without the parts of the key that a proxy such as LiteLLM echoes. */
+/**
+ * Why a request failed, without the key's alias or the parts of the key that a proxy such as
+ * LiteLLM echoes. Over budget, LiteLLM names the key as in "Key=alias (sk-...abcd) Current cost".
+ */
 function describeApiError(error: unknown, timeoutMs: number): string {
   if (error instanceof APIConnectionTimeoutError) {
     return `the model ${describeTimeout(timeoutMs)}`;
   }
   const message = error instanceof APIError ? error.message : describeError(error);
-  return message.replace(/sk-[^\s,]*/g, 'sk-…').replace(/\b[0-9a-f]{64}\b/g, '…');
+  return message
+    .replace(/\bKey=.*?(?= \(sk-| Current cost|$)/gs, 'Key=…')
+    .replace(/sk-[^\s,]*/g, 'sk-…')
+    .replace(/\b[0-9a-f]{64}\b/g, '…');
 }

@@ -188,6 +188,29 @@ describe('a chat model behind an OpenAI-compatible API', () => {
     expect(error).not.toContain(KEY_HASH);
   });
 
+  // The two forms of LiteLLM's message, with and without the key's last characters.
+  it.each([
+    'Budget has been exceeded! Key=presenter-team-key (sk-...WXYZ) Current cost: 100.01, Max budget: 100.0',
+    'Budget has been exceeded! Key=presenter-team-key Current cost: 100.01, Max budget: 100.0',
+  ])(
+    'reports an exceeded budget, without the key alias that the proxy names: %s',
+    async (message) => {
+      const api = await startFakeHttpServer({
+        status: 429,
+        body: { error: { message, type: 'budget_exceeded', code: '429' } },
+      });
+
+      const served = await makeModel(api).fetchServedModels();
+
+      expect(served.ok).toBe(false);
+      const error = served.ok ? '' : served.error;
+      expect(error).toContain('429 Budget has been exceeded!');
+      expect(error).toContain('Max budget: 100.0');
+      expect(error).not.toContain('presenter-team-key');
+      expect(error).not.toContain('WXYZ');
+    },
+  );
+
   it('gives up on a model that does not answer in time', async () => {
     const api = await startFakeHttpServer('no answer');
 
