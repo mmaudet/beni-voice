@@ -19,6 +19,7 @@ import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-ch
 import { type Config, fetchConfig } from '../config.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { Brain, Logger, Recorder, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
+import { gatherSpeech } from '../conversation/speech.ts';
 
 // What the end-to-end tests share.
 
@@ -124,7 +125,7 @@ export async function fetchSaidQuestion(
   question: string,
   language: SessionLanguage,
 ): Promise<Uint8Array> {
-  const said = await voice.synthesize(question, language);
+  const said = await gatherSpeech(voice.synthesize(question, language));
   if (!said.ok) {
     throw new Error(`say could not speak the question: ${said.error}`);
   }

@@ -1,6 +1,6 @@
 import { isPlayableWav } from '../audio/wav.ts';
 import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
-import type { Synthesis, VoiceProvider } from '../conversation/ports.ts';
+import type { SpeechPiece, VoiceProvider } from '../conversation/ports.ts';
 import { describeError, describeTimeout } from '../errors.ts';
 import { isRecord } from '../json.ts';
 import { isSuccess, makeServiceUrl, readJson } from './http.ts';
@@ -29,7 +29,7 @@ export function makeGradiumVoice(options: GradiumVoiceOptions): VoiceProvider {
   const endpoint = makeServiceUrl(options.url, 'speech/tts');
   return {
     name: 'gradium',
-    synthesize: async (text: string, language: SessionLanguage): Promise<Synthesis> => {
+    async *synthesize(text: string, language: SessionLanguage): AsyncGenerator<SpeechPiece> {
       try {
         // The signal also covers the audio, which Gradium streams as it renders it.
         const response = await fetch(endpoint, {
@@ -46,16 +46,17 @@ export function makeGradiumVoice(options: GradiumVoiceOptions): VoiceProvider {
         });
         if (!isSuccess(response.status)) {
           const body = await readJson(response);
-          return { ok: false, error: describeRefusal(response.status, body, options.apiKey) };
+          yield { ok: false, error: describeRefusal(response.status, body, options.apiKey) };
+          return;
         }
         const wav = new Uint8Array(await response.arrayBuffer());
         // A stream cut short may end right after the header.
-        return isPlayableWav(wav)
-          ? { ok: true, wav }
+        yield isPlayableWav(wav)
+          ? { ok: true, bytes: wav }
           : { ok: false, error: 'Gradium answered without WAV audio' };
       } catch (error: unknown) {
         const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
-        return {
+        yield {
           ok: false,
           error: timedOut
             ? `Gradium ${describeTimeout(options.timeoutMs)}`
