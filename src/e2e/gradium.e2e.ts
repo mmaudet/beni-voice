@@ -5,19 +5,32 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { closeFakeHttpServers, startFakeHttpServer } from '../adapters/fake-http-server.ts';
 import { type GradiumLimits, makeGradiumVoice } from '../adapters/gradium-voice.ts';
+import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
+import { computeWavAudioMs, encodeWav } from '../audio/wav.ts';
 import type { Config } from '../config.ts';
-import { gatherSpeech } from '../conversation/speech.ts';
+import { Conversation } from '../conversation/conversation.ts';
+import type { Speaker, TurnEvent } from '../conversation/ports.ts';
+import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
 import {
   BeniVoiceProcess,
+  ECHO_BRAIN,
   fetchGradiumKey,
   fetchTestConfig,
+  makeCapturedLogs,
+  makeReplayRecorder,
   makeTestTempDir,
   occurrences,
 } from './support.ts';
 
 // End-to-end tests of Gradium's voice, against its real API with the key in the Keychain, and the
 // real transcription service. Nothing is played aloud.
+
+/** Beni's longest answer, three short sentences, about 12 s of audio. */
+const THREE_SENTENCES =
+  'Bonjour, je suis Beni, votre assistant vocal. Votre prochaine réunion commence à quatorze ' +
+  'heures, dans la salle Jupiter. Pensez à relire le compte rendu de la semaine dernière avant ' +
+  "d'y aller.";
 
 /** Twice what beni-voice gives Gradium, so that a slow network does not fail the round trip. */
 const GRADIUM_LIMITS: GradiumLimits = {
@@ -79,6 +92,72 @@ describe("Gradium's voice", () => {
       }
     },
   );
+
+  it('has Beni speak within 1 s of the request, and stays ahead of him to the end', async () => {
+    const session = new AbortController();
+    const writes: { readonly atMs: number; readonly audioMs: number }[] = [];
+    const speaker: Speaker = {
+      start: () => {
+        const received: Uint8Array[] = [];
+        return {
+          write: (piece) => {
+            received.push(piece);
+            const audioMs = computeWavAudioMs(joinPieces(received));
+            writes.push({ atMs: performance.now(), audioMs });
+          },
+          finish: () => Promise.resolve({ ok: true }),
+          stop: () => Promise.resolve(),
+        };
+      },
+    };
+    const shown: TurnEvent[] = [];
+    try {
+      const conversation = new Conversation(
+        {
+          clock: SYSTEM_CLOCK,
+          recorder: makeReplayRecorder([encodeWav(new Uint8Array(3_200), 16_000)]),
+          transcriber: {
+            keepWarm: () => Promise.resolve({ ok: true, opened: false }),
+            transcribe: () => Promise.resolve({ ok: true, text: THREE_SENTENCES }),
+          },
+          brain: ECHO_BRAIN,
+          voices: [
+            makeGradiumVoice({
+              url: config.voices.gradiumUrl,
+              apiKey: await fetchGradiumKey(),
+              voices: config.voices.gradium,
+              ...GRADIUM_LIMITS,
+              signal: session.signal,
+            }),
+          ],
+          output: { kind: 'mac', speaker },
+          display: {
+            show: (event) => {
+              shown.push(event);
+            },
+          },
+          logger: makeCapturedLogs().logger,
+        },
+        { language: 'fr' },
+      );
+
+      await conversation.pushToTalk();
+      const askedAt = performance.now();
+      await conversation.pushToTalk();
+
+      expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
+      const startedAt = writes[0]?.atMs ?? Number.POSITIVE_INFINITY;
+      expect(startedAt - askedAt).toBeLessThan(1_000);
+      // Each piece must come before Beni, who started at the first, has played all those before.
+      const late = writes
+        .slice(1)
+        .filter((write, index) => (writes[index]?.audioMs ?? 0) < write.atMs - startedAt);
+      expect(late).toEqual([]);
+      expect(writes.at(-1)?.audioMs).toBeGreaterThan(5_000);
+    } finally {
+      session.abort();
+    }
+  });
 });
 
 describe('the beni-voice command with Gradium', () => {
