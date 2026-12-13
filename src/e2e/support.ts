@@ -245,6 +245,24 @@ export function occurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
+/** A letter or a digit, in any script: what words are made of. */
+const WORD_CHARACTER = String.raw`[\p{L}\p{N}]`;
+
+/**
+ * Whether the text holds the phrase as whole words, as it is or escaped as in a JSON string, the
+ * punctuation around the phrase aside: "se" is not found inside "phase", nor "Turn" in "turn".
+ */
+export function hasWholePhrase(text: string, phrase: string): boolean {
+  const words = new RegExp(`${WORD_CHARACTER}(?:.*${WORD_CHARACTER})?`, 'su').exec(phrase)?.[0];
+  if (words === undefined) {
+    return false;
+  }
+  return [words, JSON.stringify(words).slice(1, -1)].some((form) => {
+    const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<!${WORD_CHARACTER})${escaped}(?!${WORD_CHARACTER})`, 'u').test(text);
+  });
+}
+
 export async function findFreePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => {
