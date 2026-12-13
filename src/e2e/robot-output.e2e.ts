@@ -167,7 +167,7 @@ describe('the robot output, against the mock daemon', () => {
     ]);
     const timings = shown.find((event) => event.type === 'timings');
     expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
-      { voice: 'say', durationMs: expect.any(Number) as number, succeeded: true },
+      { voice: 'say', durationMs: expect.any(Number) as number, outcome: 'spoke' },
     ]);
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
     expect(await fetchDigest()).toMatchObject({
@@ -203,7 +203,7 @@ describe('the robot output, against the mock daemon', () => {
     expect(ttsProxy.requests).toHaveLength(1);
     const timings = shown.find((event) => event.type === 'timings');
     expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
-      { voice: 'gradium', durationMs: expect.any(Number) as number, succeeded: true },
+      { voice: 'gradium', durationMs: expect.any(Number) as number, outcome: 'spoke' },
     ]);
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
   });

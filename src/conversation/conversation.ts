@@ -252,7 +252,7 @@ export class Conversation {
               .map(({ tool, outcome }) => (outcome === 'succeeded' ? tool : `${tool} ${outcome}`))
               .join(', '),
       toolsMs: computeTotalMs(tools),
-      voice: attempts.find((attempt) => attempt.succeeded)?.voice ?? null,
+      voice: attempts.find((attempt) => attempt.outcome !== 'failed')?.voice ?? null,
       synthesisMs: computeTotalMs(attempts),
       firstAudioMs: timings.firstAudioMs,
     });
@@ -410,7 +410,7 @@ export class Conversation {
       const started = this.#ports.clock.now();
       const speech = await this.#askTheVoice(voice, text);
       const durationMs = computeDurationMs(started, this.#ports.clock.now());
-      attempts.push({ voice: voice.name, durationMs, succeeded: speech.ok });
+      attempts.push({ voice: voice.name, durationMs, outcome: speech.ok ? 'spoke' : 'failed' });
       if (speech.ok) {
         return { wav: speech.wav, attempts };
       }

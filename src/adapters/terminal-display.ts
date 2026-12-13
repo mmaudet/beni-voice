@@ -83,10 +83,14 @@ function renderSynthesis(attempts: readonly SynthesisAttempt[]): string {
     return 'n/a';
   }
   return attempts
-    .map(
-      ({ voice, durationMs, succeeded }) =>
-        `${voice} ${succeeded ? '' : 'failed '}${formatSeconds(durationMs)}`,
-    )
+    .map(({ voice, durationMs, outcome }) => {
+      switch (outcome) {
+        case 'spoke':
+          return `${voice} ${formatSeconds(durationMs)}`;
+        case 'failed':
+          return `${voice} failed ${formatSeconds(durationMs)}`;
+      }
+    })
     .join(', ');
 }
 

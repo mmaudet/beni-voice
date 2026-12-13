@@ -843,7 +843,7 @@ describe('stage timings', () => {
         transcriptionMs: 420,
         thinkingMs: 650,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: 1420,
       },
     });
@@ -865,7 +865,7 @@ describe('stage timings', () => {
         transcriptionMs: 420,
         thinkingMs: 650,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: 1421,
       },
     });
@@ -934,7 +934,7 @@ describe('a speaker that cannot play', () => {
         transcriptionMs: 420,
         thinkingMs: 0,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: null,
       },
     });
@@ -974,7 +974,7 @@ describe('keeping the transcription service warm', () => {
         transcriptionMs: 420,
         thinkingMs: 0,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: 730,
       },
     });
@@ -1126,7 +1126,7 @@ describe('the robot output target', () => {
         transcriptionMs: 420,
         thinkingMs: 650,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: 1420,
       },
     });
@@ -1248,7 +1248,7 @@ describe('the voice chain', () => {
     expect(beni.played).toEqual(['Bonjour Beni']);
     expect(problemsOf(beni)).toEqual([]);
     expect(timingsOf(beni)?.synthesis).toEqual([
-      { voice: 'gradium', durationMs: 2300, succeeded: true },
+      { voice: 'gradium', durationMs: 2300, outcome: 'spoke' },
     ]);
   });
 
@@ -1281,8 +1281,8 @@ describe('the voice chain', () => {
       thinkingMs: 0,
       tools: [],
       synthesis: [
-        { voice: 'gradium', durationMs: 10_000, succeeded: false },
-        { voice: 'say', durationMs: 300, succeeded: true },
+        { voice: 'gradium', durationMs: 10_000, outcome: 'failed' },
+        { voice: 'say', durationMs: 300, outcome: 'spoke' },
       ],
       firstAudioMs: 10_300,
     });
@@ -1338,8 +1338,8 @@ describe('the voice chain', () => {
       thinkingMs: 0,
       tools: [],
       synthesis: [
-        { voice: 'gradium', durationMs: 120, succeeded: false },
-        { voice: 'say', durationMs: 30, succeeded: false },
+        { voice: 'gradium', durationMs: 120, outcome: 'failed' },
+        { voice: 'say', durationMs: 30, outcome: 'failed' },
       ],
       firstAudioMs: null,
     });
@@ -1360,8 +1360,8 @@ describe('the voice chain', () => {
     expect(beni.said).toEqual(['Bonjour Beni']);
     expect(beni.played).toEqual(['Bonjour Beni']);
     expect(timingsOf(beni)?.synthesis).toEqual([
-      { voice: 'gradium', durationMs: 200, succeeded: false },
-      { voice: 'say', durationMs: 300, succeeded: true },
+      { voice: 'gradium', durationMs: 200, outcome: 'failed' },
+      { voice: 'say', durationMs: 300, outcome: 'spoke' },
     ]);
   });
 });

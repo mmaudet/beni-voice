@@ -9,8 +9,11 @@ export interface SynthesisAttempt {
   /** The provider's name, such as gradium or say. */
   readonly voice: string;
   readonly durationMs: number;
-  /** Whether it returned audio; the first one that does speaks the answer. */
-  readonly succeeded: boolean;
+  /**
+   * spoke: it gave all of its audio, and the first voice that does speaks the answer. failed: it
+   * failed before any of its audio played, so the next voice was asked.
+   */
+  readonly outcome: 'spoke' | 'failed';
 }
 
 export interface TurnTimings {
