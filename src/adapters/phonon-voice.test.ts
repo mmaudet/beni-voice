@@ -4,11 +4,12 @@ import type { VoiceProvider } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import {
   closeFakeHttpServers,
+  type FakeAnswer,
   makeSteadyAnswer,
   makeStreamedWav,
   startFakeHttpServer,
 } from './fake-http-server.ts';
-import { makePhononVoice } from './phonon-voice.ts';
+import { fetchPhononProblem, makePhononVoice, type PhononVoiceOptions } from './phonon-voice.ts';
 import type { SpeechLimits } from './speech-stream.ts';
 
 /** Phonon sends 24 kHz. */
@@ -21,8 +22,8 @@ const STEADY_PIECE_MS = 60;
 
 afterEach(closeFakeHttpServers);
 
-function makeVoice(url: string, limits: Partial<SpeechLimits> = {}): VoiceProvider {
-  return makePhononVoice({
+function makeOptions(url: string, limits: Partial<SpeechLimits> = {}): PhononVoiceOptions {
+  return {
     url: `${url}/v1`,
     voices: { fr: 'Marius' },
     limits: {
@@ -31,8 +32,137 @@ function makeVoice(url: string, limits: Partial<SpeechLimits> = {}): VoiceProvid
       wholeLimitMs: limits.wholeLimitMs ?? null,
     },
     signal: new AbortController().signal,
-  });
+  };
 }
+
+function makeVoice(url: string, limits: Partial<SpeechLimits> = {}): VoiceProvider {
+  return makePhononVoice(makeOptions(url, limits));
+}
+
+/** How Phonon's server lists its model. */
+function makeModelList(languages: readonly string[]): FakeAnswer {
+  return {
+    status: 200,
+    body: { data: [{ created: 0, id: 'models', languages, object: 'model' }], object: 'list' },
+  };
+}
+
+const SPOKEN: FakeAnswer = { status: 200, bytes: STREAMED_WAV, contentType: 'audio/wav' };
+
+describe('the check of Phonon at startup', () => {
+  it('finds nothing wrong with a server that speaks French and says a short text', async () => {
+    const phonon = await startFakeHttpServer({
+      routes: { 'GET /v1/models': makeModelList(['fr']), 'POST /v1/audio/speech': SPOKEN },
+    });
+
+    const problem = await fetchPhononProblem(makeOptions(phonon.url), 'fr');
+
+    expect(problem).toBeNull();
+    expect(phonon.requests).toEqual([
+      { route: 'GET /v1/models', body: null },
+      {
+        route: 'POST /v1/audio/speech',
+        body: { input: 'Bonjour.', voice: 'Marius', response_format: 'wav' },
+      },
+    ]);
+  });
+
+  it('finds that Phonon speaks only French, in an English session, without asking', async () => {
+    const phonon = await startFakeHttpServer({ routes: {} });
+
+    const problem = await fetchPhononProblem(makeOptions(phonon.url), 'en');
+
+    expect(problem).toEqual({
+      kind: 'language',
+      reason: 'it speaks only French here, and the session is in English',
+    });
+    expect(phonon.requests).toEqual([]);
+  });
+
+  it('finds a server that is not running', async () => {
+    const phonon = await startFakeHttpServer('no answer');
+    await phonon.close();
+
+    const problem = await fetchPhononProblem(makeOptions(phonon.url), 'fr');
+
+    expect(problem?.kind).toBe('no answer');
+    expect(problem?.reason.startsWith(`its server at ${phonon.url}/v1 did not answer: `)).toBe(
+      true,
+    );
+  });
+
+  it('finds a server that does not list its languages within 2 s', async () => {
+    const phonon = await startFakeHttpServer({ routes: { 'GET /v1/models': 'no answer' } });
+
+    const problem = await fetchPhononProblem(makeOptions(phonon.url), 'fr');
+
+    expect(problem?.kind).toBe('no answer');
+    expect(problem?.reason.startsWith(`its server at ${phonon.url}/v1 did not answer: `)).toBe(
+      true,
+    );
+  });
+
+  it('finds a server that speaks another language', async () => {
+    const phonon = await startFakeHttpServer({
+      routes: { 'GET /v1/models': makeModelList(['en']), 'POST /v1/audio/speech': SPOKEN },
+    });
+
+    const problem = await fetchPhononProblem(makeOptions(phonon.url), 'fr');
+
+    expect(problem).toEqual({
+      kind: 'not phonon',
+      reason: `its server at ${phonon.url}/v1 speaks en, not fr`,
+    });
+  });
+
+  it('finds a server that does not list its languages', async () => {
+    const phonon = await startFakeHttpServer({ routes: { 'POST /v1/audio/speech': SPOKEN } });
+
+    const problem = await fetchPhononProblem(makeOptions(phonon.url), 'fr');
+
+    expect(problem).toEqual({
+      kind: 'not phonon',
+      reason: `its server at ${phonon.url}/v1 did not list its languages (HTTP 404)`,
+    });
+  });
+
+  it('finds a server that refuses the voice, with its reason', async () => {
+    const phonon = await startFakeHttpServer({
+      routes: {
+        'GET /v1/models': makeModelList(['fr']),
+        'POST /v1/audio/speech': {
+          status: 400,
+          body: { error: { message: "unknown voice 'Marius'; this server has Arnaud, default" } },
+        },
+      },
+    });
+
+    const problem = await fetchPhononProblem(makeOptions(phonon.url), 'fr');
+
+    expect(problem).toEqual({
+      kind: 'cannot speak',
+      reason:
+        "it could not say a short text: Phonon refused the request: unknown voice 'Marius'; " +
+        'this server has Arnaud, default (HTTP 400)',
+    });
+  });
+
+  it('finds a server too slow to say a short text', async () => {
+    const phonon = await startFakeHttpServer({
+      routes: { 'GET /v1/models': makeModelList(['fr']), 'POST /v1/audio/speech': 'no answer' },
+    });
+
+    const problem = await fetchPhononProblem(
+      makeOptions(phonon.url, { firstSamplesLimitMs: 50 }),
+      'fr',
+    );
+
+    expect(problem).toEqual({
+      kind: 'cannot speak',
+      reason: 'it could not say a short text: Phonon sent no audio within 0.05 s',
+    });
+  });
+});
 
 describe('the Phonon voice', () => {
   it('asks for WAV audio of the text in its French voice', async () => {

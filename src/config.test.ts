@@ -82,11 +82,11 @@ describe('the language model settings', () => {
 });
 
 describe('the voice settings', () => {
-  it('are Gradium on its EU endpoint, then say, with Phonon on this Mac, in the shipped config', async () => {
+  it('are Phonon on this Mac, then Gradium on its EU endpoint, then say, in the shipped config', async () => {
     const loaded = await fetchConfig(SHIPPED_CONFIG, {});
 
     expect(loaded.ok && loaded.config.voices).toEqual({
-      order: ['gradium', 'say'],
+      order: ['phonon', 'gradium', 'say'],
       phononUrl: 'http://127.0.0.1:8880/v1',
       phonon: { fr: 'Marius' },
       gradiumUrl: 'https://eu.api.gradium.ai/api',

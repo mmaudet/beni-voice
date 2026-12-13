@@ -4,8 +4,9 @@ import {
   type VoicesByLanguage,
 } from '../conversation/language.ts';
 import type { SpeechPiece, VoiceProvider } from '../conversation/ports.ts';
+import { gatherSpeech } from '../conversation/speech.ts';
 import { isRecord } from '../json.ts';
-import { makeServiceUrl } from './http.ts';
+import { fetchServiceAnswer, isSuccess, makeServiceUrl } from './http.ts';
 import { fetchSpeechPieces, type SpeechLimits } from './speech-stream.ts';
 
 export interface PhononVoiceOptions {
@@ -18,6 +19,15 @@ export interface PhononVoiceOptions {
   readonly signal: AbortSignal;
 }
 
+/** How long the server may take to list its model's languages. */
+const MODELS_TIMEOUT_MS = 2_000;
+
+/** The short French text that the server says when it is checked, which nobody hears. */
+const CHECK_TEXT = 'Bonjour.';
+
+/** How long the check's short text may take in all, even on the Mac, where answers may not. */
+const CHECK_WHOLE_LIMIT_MS = 5_000;
+
 /**
  * Synthesizes WAV with Phonon's server, one request per text, and passes the audio on as it
  * arrives: the first piece holds the header and the first samples. Phonon speaks only French here.
@@ -27,7 +37,7 @@ export function makePhononVoice(options: PhononVoiceOptions): VoiceProvider {
   return {
     name: 'phonon',
     async *synthesize(text: string, language: SessionLanguage): AsyncGenerator<SpeechPiece> {
-      const problem = findPhononProblem(language);
+      const problem = findLanguageProblem(language);
       if (problem !== null) {
         yield { ok: false, error: `Phonon is off, as ${problem}` };
         return;
@@ -45,14 +55,86 @@ export function makePhononVoice(options: PhononVoiceOptions): VoiceProvider {
   };
 }
 
+/** What keeps Phonon from speaking, by what the presenter can do about it. */
+export type PhononProblemKind =
+  /** The session is not in French, the one language of Phonon's model here. */
+  | 'language'
+  /** Nothing answered at the server's URL in time. */
+  | 'no answer'
+  /** What answered is not a server of Phonon's French model. */
+  | 'not phonon'
+  /** The server could not say a short text, such as for a voice it does not have. */
+  | 'cannot speak';
+
+export interface PhononProblem {
+  readonly kind: PhononProblemKind;
+  /** Why, such as "it speaks only French here, and the session is in English". */
+  readonly reason: string;
+}
+
 /**
- * Why Phonon cannot speak in the session, or null when it can. Phonon's server speaks the one
- * language of its model, French here.
+ * Checks that Phonon can speak in the session: its server answers, speaks French, and says a short
+ * text with the configured voice, which warms it too. Returns why Phonon cannot speak, or null.
  */
-export function findPhononProblem(language: SessionLanguage): string | null {
+export async function fetchPhononProblem(
+  options: PhononVoiceOptions,
+  language: SessionLanguage,
+): Promise<PhononProblem | null> {
+  const languageProblem = findLanguageProblem(language);
+  if (languageProblem !== null) {
+    return { kind: 'language', reason: languageProblem };
+  }
+  const server = `its server at ${options.url}`;
+  const answer = await fetchServiceAnswer(
+    makeServiceUrl(options.url, 'models'),
+    { method: 'GET' },
+    { signal: options.signal, timeoutMs: MODELS_TIMEOUT_MS, service: server },
+  );
+  if (!answer.ok) {
+    return { kind: 'no answer', reason: answer.error };
+  }
+  const languages = findModelLanguages(answer.body);
+  if (!isSuccess(answer.status) || languages === null) {
+    const status = `HTTP ${String(answer.status)}`;
+    return { kind: 'not phonon', reason: `${server} did not list its languages (${status})` };
+  }
+  if (!languages.includes('fr')) {
+    return { kind: 'not phonon', reason: `${server} speaks ${languages.join(', ')}, not fr` };
+  }
+  const limits = { ...options.limits, wholeLimitMs: CHECK_WHOLE_LIMIT_MS };
+  const voice = makePhononVoice({ ...options, limits });
+  const speech = await gatherSpeech(voice.synthesize(CHECK_TEXT, 'fr'));
+  return speech.ok
+    ? null
+    : { kind: 'cannot speak', reason: `it could not say a short text: ${speech.error}` };
+}
+
+/**
+ * Why Phonon cannot speak in the session, or null when it can: its server speaks the one language
+ * of its model, French here.
+ */
+function findLanguageProblem(language: SessionLanguage): string | null {
   return language === 'fr'
     ? null
     : `it speaks only French here, and the session is in ${LANGUAGE_NAMES[language]}`;
+}
+
+/** The languages of the model in a list of models of OpenAI's API, or null when it has none. */
+function findModelLanguages(body: unknown): string[] | null {
+  const listed: unknown = isRecord(body) ? body.data : null;
+  if (!Array.isArray(listed)) {
+    return null;
+  }
+  const models: readonly unknown[] = listed;
+  const languages = models.flatMap((model): string[] => {
+    const codes: unknown = isRecord(model) ? model.languages : null;
+    if (!Array.isArray(codes)) {
+      return [];
+    }
+    const values: readonly unknown[] = codes;
+    return values.filter((code) => typeof code === 'string');
+  });
+  return languages.length === 0 ? null : languages;
 }
 
 /** The reason in an error body of OpenAI's API, such as {"error": {"message": "input is empty"}}. */

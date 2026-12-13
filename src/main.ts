@@ -17,7 +17,12 @@ import {
   LLM_API_KEY_ITEM,
 } from './adapters/keychain.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
-import { findPhononProblem, makePhononVoice } from './adapters/phonon-voice.ts';
+import {
+  fetchPhononProblem,
+  makePhononVoice,
+  type PhononProblemKind,
+  type PhononVoiceOptions,
+} from './adapters/phonon-voice.ts';
 import { makeSayVoice } from './adapters/say-voice.ts';
 import type { SpeechLimits } from './adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
@@ -76,7 +81,7 @@ async function main(): Promise<number> {
   if (!apiKey.ok) {
     process.stderr.write(
       `The key to the language model's API could not be read from the Keychain: ${apiKey.error}\n` +
-        describeHowToAddKey(LLM_API_KEY_ITEM),
+        `${describeHowToAddKey(LLM_API_KEY_ITEM)}\n`,
     );
     return 1;
   }
@@ -85,36 +90,48 @@ async function main(): Promise<number> {
     apiKey: apiKey.secret,
     timeoutMs: LLM_TIMEOUT_MS,
   });
+  /** How to bring back each voice of the order that is off, as its warning says. */
+  const remedies: string[] = [];
   const gradiumKey = config.voices.order.includes('gradium')
     ? await fetchKeychainSecret(GRADIUM_API_KEY_ITEM, session.signal)
     : null;
   if (gradiumKey !== null && !gradiumKey.ok) {
+    const fix = describeHowToAddKey(GRADIUM_API_KEY_ITEM);
     process.stderr.write(
-      `Gradium is off, as its key could not be read from the Keychain: ${gradiumKey.error}\n` +
-        describeHowToAddKey(GRADIUM_API_KEY_ITEM),
+      `Gradium is off, as its key could not be read from the Keychain: ${gradiumKey.error}\n${fix}\n`,
     );
+    remedies.push(`Gradium: ${fix}`);
   }
+  const voiceLimits = makeVoiceLimits(config.output.kind);
+  const phononOptions: PhononVoiceOptions = {
+    url: config.voices.phononUrl,
+    voices: config.voices.phonon,
+    limits: voiceLimits,
+    signal: session.signal,
+  };
   const phononProblem = config.voices.order.includes('phonon')
-    ? findPhononProblem(config.language)
+    ? await fetchPhononProblem(phononOptions, config.language)
     : null;
   if (phononProblem !== null) {
-    process.stderr.write(`Phonon is off, as ${phononProblem}.\n`);
+    const fix = PHONON_FIXES[phononProblem.kind];
+    process.stderr.write(`Phonon is off, as ${phononProblem.reason}.\n${fix}\n`);
+    remedies.push(`Phonon: ${fix}`);
   }
   const tempDir = mkdtempSync(join(tmpdir(), 'beni-voice-'));
   process.on('exit', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
   const voices = makeVoices(config.voices, {
-    isPhononUsable: phononProblem === null,
+    phonon: phononProblem === null ? phononOptions : null,
     gradiumKey: gradiumKey?.ok ? gradiumKey.secret : null,
-    output: config.output.kind,
+    limits: voiceLimits,
     tempDir,
     signal: session.signal,
   });
   if (voices.length === 0) {
     process.stderr.write(
-      'beni-voice has no voice left to speak with. Add the Gradium key, or add "say" to ' +
-        'voices.order in beni-voice.config.json.\n',
+      'beni-voice has no voice left to speak with. Bring one back, or add "say" to voices.order ' +
+        `in beni-voice.config.json:\n${remedies.map((remedy) => `- ${remedy}\n`).join('')}`,
     );
     return 1;
   }
@@ -204,33 +221,47 @@ async function main(): Promise<number> {
 
 /** The command to add a key, which prompts for it so that it stays out of the shell's history. */
 function describeHowToAddKey(item: KeychainItem): string {
-  return `Add it with this command, which prompts for the key: ${describeAddCommand(item)}\n`;
+  return `Add it with this command, which prompts for the key: ${describeAddCommand(item)}`;
+}
+
+/** What the presenter can do about each thing that keeps Phonon from speaking. */
+const PHONON_FIXES: Readonly<Record<PhononProblemKind, string>> = {
+  language:
+    'Leave Phonon out of voices.order for sessions in another language than French, as with: ' +
+    'BENI_VOICES=gradium,say',
+  'no answer':
+    'Start it with: scripts/phonon.sh start, or, if it hangs, start it again with: ' +
+    'scripts/phonon.sh stop, then scripts/phonon.sh start',
+  'not phonon': "Stop what listens there, and start Phonon's server with: scripts/phonon.sh start",
+  'cannot speak':
+    "Check voices.phonon.fr, or BENI_PHONON_VOICE_FR, against the server's voices, or start the " +
+    'server again with: scripts/phonon.sh stop, then scripts/phonon.sh start',
+};
+
+/** What Phonon and Gradium may take; the robot's daemon waits for the whole audio of an answer. */
+function makeVoiceLimits(output: OutputSettings['kind']): SpeechLimits {
+  return {
+    firstSamplesLimitMs: VOICE_FIRST_SAMPLES_LIMIT_MS,
+    pieceGapLimitMs: VOICE_PIECE_GAP_LIMIT_MS,
+    wholeLimitMs: output === 'robot' ? VOICE_ROBOT_LIMIT_MS : null,
+  };
 }
 
 interface VoiceDependencies {
-  /** False to leave Phonon out of the chain, as when it cannot speak in the session. */
-  readonly isPhononUsable: boolean;
+  /** Phonon's options, or null to leave Phonon out of the chain, as when it cannot speak. */
+  readonly phonon: PhononVoiceOptions | null;
   /** Gradium's key, or null to leave Gradium out of the chain. */
   readonly gradiumKey: string | null;
-  /** Where Beni speaks: the robot's daemon waits for the whole audio of an answer. */
-  readonly output: OutputSettings['kind'];
+  readonly limits: SpeechLimits;
   readonly tempDir: string;
   readonly signal: AbortSignal;
 }
 
 /** The voice chain, in the order of the settings. */
 function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): VoiceProvider[] {
-  const { isPhononUsable, gradiumKey, output, tempDir, signal } = dependencies;
-  const limits: SpeechLimits = {
-    firstSamplesLimitMs: VOICE_FIRST_SAMPLES_LIMIT_MS,
-    pieceGapLimitMs: VOICE_PIECE_GAP_LIMIT_MS,
-    wholeLimitMs: output === 'robot' ? VOICE_ROBOT_LIMIT_MS : null,
-  };
+  const { phonon, gradiumKey, limits, tempDir, signal } = dependencies;
   const makers: Record<VoiceProviderName, () => VoiceProvider | null> = {
-    phonon: () =>
-      isPhononUsable
-        ? makePhononVoice({ url: settings.phononUrl, voices: settings.phonon, limits, signal })
-        : null,
+    phonon: () => (phonon === null ? null : makePhononVoice(phonon)),
     gradium: () =>
       gradiumKey === null
         ? null

@@ -38,6 +38,16 @@ export type FakeAnswer =
     }
   | 'no answer';
 
+/** Answers by route, such as "GET /v1/models", and HTTP 404 to any other route. */
+export interface FakeRoutes {
+  readonly routes: Readonly<Record<string, FakeAnswer>>;
+}
+
+/** What the fake server answers with: the same answer to every request, or answers by route. */
+export type FakeServerAnswer = FakeAnswer | FakeRoutes;
+
+const NOT_FOUND: FakeAnswer = { status: 404, body: { error: { message: 'not found' } } };
+
 /** An HTTP server for the adapter tests, in place of a daemon, a service or an API. */
 export interface FakeHttpServer {
   readonly url: string;
@@ -45,7 +55,7 @@ export interface FakeHttpServer {
   /** The headers of each request, in the same order. */
   readonly headers: readonly IncomingHttpHeaders[];
   /** Answers the requests that follow with this answer instead. Setting it cannot fail. */
-  changeAnswer(answer: FakeAnswer): void;
+  changeAnswer(answer: FakeServerAnswer): void;
   /**
    * Holds back the answer to the next request, the answer in force when that request comes, until
    * the release returned is called. Releasing cannot fail. The requests after it are answered at
@@ -59,7 +69,7 @@ export interface FakeHttpServer {
 const runningServers = new Set<FakeHttpServer>();
 
 /** Starts a fake server on a free port of 127.0.0.1, which records each request then answers. */
-export async function startFakeHttpServer(firstAnswer: FakeAnswer): Promise<FakeHttpServer> {
+export async function startFakeHttpServer(firstAnswer: FakeServerAnswer): Promise<FakeHttpServer> {
   let answer = firstAnswer;
   /** What releases the answer to the next request, or null when it goes at once. */
   let nextAnswerRelease: Promise<undefined> | null = null;
@@ -73,11 +83,10 @@ export async function startFakeHttpServer(firstAnswer: FakeAnswer): Promise<Fake
     });
     request.on('end', () => {
       const text = Buffer.concat(chunks).toString();
-      requests.push({
-        route: `${request.method ?? ''} ${request.url ?? ''}`,
-        body: text === '' ? null : (JSON.parse(text) as unknown),
-      });
-      sendAnswerAndForget(response, answer, nextAnswerRelease);
+      const route = `${request.method ?? ''} ${request.url ?? ''}`;
+      requests.push({ route, body: text === '' ? null : (JSON.parse(text) as unknown) });
+      const chosen = isFakeRoutes(answer) ? (answer.routes[route] ?? NOT_FOUND) : answer;
+      sendAnswerAndForget(response, chosen, nextAnswerRelease);
       nextAnswerRelease = null;
     });
   });
@@ -106,6 +115,10 @@ export async function startFakeHttpServer(firstAnswer: FakeAnswer): Promise<Fake
   };
   runningServers.add(fake);
   return fake;
+}
+
+function isFakeRoutes(answer: FakeServerAnswer): answer is FakeRoutes {
+  return typeof answer === 'object' && 'routes' in answer;
 }
 
 /**

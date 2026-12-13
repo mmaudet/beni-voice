@@ -7,7 +7,9 @@ import type { Config } from '../config.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import {
+  BeniVoiceProcess,
   fetchTestConfig,
+  findFreePort,
   findLatePieces,
   recordVoiceTurn,
   runCommandTurn,
@@ -30,6 +32,11 @@ let config: Config;
 beforeAll(async () => {
   config = await fetchTestConfig();
 });
+
+/** The URL of a Phonon server on a port where nothing listens. */
+async function makeUnusedPhononUrl(): Promise<string> {
+  return `http://127.0.0.1:${String(await findFreePort())}/v1`;
+}
 
 function makeVoice(signal: AbortSignal): VoiceProvider {
   return makePhononVoice({
@@ -104,6 +111,34 @@ describe('the beni-voice command with Phonon', () => {
     expect(beniVoice.stdout).toContain('Voices: phonon, then say.');
     expect(beniVoice.stdout).toMatch(/· synthesis phonon \d+\.\d\d s ·/);
     expect(beniVoice.stdout).not.toContain('Problem with');
+  });
+
+  it('warns that Phonon is off without its server, says how to start it, and speaks with say', async () => {
+    const url = await makeUnusedPhononUrl();
+
+    const beniVoice = await runCommandTurn({
+      BENI_LANGUAGE: 'fr',
+      BENI_VOICES: 'phonon,say',
+      BENI_PHONON_URL: url,
+    });
+
+    expect(beniVoice.stderr).toContain(`Phonon is off, as its server at ${url} did not answer: `);
+    expect(beniVoice.stderr).toContain('Start it with: scripts/phonon.sh start');
+    expect(beniVoice.stdout).toContain('Voices: say.');
+    expect(beniVoice.stdout).toMatch(/· synthesis say \d+\.\d\d s ·/);
+  });
+
+  it('does not start with Phonon as its only voice and no server, and says how to bring it back', async () => {
+    const beniVoice = new BeniVoiceProcess({
+      BENI_LANGUAGE: 'fr',
+      BENI_VOICES: 'phonon',
+      BENI_PHONON_URL: await makeUnusedPhononUrl(),
+    });
+
+    expect(await beniVoice.exited).toBe(1);
+    expect(beniVoice.stderr).toContain('beni-voice has no voice left to speak with.');
+    expect(beniVoice.stderr).toContain('- Phonon: Start it with: scripts/phonon.sh start');
+    expect(beniVoice.stdout).not.toContain('Beni is ready');
   });
 
   it('says that Phonon is off in an English session, and speaks with say', async () => {
