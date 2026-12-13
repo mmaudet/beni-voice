@@ -37,7 +37,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       body: { choices: [{ index: 0, message: { role: 'assistant', content: 'Je suis Beni.' } }] },
     });
 
-    const reply = await makeModel(api).complete(QUESTION, []);
+    const reply = await makeModel(api).complete(QUESTION, [], 'none');
 
     expect(reply).toEqual({ ok: true, text: 'Je suis Beni.', toolCalls: [] });
     expect(api.requests).toEqual([
@@ -79,7 +79,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       },
     });
 
-    const reply = await makeModel(api).complete(QUESTION, [AGENDA_TOOL]);
+    const reply = await makeModel(api).complete(QUESTION, [AGENDA_TOOL], 'none');
 
     expect(reply).toEqual({ ok: true, text: '', toolCalls: [AGENDA_CALL] });
     expect(api.requests.map((request) => request.body)).toEqual([
@@ -103,6 +103,20 @@ describe('a chat model behind an OpenAI-compatible API', () => {
     ]);
   });
 
+  it('asks with a low reasoning effort, under a cap that leaves room for the reasoning', async () => {
+    const api = await startFakeHttpServer({
+      status: 200,
+      body: { choices: [{ index: 0, message: { role: 'assistant', content: 'Je suis Beni.' } }] },
+    });
+
+    const reply = await makeModel(api).complete(QUESTION, [AGENDA_TOOL], 'low');
+
+    expect(reply).toEqual({ ok: true, text: 'Je suis Beni.', toolCalls: [] });
+    expect(api.requests.map((request) => request.body)).toMatchObject([
+      { reasoning_effort: 'low', max_completion_tokens: 2000, temperature: 0.2 },
+    ]);
+  });
+
   it('sends back the calls of the model with their results', async () => {
     const api = await startFakeHttpServer({
       status: 200,
@@ -116,6 +130,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
         { role: 'tool', toolCallId: 'call-1', content: 'No events today.' },
       ],
       [AGENDA_TOOL],
+      'none',
     );
 
     expect(reply).toEqual({ ok: true, text: 'Rien.', toolCalls: [] });
@@ -154,7 +169,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       body: { choices: [{ index: 0, message: { role: 'assistant', content: 'Bonjour.' } }] },
     });
 
-    expect(await makeModel(api).complete(QUESTION, [])).toEqual({
+    expect(await makeModel(api).complete(QUESTION, [], 'none')).toEqual({
       ok: true,
       text: 'Bonjour.',
       toolCalls: [],
@@ -179,7 +194,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
       },
     });
 
-    const reply = await makeModel(api).complete(QUESTION, []);
+    const reply = await makeModel(api).complete(QUESTION, [], 'none');
 
     expect(reply.ok).toBe(false);
     const error = reply.ok ? '' : reply.error;
@@ -214,7 +229,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   it('gives up on a model that does not answer in time', async () => {
     const api = await startFakeHttpServer('no answer');
 
-    const reply = await makeModel(api, { timeoutMs: 200 }).complete(QUESTION, []);
+    const reply = await makeModel(api, { timeoutMs: 200 }).complete(QUESTION, [], 'none');
 
     expect(reply).toEqual({ ok: false, error: 'the model did not answer within 0.2 s' });
   });
@@ -222,7 +237,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
   it('reports an answer without text', async () => {
     const api = await startFakeHttpServer({ status: 200, body: { choices: [] } });
 
-    expect(await makeModel(api).complete(QUESTION, [])).toEqual({
+    expect(await makeModel(api).complete(QUESTION, [], 'none')).toEqual({
       ok: false,
       error: 'the model sent no text',
     });

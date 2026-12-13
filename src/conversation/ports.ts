@@ -104,10 +104,17 @@ export type ChatReply =
   | { readonly ok: true; readonly text: string; readonly toolCalls: readonly ToolCall[] }
   | { readonly ok: false; readonly error: string };
 
+/** How much the model reasons before its next message: a little, or not at all. */
+export type ReasoningEffort = 'low' | 'none';
+
 /** A language model to chat with, such as Qwen behind an OpenAI-compatible API. */
 export interface ChatModel {
   /** Returns the assistant's next message after these ones, which may call the tools offered. */
-  complete(messages: readonly ChatMessage[], tools: readonly ChatTool[]): Promise<ChatReply>;
+  complete(
+    messages: readonly ChatMessage[],
+    tools: readonly ChatTool[],
+    reasoningEffort: ReasoningEffort,
+  ): Promise<ChatReply>;
 }
 
 /** A tool as its server describes it. */

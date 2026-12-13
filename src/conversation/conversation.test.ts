@@ -13,6 +13,7 @@ import type {
   LogFields,
   OutputTarget,
   Playback,
+  ReasoningEffort,
   RecordedAudio,
   RecorderStart,
   SpeechSwayReading,
@@ -178,6 +179,8 @@ interface Beni {
   readonly chatRequests: (readonly ChatMessage[])[];
   /** The names of the tools offered with each request to the chat model. */
   readonly toolsOffered: string[][];
+  /** How much the chat model was asked to reason, request by request. */
+  readonly reasoningEfforts: ReasoningEffort[];
   /** The calls that the tool servers ran. */
   readonly toolCalls: { server: string; tool: string; args: Readonly<Record<string, unknown>> }[];
   readonly synthesized: { text: string; language: SessionLanguage }[];
@@ -202,6 +205,7 @@ function setUp(script: Script = {}): Beni {
     transcribed: [],
     chatRequests: [],
     toolsOffered: [],
+    reasoningEfforts: [],
     toolCalls: [],
     synthesized: [],
     voicesAsked: [],
@@ -269,9 +273,10 @@ function setUp(script: Script = {}): Beni {
   const questions = [...(script.questions ?? [])];
   const chatReplies = [...(script.chatReplies ?? [])];
   const chatModel: ChatModel = {
-    complete: (messages, tools): Promise<ChatReply> => {
+    complete: (messages, tools, reasoningEffort): Promise<ChatReply> => {
       beni.chatRequests.push(messages);
       beni.toolsOffered.push(tools.map((tool) => tool.name));
+      beni.reasoningEfforts.push(reasoningEffort);
       clock.advance(script.durations?.thinking ?? 0);
       const reply = chatReplies.shift() ?? { ok: true, text: messages.at(-1)?.content ?? '' };
       if (reply instanceof Error) {
@@ -455,6 +460,22 @@ describe('an answer', () => {
       { role: 'user', content: 'Comment je m’appelle ?' },
     ]);
     expect(beni.played).toEqual(['Enchanté, Camille.', 'Vous vous appelez Camille.']);
+  });
+
+  it('is asked for with a low reasoning effort, then none once the tools have answered', async () => {
+    const beni = setUp({
+      questions: ["Qu'est-ce que j'ai à l'agenda aujourd'hui ?", 'Et demain ?'],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Vous avez le point équipe à dix heures.' },
+        { ok: true, text: 'Demain, votre agenda est libre.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.reasoningEfforts).toEqual(['low', 'none', 'low']);
   });
 });
 

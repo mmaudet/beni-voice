@@ -4,11 +4,20 @@ import type {
   ChatCompletionTool,
 } from 'openai/resources/chat/completions';
 
-import type { ChatMessage, ChatModel, ChatReply, ChatTool } from '../conversation/ports.ts';
+import type {
+  ChatMessage,
+  ChatModel,
+  ChatReply,
+  ChatTool,
+  ReasoningEffort,
+} from '../conversation/ports.ts';
 import { describeError, describeTimeout } from '../errors.ts';
 
-/** Beni answers in one to three short sentences; this only stops an answer that runs away. */
-const MAX_ANSWER_TOKENS = 300;
+/**
+ * Beni answers in one to three short sentences: the cap only stops an answer that runs away. The
+ * reasoning counts against the cap too, so a call that reasons has room for it.
+ */
+const MAX_COMPLETION_TOKENS: Readonly<Record<ReasoningEffort, number>> = { none: 300, low: 2000 };
 
 /** At the API's default, Qwen sometimes invented an agenda it had not read, or said answers twice. */
 const TEMPERATURE = 0.2;
@@ -35,8 +44,8 @@ export interface OpenAiChatModel extends ChatModel {
 const SENT_HEADERS: ReadonlySet<string> = new Set(['accept', 'authorization', 'content-type']);
 
 /**
- * Asks with the model's reasoning off, as Qwen reasons by default and that only delays a spoken
- * answer. A failed request is not retried: Beni had better apologize at once.
+ * Asks with the reasoning effort it is given, low or none: Qwen reasons at length by default, which
+ * delays a spoken answer. A failed request is not retried: Beni had better apologize at once.
  *
  * The client would read the shell's OPENAI_* variables, which are meant for other tools: their
  * admin key, organization, project and headers would go to this API, and their log level could
@@ -55,15 +64,15 @@ export function makeOpenAiChatModel(settings: OpenAiChatModelSettings): OpenAiCh
     maxRetries: 0,
   });
   return {
-    complete: async (messages, tools): Promise<ChatReply> => {
+    complete: async (messages, tools, reasoningEffort): Promise<ChatReply> => {
       try {
         const completion = await client.chat.completions.create({
           model: settings.model,
           messages: messages.map(toMessageParam),
           // An empty list of tools is not valid for every OpenAI-compatible API.
           ...(tools.length === 0 ? {} : { tools: tools.map(toToolParam) }),
-          reasoning_effort: 'none',
-          max_completion_tokens: MAX_ANSWER_TOKENS,
+          reasoning_effort: reasoningEffort,
+          max_completion_tokens: MAX_COMPLETION_TOKENS[reasoningEffort],
           temperature: TEMPERATURE,
         });
         const message = completion.choices[0]?.message;

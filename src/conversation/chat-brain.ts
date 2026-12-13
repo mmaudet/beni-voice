@@ -68,8 +68,15 @@ export function makeChatBrain(
       const toolUses: ToolUse[] = [];
       for (let round = 1; ; round += 1) {
         const mayCallTools = round <= tools.maxRounds;
+        // Without reasoning, the model often answers a question about Twake from memory instead of
+        // reading Twake; once it has read what it asked for, it answers as well without any.
+        const reasoningEffort = round === 1 ? 'low' : 'none';
         // A copy, as the next rounds add to the messages.
-        const reply = await model.complete([...messages], mayCallTools ? chatTools : []);
+        const reply = await model.complete(
+          [...messages],
+          mayCallTools ? chatTools : [],
+          reasoningEffort,
+        );
         if (!reply.ok) {
           return { ok: false, error: reply.error, toolUses };
         }
