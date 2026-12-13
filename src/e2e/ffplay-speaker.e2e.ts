@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { makeFfplaySpeaker } from '../adapters/ffplay-speaker.ts';
 import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
+import type { PlayingAudio } from '../conversation/ports.ts';
 import { findChildPids, SILENT_PLAYBACK } from './support.ts';
 
 process.env.SDL_AUDIODRIVER = SILENT_PLAYBACK.SDL_AUDIODRIVER;
@@ -15,37 +16,54 @@ const LONG_SILENCE = encodeWav(new Uint8Array(SAMPLE_RATE * 2 * 10), SAMPLE_RATE
 /** The header and the first half second of the silence: once it has played, ffplay waits. */
 const FIRST_HALF_SECOND = LONG_SILENCE.subarray(0, WAV_HEADER_BYTES + SAMPLE_RATE);
 
-describe('the ffplay speaker', () => {
-  it('stops where it is while it waits for the rest of the audio', async () => {
-    const audio = makeFfplaySpeaker({ signal: new AbortController().signal }).start();
-    audio.write(FIRST_HALF_SECOND);
-    await sleep(1_500);
-    const waiting = findFfplayPids();
+/** Where ffplay is when it is stopped: the audio it got, and how long it ran with it. */
+const MOMENTS = [
+  { moment: 'while it plays', audio: LONG_SILENCE, runMs: 500 },
+  { moment: 'while it waits for the rest of the audio', audio: FIRST_HALF_SECOND, runMs: 1_500 },
+] as const;
 
-    const stopping = audio.stop();
+describe('the ffplay speaker', () => {
+  it.each(MOMENTS)('stops where it is when told to, $moment', async ({ audio, runMs }) => {
+    const playing = await startFfplay(new AbortController().signal, audio, runMs);
+    const running = findFfplayPids();
+
+    const stopping = playing.stop();
     const stopped = await isMetWithin(() => findFfplayPids().length === 0, 1_000);
     await stopping;
 
-    expect(waiting).toHaveLength(1);
+    expect(running).toHaveLength(1);
     expect(stopped).toBe(true);
   });
 
-  it('stops where it plays when the session ends, as on Ctrl-C', async () => {
-    const session = new AbortController();
-    const audio = makeFfplaySpeaker({ signal: session.signal }).start();
-    audio.write(LONG_SILENCE);
-    await sleep(500);
-    const playing = findFfplayPids();
+  it.each(MOMENTS)(
+    'stops where it is when the session ends, as on Ctrl-C, $moment',
+    async ({ audio, runMs }) => {
+      const session = new AbortController();
+      const playing = await startFfplay(session.signal, audio, runMs);
+      const running = findFfplayPids();
 
-    session.abort();
-    const playback = await audio.finish();
-    const stopped = await isMetWithin(() => findFfplayPids().length === 0, 1_000);
+      session.abort();
+      const stopped = await isMetWithin(() => findFfplayPids().length === 0, 1_000);
+      const playback = await playing.finish();
 
-    expect(playing).toHaveLength(1);
-    expect(playback.ok).toBe(false);
-    expect(stopped).toBe(true);
-  });
+      expect(running).toHaveLength(1);
+      expect(stopped).toBe(true);
+      expect(playback.ok).toBe(false);
+    },
+  );
 });
+
+/** Starts ffplay, gives it the audio, and lets it run so many milliseconds. */
+async function startFfplay(
+  signal: AbortSignal,
+  audio: Uint8Array,
+  runMs: number,
+): Promise<PlayingAudio> {
+  const playing = makeFfplaySpeaker({ signal }).start();
+  playing.write(audio);
+  await sleep(runMs);
+  return playing;
+}
 
 /** Whether the condition is met within so many milliseconds. */
 async function isMetWithin(condition: () => boolean, ms: number): Promise<boolean> {
