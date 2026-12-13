@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
 import type { SessionLanguage } from './language.ts';
@@ -171,6 +172,9 @@ interface FakeVoice {
   readonly pieces?: number;
 }
 
+/** A fake voice's audio is its text as 16-bit mono samples, at 100 a second: 5 ms a byte. */
+const FAKE_SAMPLE_RATE = 100;
+
 /** What a fake voice gives for the text: its audio in pieces, in order, or why it cannot speak. */
 function* speakAsAFakeVoice(voice: FakeVoice, text: string): Generator<SpeechPiece> {
   if (voice.error instanceof Error) {
@@ -180,11 +184,16 @@ function* speakAsAFakeVoice(voice: FakeVoice, text: string): Generator<SpeechPie
     yield { ok: false, error: voice.error };
     return;
   }
-  const audio = new TextEncoder().encode(text);
+  const audio = encodeWav(new TextEncoder().encode(text), FAKE_SAMPLE_RATE);
   const size = Math.ceil(audio.length / (voice.pieces ?? 1));
   for (let start = 0; start < audio.length; start += size) {
     yield { ok: true, bytes: audio.subarray(start, start + size) };
   }
+}
+
+/** The text that a fake voice's WAV holds. */
+function hearText(wav: Uint8Array): string {
+  return new TextDecoder().decode(wav.subarray(WAV_HEADER_BYTES));
 }
 
 interface RobotScript {
@@ -254,7 +263,7 @@ function setUp(script: Script = {}): Beni {
   };
   const speaker = {
     play: (wav: Uint8Array): Promise<Playback> => {
-      beni.played.push(new TextDecoder().decode(wav));
+      beni.played.push(hearText(wav));
       clock.advance(script.durations?.playback ?? 0);
       if (script.playbackError !== undefined) {
         return Promise.resolve({ ok: false, error: script.playbackError });
@@ -300,7 +309,7 @@ function setUp(script: Script = {}): Beni {
       if (!audio.ok) {
         return { ok: false, error: 'HTTP status server error (500 Internal Server Error)' };
       }
-      beni.played.push(new TextDecoder().decode(audio.wav));
+      beni.played.push(hearText(audio.wav));
       clock.advance(script.durations?.playback ?? 0);
       return { ok: true };
     },
