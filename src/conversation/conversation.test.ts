@@ -235,8 +235,12 @@ function hearText(wav: Uint8Array): string {
   return new TextDecoder().decode(wav.subarray(WAV_HEADER_BYTES));
 }
 
-/** What the Mac's speaker got: so much audio at a clock time, then how the playback ended. */
+/**
+ * What the Mac's speaker got: its start, so much audio at a clock time, then how the playback
+ * ended.
+ */
 type SpeakerEvent =
+  | { readonly startedAtMs: number }
   | { readonly audioMs: number; readonly atMs: number }
   | 'finished'
   | { readonly stoppedAtMs: number };
@@ -312,6 +316,7 @@ function setUp(script: Script = {}): Beni {
   const speaker: Speaker = {
     start: (): PlayingAudio => {
       const received: Uint8Array[] = [];
+      beni.speaker.push({ startedAtMs: clock.now() });
       return {
         write: (piece: Uint8Array): void => {
           const before = Math.max(0, Buffer.concat(received).length - WAV_HEADER_BYTES);
@@ -1384,7 +1389,15 @@ describe('the voice chain', () => {
 
     await askAQuestion(beni);
 
-    expect(beni.speaker).toEqual([{ audioMs: 60, atMs: 0 }, 'finished']);
+    expect(beni.speaker).toEqual([{ startedAtMs: 0 }, { audioMs: 60, atMs: 0 }, 'finished']);
+  });
+
+  it('starts the speaker with the request, before the voice gives any audio', async () => {
+    const beni = setUp({ voices: [{ name: 'gradium', steps: [{ atMs: 100, audioMs: 300 }] }] });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([{ startedAtMs: 0 }, { audioMs: 300, atMs: 100 }, 'finished']);
   });
 
   it('starts playing once 0.25 s of audio has come, and plays the rest as it comes', async () => {
@@ -1405,6 +1418,7 @@ describe('the voice chain', () => {
     await askAQuestion(beni);
 
     expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
       { audioMs: 300, atMs: 300 },
       { audioMs: 900, atMs: 400 },
       'finished',
@@ -1430,11 +1444,11 @@ describe('the voice chain', () => {
 
     await askAQuestion(beni);
 
-    expect(beni.speaker).toEqual([{ audioMs: 200, atMs: 200 }, 'finished']);
+    expect(beni.speaker).toEqual([{ startedAtMs: 0 }, { audioMs: 200, atMs: 200 }, 'finished']);
     expect(timingsOf(beni)?.firstAudioMs).toBe(200);
   });
 
-  it('has the next voice speak when one fails before 0.25 s of its audio has come', async () => {
+  it('stops the speaker unheard when a voice fails before 0.25 s, and starts one for the next', async () => {
     const beni = setUp({
       voices: [
         {
@@ -1452,7 +1466,13 @@ describe('the voice chain', () => {
 
     expect(beni.voicesAsked).toEqual(['gradium', 'say']);
     expect(beni.played).toEqual(['Bonjour Beni']);
-    expect(beni.speaker).toEqual([{ audioMs: 60, atMs: 2_400 }, 'finished']);
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      { stoppedAtMs: 2_100 },
+      { startedAtMs: 2_100 },
+      { audioMs: 60, atMs: 2_400 },
+      'finished',
+    ]);
     expect(problemsOf(beni)).toEqual([
       { type: 'problem', stage: 'synthesis', message: 'gradium: Gradium sent nothing for 2 s' },
     ]);
@@ -1496,7 +1516,11 @@ describe('the voice chain', () => {
     await askAQuestion(beni);
 
     expect(beni.voicesAsked).toEqual(['gradium']);
-    expect(beni.speaker).toEqual([{ audioMs: 300, atMs: 100 }, { stoppedAtMs: 2_100 }]);
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      { audioMs: 300, atMs: 100 },
+      { stoppedAtMs: 2_100 },
+    ]);
     expect(beni.shown).toContainEqual({ type: 'answer', text: 'Bonjour Beni' });
     expect(problemsOf(beni)).toEqual([
       {
