@@ -19,7 +19,7 @@ function showTimings(
       thinkingMs: 650,
       tools,
       synthesis,
-      firstAudioMs: synthesis.some((attempt) => attempt.succeeded) ? 11_420 : null,
+      firstAudioMs: synthesis.some((attempt) => attempt.outcome !== 'failed') ? 11_420 : null,
     },
   });
   return String(output.read());
@@ -27,7 +27,7 @@ function showTimings(
 
 describe('the timings line', () => {
   it('times each stage, with the voice that spoke', () => {
-    expect(showTimings([{ voice: 'gradium', durationMs: 2300, succeeded: true }])).toBe(
+    expect(showTimings([{ voice: 'gradium', durationMs: 2300, outcome: 'spoke' }])).toBe(
       'recording 2.50 s · transcription 0.42 s · thinking 0.65 s · synthesis gradium 2.30 s · ' +
         'first audio 11.42 s\n',
     );
@@ -35,8 +35,8 @@ describe('the timings line', () => {
 
   it('shows the voices that failed before the one that spoke', () => {
     const line = showTimings([
-      { voice: 'gradium', durationMs: 10_000, succeeded: false },
-      { voice: 'say', durationMs: 310, succeeded: true },
+      { voice: 'gradium', durationMs: 10_000, outcome: 'failed' },
+      { voice: 'say', durationMs: 310, outcome: 'spoke' },
     ]);
 
     expect(line).toContain('· synthesis gradium failed 10.00 s, say 0.31 s ·');
@@ -44,8 +44,8 @@ describe('the timings line', () => {
 
   it('shows every voice failing, and no synthesis when none was asked', () => {
     const failed = showTimings([
-      { voice: 'gradium', durationMs: 120, succeeded: false },
-      { voice: 'say', durationMs: 30, succeeded: false },
+      { voice: 'gradium', durationMs: 120, outcome: 'failed' },
+      { voice: 'say', durationMs: 30, outcome: 'failed' },
     ]);
     const unasked = showTimings([]);
 
@@ -55,9 +55,15 @@ describe('the timings line', () => {
     expect(unasked).toContain('· synthesis n/a ·');
   });
 
+  it('shows a voice cut once Beni had begun to speak with it', () => {
+    const line = showTimings([{ voice: 'gradium', durationMs: 4_200, outcome: 'cut' }]);
+
+    expect(line).toContain('· synthesis gradium cut 4.20 s · first audio 11.42 s');
+  });
+
   it('shows the tools called while thinking, refused and failed ones too', () => {
     const line = showTimings(
-      [{ voice: 'gradium', durationMs: 2300, succeeded: true }],
+      [{ voice: 'gradium', durationMs: 2300, outcome: 'spoke' }],
       [
         { tool: 'twake-dav__get_todays_schedule', durationMs: 250, outcome: 'succeeded' },
         { tool: 'twake-dav__create_event', durationMs: 0, outcome: 'refused' },

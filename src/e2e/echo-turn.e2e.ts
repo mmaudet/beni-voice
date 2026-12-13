@@ -77,7 +77,7 @@ describe.each(QUESTIONS)(
         });
         const said = await fetchSaidQuestion(voice, question, language);
         const speaker = makeFfplaySpeaker({ signal: session.signal });
-        const played: number[] = [];
+        let playbacks = 0;
         const shown: TurnEvent[] = [];
         const logs = makeCapturedLogs();
         const conversation = new Conversation(
@@ -93,9 +93,9 @@ describe.each(QUESTIONS)(
             output: {
               kind: 'mac',
               speaker: {
-                play: (wav) => {
-                  played.push(wav.length);
-                  return speaker.play(wav);
+                start: () => {
+                  playbacks += 1;
+                  return speaker.start();
                 },
               },
             },
@@ -119,7 +119,7 @@ describe.each(QUESTIONS)(
         expect(heard).not.toMatch(PRIMER_WORD);
         expect(textsOf(shown, 'answer')).toEqual([heard]);
         expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
-        expect(played).toHaveLength(1);
+        expect(playbacks).toBe(1);
         const timings = shown.find((event) => event.type === 'timings');
         expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
         expect(logs.text).toContain('"event":"turn"');

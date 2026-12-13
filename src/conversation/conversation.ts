@@ -1,3 +1,4 @@
+import { computeWavAudioMs, isPlayableWav } from '../audio/wav.ts';
 import { describeError } from '../errors.ts';
 import { hasWords } from '../text.ts';
 import { computeDurationMs, computeTotalMs } from './durations.ts';
@@ -13,6 +14,7 @@ import type {
   Logger,
   OutputTarget,
   Phase,
+  PlayingAudio,
   Recorder,
   Recording,
   RobotBody,
@@ -26,7 +28,7 @@ import type {
   TurnTimings,
   VoiceProvider,
 } from './ports.ts';
-import { gatherSpeech } from './speech.ts';
+import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO } from './speech.ts';
 
 export interface ConversationPorts {
   readonly clock: Clock;
@@ -81,6 +83,44 @@ interface Spoken {
 }
 
 const NOTHING_SPOKEN: Spoken = { attempts: [], firstAudioAt: null };
+
+/**
+ * How much of a voice's audio comes before Beni plays it on the Mac. It absorbs the start of
+ * Gradium's stream, which can run up to 0.1 s behind real time.
+ */
+const PLAYBACK_START_MS = 250;
+
+/** A voice's audio playing on the Mac, and when its first samples went to the speaker. */
+interface Playing {
+  readonly audio: PlayingAudio;
+  readonly firstAudioAt: number;
+}
+
+/**
+ * How a voice's audio ended on the Mac: whole, and still playing; failed, before Beni spoke with
+ * it; or cut, once Beni had begun to.
+ */
+type StreamEnd =
+  | { readonly kind: 'whole'; readonly playing: Playing }
+  | { readonly kind: 'failed'; readonly error: string }
+  | { readonly kind: 'cut'; readonly error: string; readonly playing: Playing };
+
+/** How a voice of the chain did on the Mac. */
+interface VoicePlayed {
+  readonly attempt: SynthesisAttempt;
+  readonly firstAudioAt: number | null;
+}
+
+/** Whether Beni spoke with the voice: all of its audio, or until it was cut. */
+function isHeard(attempt: SynthesisAttempt): boolean {
+  switch (attempt.outcome) {
+    case 'spoke':
+    case 'cut':
+      return true;
+    case 'failed':
+      return false;
+  }
+}
 
 /**
  * The robot's LEDs in each phase: blue while listening, amber from the end of the question until
@@ -252,7 +292,7 @@ export class Conversation {
               .map(({ tool, outcome }) => (outcome === 'succeeded' ? tool : `${tool} ${outcome}`))
               .join(', '),
       toolsMs: computeTotalMs(tools),
-      voice: attempts.find((attempt) => attempt.succeeded)?.voice ?? null,
+      voice: attempts.find(isHeard)?.voice ?? null,
       synthesisMs: computeTotalMs(attempts),
       firstAudioMs: timings.firstAudioMs,
     });
@@ -311,19 +351,102 @@ export class Conversation {
     return { text: transcription.text.trim(), transcriptionMs };
   }
 
-  /** Synthesizes the answer and plays it; with no voice left, the answer stays in the terminal. */
+  /** Has each voice of the chain speak the answer in turn, until one is heard, if any is. */
   async #speakOnTheMac(text: string, speaker: Speaker): Promise<Spoken> {
-    const { wav, attempts } = await this.#synthesize(text);
-    if (wav === null) {
-      return { attempts, firstAudioAt: null };
+    const attempts: SynthesisAttempt[] = [];
+    for (const voice of this.#ports.voices) {
+      const played = await this.#playTheVoice(voice, text, speaker);
+      attempts.push(played.attempt);
+      if (isHeard(played.attempt)) {
+        return { attempts, firstAudioAt: played.firstAudioAt };
+      }
     }
-    const firstAudioAt = this.#ports.clock.now();
-    const playback = await speaker.play(wav);
-    if (!playback.ok) {
-      this.#reportProblem('playback', playback.error);
-      return { attempts, firstAudioAt: null };
+    return { attempts, firstAudioAt: null };
+  }
+
+  /**
+   * Plays the voice's audio as it comes. A failure before Beni speaks with it leaves the answer to
+   * the next voice, and one after that cuts Beni's voice.
+   */
+  async #playTheVoice(voice: VoiceProvider, text: string, speaker: Speaker): Promise<VoicePlayed> {
+    const { clock } = this.#ports;
+    const askedAt = clock.now();
+    const end = await this.#streamTheVoice(voice, text, speaker);
+    const endedAt = clock.now();
+    const durationMs = computeDurationMs(askedAt, endedAt);
+    const makeAttempt = (outcome: SynthesisAttempt['outcome']): SynthesisAttempt => ({
+      voice: voice.name,
+      durationMs,
+      outcome,
+    });
+    switch (end.kind) {
+      case 'failed':
+        this.#reportProblem('synthesis', `${voice.name}: ${end.error}`);
+        return { attempt: makeAttempt('failed'), firstAudioAt: null };
+      case 'cut': {
+        const { audio, firstAudioAt } = end.playing;
+        await audio.stop();
+        this.#reportProblem(
+          'synthesis',
+          `Beni's voice was cut, as ${voice.name} failed: ${end.error}`,
+        );
+        this.#ports.logger.warn('voice_cut', {
+          voice: voice.name,
+          synthesisMs: durationMs,
+          cutAfterMs: computeDurationMs(firstAudioAt, endedAt),
+          reason: end.error,
+        });
+        return { attempt: makeAttempt('cut'), firstAudioAt };
+      }
+      case 'whole': {
+        const { audio, firstAudioAt } = end.playing;
+        const playback = await audio.finish();
+        if (!playback.ok) {
+          this.#reportProblem('playback', playback.error);
+          return { attempt: makeAttempt('spoke'), firstAudioAt: null };
+        }
+        return { attempt: makeAttempt('spoke'), firstAudioAt };
+      }
     }
-    return { attempts, firstAudioAt };
+  }
+
+  /**
+   * Hands the voice's audio to the speaker as it comes, from the moment PLAYBACK_START_MS of it has
+   * come, or once the voice is done if it gave less.
+   */
+  async #streamTheVoice(voice: VoiceProvider, text: string, speaker: Speaker): Promise<StreamEnd> {
+    const waiting: Uint8Array[] = [];
+    let playing: Playing | null = null;
+    for await (const piece of askForSpeech(voice, text, this.#settings.language)) {
+      if (!piece.ok) {
+        return playing === null
+          ? { kind: 'failed', error: piece.error }
+          : { kind: 'cut', error: piece.error, playing };
+      }
+      if (playing !== null) {
+        playing.audio.write(piece.bytes);
+        continue;
+      }
+      waiting.push(piece.bytes);
+      if (computeWavAudioMs(joinPieces(waiting)) >= PLAYBACK_START_MS) {
+        playing = this.#startPlaying(speaker, waiting);
+      }
+    }
+    if (playing !== null) {
+      return { kind: 'whole', playing };
+    }
+    return isPlayableWav(joinPieces(waiting))
+      ? { kind: 'whole', playing: this.#startPlaying(speaker, waiting) }
+      : { kind: 'failed', error: NO_AUDIO };
+  }
+
+  /** Beni speaks with the voice from now on: the audio that waited goes to a new speaker. */
+  #startPlaying(speaker: Speaker, waiting: readonly Uint8Array[]): Playing {
+    const audio = speaker.start();
+    for (const piece of waiting) {
+      audio.write(piece);
+    }
+    return { audio, firstAudioAt: this.#ports.clock.now() };
   }
 
   /**
@@ -408,27 +531,15 @@ export class Conversation {
     const attempts: SynthesisAttempt[] = [];
     for (const voice of this.#ports.voices) {
       const started = this.#ports.clock.now();
-      const speech = await this.#askTheVoice(voice, text);
+      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language));
       const durationMs = computeDurationMs(started, this.#ports.clock.now());
-      attempts.push({ voice: voice.name, durationMs, succeeded: speech.ok });
+      attempts.push({ voice: voice.name, durationMs, outcome: speech.ok ? 'spoke' : 'failed' });
       if (speech.ok) {
         return { wav: speech.wav, attempts };
       }
       this.#reportProblem('synthesis', `${voice.name}: ${speech.error}`);
     }
     return { wav: null, attempts };
-  }
-
-  /**
-   * Gathers the voice's audio whole. A voice that throws breaks its contract, but the next voice
-   * must still get its turn.
-   */
-  async #askTheVoice(voice: VoiceProvider, text: string): Promise<Synthesis> {
-    try {
-      return await gatherSpeech(voice.synthesize(text, this.#settings.language));
-    } catch (error: unknown) {
-      return { ok: false, error: describeError(error) };
-    }
   }
 
   /**

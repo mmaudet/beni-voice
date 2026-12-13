@@ -8,9 +8,14 @@ export type Stage = 'recording' | 'transcription' | 'thinking' | 'synthesis' | '
 export interface SynthesisAttempt {
   /** The provider's name, such as gradium or say. */
   readonly voice: string;
+  /** From the request to the voice's last piece, or to its failure. */
   readonly durationMs: number;
-  /** Whether it returned audio; the first one that does speaks the answer. */
-  readonly succeeded: boolean;
+  /**
+   * spoke: it gave all of its audio, and the first voice that does speaks the answer. failed: it
+   * failed before any of its audio played, so the next voice was asked. cut: it failed once its
+   * audio had begun to play, which stopped Beni's voice.
+   */
+  readonly outcome: 'spoke' | 'failed' | 'cut';
 }
 
 export interface TurnTimings {
@@ -23,8 +28,8 @@ export interface TurnTimings {
   /** Each voice of the chain asked for the answer's audio, in order; empty when none was. */
   readonly synthesis: readonly SynthesisAttempt[];
   /**
-   * From the end of the recording to the moment the answer's audio is handed to the speaker, or
-   * to the robot's daemon; null when nothing was played.
+   * From the end of the recording to the moment the answer's first samples are handed to the
+   * speaker, or its whole audio to the robot's daemon; null when nothing was played.
    */
   readonly firstAudioMs: number | null;
 }
@@ -184,8 +189,21 @@ export interface VoiceProvider {
 export type Playback = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 export interface Speaker {
-  /** Plays WAV audio and resolves once it has played. */
-  play(wav: Uint8Array): Promise<Playback>;
+  /** Starts playing a WAV that comes in pieces, the first of which holds its header. */
+  start(): PlayingAudio;
+}
+
+/** A WAV playing as its pieces come. */
+export interface PlayingAudio {
+  /**
+   * Hands on the next piece, which the player keeps until it plays it, so there is nothing to wait
+   * for: a failure to play shows in the result of finish.
+   */
+  write(piece: Uint8Array): void;
+  /** Says that the WAV is whole, and resolves once all of it has played. */
+  finish(): Promise<Playback>;
+  /** Stops the playback where it is. The turn could do nothing with a failure to stop. */
+  stop(): Promise<void>;
 }
 
 /** How a command to the robot's body went. */

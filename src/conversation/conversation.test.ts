@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
 import type { SessionLanguage } from './language.ts';
@@ -13,9 +14,11 @@ import type {
   LogFields,
   OutputTarget,
   Playback,
+  PlayingAudio,
   ReasoningEffort,
   RecordedAudio,
   RecorderStart,
+  Speaker,
   SpeechPiece,
   SpeechSwayReading,
   ToolCall,
@@ -169,10 +172,28 @@ interface FakeVoice {
   readonly durationMs?: number;
   /** How many pieces it gives its audio in, in order; one by default. */
   readonly pieces?: number;
+  /** Its audio as timed steps, in place of the text it was given. */
+  readonly steps?: readonly FakeStep[];
 }
 
+/**
+ * A step of a fake voice, so long after the request: a piece with so many milliseconds of silence,
+ * the first one with the header, or the failure that ends the voice.
+ */
+type FakeStep =
+  | { readonly atMs: number; readonly audioMs: number }
+  | { readonly atMs: number; readonly error: string };
+
+/** A fake voice's audio is its text as 16-bit mono samples, at 100 a second: 5 ms a byte. */
+const FAKE_SAMPLE_RATE = 100;
+const FAKE_MS_PER_BYTE = 5;
+
 /** What a fake voice gives for the text: its audio in pieces, in order, or why it cannot speak. */
-function* speakAsAFakeVoice(voice: FakeVoice, text: string): Generator<SpeechPiece> {
+function* speakAsAFakeVoice(
+  voice: FakeVoice,
+  text: string,
+  clock: FakeClock,
+): Generator<SpeechPiece> {
   if (voice.error instanceof Error) {
     throw voice.error;
   }
@@ -180,12 +201,45 @@ function* speakAsAFakeVoice(voice: FakeVoice, text: string): Generator<SpeechPie
     yield { ok: false, error: voice.error };
     return;
   }
-  const audio = new TextEncoder().encode(text);
+  if (voice.steps !== undefined) {
+    yield* takeFakeSteps(voice.steps, clock);
+    return;
+  }
+  const audio = encodeWav(new TextEncoder().encode(text), FAKE_SAMPLE_RATE);
   const size = Math.ceil(audio.length / (voice.pieces ?? 1));
   for (let start = 0; start < audio.length; start += size) {
     yield { ok: true, bytes: audio.subarray(start, start + size) };
   }
 }
+
+/** Gives each step once the clock has moved on to its time, as the voice's reader asks for it. */
+function* takeFakeSteps(steps: readonly FakeStep[], clock: FakeClock): Generator<SpeechPiece> {
+  const askedAt = clock.now();
+  const audioMs = steps.reduce((total, step) => total + ('audioMs' in step ? step.audioMs : 0), 0);
+  const wav = encodeWav(new Uint8Array(audioMs / FAKE_MS_PER_BYTE), FAKE_SAMPLE_RATE);
+  let sent = 0;
+  for (const step of steps) {
+    clock.advance(askedAt + step.atMs - clock.now());
+    if ('error' in step) {
+      yield { ok: false, error: step.error };
+      return;
+    }
+    const end = Math.max(sent, WAV_HEADER_BYTES) + step.audioMs / FAKE_MS_PER_BYTE;
+    yield { ok: true, bytes: wav.subarray(sent, end) };
+    sent = end;
+  }
+}
+
+/** The text that a fake voice's WAV holds. */
+function hearText(wav: Uint8Array): string {
+  return new TextDecoder().decode(wav.subarray(WAV_HEADER_BYTES));
+}
+
+/** What the Mac's speaker got: so much audio at a clock time, then how the playback ended. */
+type SpeakerEvent =
+  | { readonly audioMs: number; readonly atMs: number }
+  | 'finished'
+  | { readonly stoppedAtMs: number };
 
 interface RobotScript {
   /** What the daemon reads back once asked to keep the body still; 'unreadable' fails the read. */
@@ -225,6 +279,8 @@ interface Beni {
   readonly voicesAsked: string[];
   /** What was heard, on the Mac's speaker or through the robot. */
   readonly played: string[];
+  /** What the Mac's speaker got, playback after playback. */
+  readonly speaker: SpeakerEvent[];
   /** What Beni asked the robot to say. */
   readonly said: string[];
   /** The phases shown and the commands to the robot's body, in order. */
@@ -247,19 +303,43 @@ function setUp(script: Script = {}): Beni {
     synthesized: [],
     voicesAsked: [],
     played: [],
+    speaker: [],
     said: [],
     timeline: [],
     shown: [],
     logs: [],
   };
-  const speaker = {
-    play: (wav: Uint8Array): Promise<Playback> => {
-      beni.played.push(new TextDecoder().decode(wav));
-      clock.advance(script.durations?.playback ?? 0);
-      if (script.playbackError !== undefined) {
-        return Promise.resolve({ ok: false, error: script.playbackError });
-      }
-      return Promise.resolve({ ok: true });
+  const speaker: Speaker = {
+    start: (): PlayingAudio => {
+      const received: Uint8Array[] = [];
+      return {
+        write: (piece: Uint8Array): void => {
+          const before = Math.max(0, Buffer.concat(received).length - WAV_HEADER_BYTES);
+          received.push(piece);
+          const after = Math.max(0, Buffer.concat(received).length - WAV_HEADER_BYTES);
+          const audioMs = (after - before) * FAKE_MS_PER_BYTE;
+          const atMs = clock.now();
+          const last = beni.speaker.at(-1);
+          if (typeof last === 'object' && 'atMs' in last && last.atMs === atMs) {
+            beni.speaker[beni.speaker.length - 1] = { audioMs: last.audioMs + audioMs, atMs };
+          } else {
+            beni.speaker.push({ audioMs, atMs });
+          }
+        },
+        finish: (): Promise<Playback> => {
+          beni.speaker.push('finished');
+          beni.played.push(hearText(Buffer.concat(received)));
+          clock.advance(script.durations?.playback ?? 0);
+          if (script.playbackError !== undefined) {
+            return Promise.resolve({ ok: false, error: script.playbackError });
+          }
+          return Promise.resolve({ ok: true });
+        },
+        stop: (): Promise<void> => {
+          beni.speaker.push({ stoppedAtMs: clock.now() });
+          return Promise.resolve();
+        },
+      };
     },
   };
   const robot = script.robot ?? {};
@@ -300,7 +380,7 @@ function setUp(script: Script = {}): Beni {
       if (!audio.ok) {
         return { ok: false, error: 'HTTP status server error (500 Internal Server Error)' };
       }
-      beni.played.push(new TextDecoder().decode(audio.wav));
+      beni.played.push(hearText(audio.wav));
       clock.advance(script.durations?.playback ?? 0);
       return { ok: true };
     },
@@ -393,7 +473,7 @@ function setUp(script: Script = {}): Beni {
           beni.voicesAsked.push(voice.name);
           beni.synthesized.push({ text, language });
           clock.advance(voice.durationMs ?? script.durations?.synthesis ?? 0);
-          return ReadableStream.from(speakAsAFakeVoice(voice, text));
+          return ReadableStream.from(speakAsAFakeVoice(voice, text, clock));
         },
       })),
       output,
@@ -843,7 +923,7 @@ describe('stage timings', () => {
         transcriptionMs: 420,
         thinkingMs: 650,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: 1420,
       },
     });
@@ -865,7 +945,7 @@ describe('stage timings', () => {
         transcriptionMs: 420,
         thinkingMs: 650,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: 1421,
       },
     });
@@ -934,7 +1014,7 @@ describe('a speaker that cannot play', () => {
         transcriptionMs: 420,
         thinkingMs: 0,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: null,
       },
     });
@@ -974,7 +1054,7 @@ describe('keeping the transcription service warm', () => {
         transcriptionMs: 420,
         thinkingMs: 0,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: 730,
       },
     });
@@ -1126,7 +1206,7 @@ describe('the robot output target', () => {
         transcriptionMs: 420,
         thinkingMs: 650,
         tools: [],
-        synthesis: [{ voice: 'fake voice', durationMs: 310, succeeded: true }],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         firstAudioMs: 1420,
       },
     });
@@ -1248,7 +1328,7 @@ describe('the voice chain', () => {
     expect(beni.played).toEqual(['Bonjour Beni']);
     expect(problemsOf(beni)).toEqual([]);
     expect(timingsOf(beni)?.synthesis).toEqual([
-      { voice: 'gradium', durationMs: 2300, succeeded: true },
+      { voice: 'gradium', durationMs: 2300, outcome: 'spoke' },
     ]);
   });
 
@@ -1281,8 +1361,8 @@ describe('the voice chain', () => {
       thinkingMs: 0,
       tools: [],
       synthesis: [
-        { voice: 'gradium', durationMs: 10_000, succeeded: false },
-        { voice: 'say', durationMs: 300, succeeded: true },
+        { voice: 'gradium', durationMs: 10_000, outcome: 'failed' },
+        { voice: 'say', durationMs: 300, outcome: 'spoke' },
       ],
       firstAudioMs: 10_300,
     });
@@ -1298,6 +1378,172 @@ describe('the voice chain', () => {
       expect(beni.played).toEqual(['Bonjour Beni']);
     },
   );
+
+  it("hands the voice's audio to the Mac's speaker, then says that it is whole", async () => {
+    const beni = setUp({ voices: [{ name: 'gradium', pieces: 3 }] });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([{ audioMs: 60, atMs: 0 }, 'finished']);
+  });
+
+  it('starts playing once 0.25 s of audio has come, and plays the rest as it comes', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 100 },
+            { atMs: 200, audioMs: 100 },
+            { atMs: 300, audioMs: 100 },
+            { atMs: 400, audioMs: 900 },
+          ],
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([
+      { audioMs: 300, atMs: 300 },
+      { audioMs: 900, atMs: 400 },
+      'finished',
+    ]);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'gradium', durationMs: 400, outcome: 'spoke' },
+    ]);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(300);
+  });
+
+  it('plays an audio shorter than 0.25 s once the voice is done', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 100 },
+            { atMs: 200, audioMs: 100 },
+          ],
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([{ audioMs: 200, atMs: 200 }, 'finished']);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(200);
+  });
+
+  it('has the next voice speak when one fails before 0.25 s of its audio has come', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 100 },
+            { atMs: 2_100, error: 'Gradium sent nothing for 2 s' },
+          ],
+        },
+        { name: 'say', durationMs: 300 },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.voicesAsked).toEqual(['gradium', 'say']);
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(beni.speaker).toEqual([{ audioMs: 60, atMs: 2_400 }, 'finished']);
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'synthesis', message: 'gradium: Gradium sent nothing for 2 s' },
+    ]);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'gradium', durationMs: 2_100, outcome: 'failed' },
+      { voice: 'say', durationMs: 300, outcome: 'spoke' },
+    ]);
+  });
+
+  it.each(['mac', 'robot'] as const)(
+    'has the next voice speak on the %s when one ends without any samples',
+    async (output) => {
+      const beni = setUp({
+        output,
+        voices: [{ name: 'gradium', steps: [{ atMs: 100, audioMs: 0 }] }, { name: 'say' }],
+      });
+
+      await askAQuestion(beni);
+
+      expect(beni.played).toEqual(['Bonjour Beni']);
+      expect(problemsOf(beni)).toEqual([
+        { type: 'problem', stage: 'synthesis', message: 'gradium: gave no audio' },
+      ]);
+    },
+  );
+
+  it("cuts Beni's voice when it fails once it has begun to play, and asks no other", async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 300 },
+            { atMs: 2_100, error: 'Gradium sent nothing for 2 s' },
+          ],
+        },
+        { name: 'say' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.voicesAsked).toEqual(['gradium']);
+    expect(beni.speaker).toEqual([{ audioMs: 300, atMs: 100 }, { stoppedAtMs: 2_100 }]);
+    expect(beni.shown).toContainEqual({ type: 'answer', text: 'Bonjour Beni' });
+    expect(problemsOf(beni)).toEqual([
+      {
+        type: 'problem',
+        stage: 'synthesis',
+        message: "Beni's voice was cut, as gradium failed: Gradium sent nothing for 2 s",
+      },
+    ]);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'gradium', durationMs: 2_100, outcome: 'cut' },
+    ]);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(100);
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'voice_cut',
+      fields: {
+        voice: 'gradium',
+        synthesisMs: 2_100,
+        cutAfterMs: 2_000,
+        reason: 'Gradium sent nothing for 2 s',
+      },
+    });
+  });
+
+  it("gives the robot's daemon say's audio when Gradium fails after its first samples", async () => {
+    const beni = setUp({
+      output: 'robot',
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 300 },
+            { atMs: 2_100, error: 'Gradium sent nothing for 2 s' },
+          ],
+        },
+        { name: 'say', durationMs: 300 },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'gradium', durationMs: 2_100, outcome: 'failed' },
+      { voice: 'say', durationMs: 300, outcome: 'spoke' },
+    ]);
+  });
 
   it('counts a voice that throws as one that failed', async () => {
     const beni = setUp({
@@ -1338,8 +1584,8 @@ describe('the voice chain', () => {
       thinkingMs: 0,
       tools: [],
       synthesis: [
-        { voice: 'gradium', durationMs: 120, succeeded: false },
-        { voice: 'say', durationMs: 30, succeeded: false },
+        { voice: 'gradium', durationMs: 120, outcome: 'failed' },
+        { voice: 'say', durationMs: 30, outcome: 'failed' },
       ],
       firstAudioMs: null,
     });
@@ -1360,8 +1606,8 @@ describe('the voice chain', () => {
     expect(beni.said).toEqual(['Bonjour Beni']);
     expect(beni.played).toEqual(['Bonjour Beni']);
     expect(timingsOf(beni)?.synthesis).toEqual([
-      { voice: 'gradium', durationMs: 200, succeeded: false },
-      { voice: 'say', durationMs: 300, succeeded: true },
+      { voice: 'gradium', durationMs: 200, outcome: 'failed' },
+      { voice: 'say', durationMs: 300, outcome: 'spoke' },
     ]);
   });
 });

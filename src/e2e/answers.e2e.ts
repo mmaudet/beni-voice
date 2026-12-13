@@ -20,6 +20,7 @@ import {
   makeReplayRecorder,
   makeTestChatModel,
   makeTestTempDir,
+  SILENT_SPEAKER,
   textsOf,
 } from './support.ts';
 
@@ -170,7 +171,7 @@ async function fetchAnsweredSession(
         }),
         brain: makeChatBrain(makeTestChatModel(config, apiKey), language, NO_TOOLS, SYSTEM_CLOCK),
         voices: [voice],
-        output: { kind: 'mac', speaker: { play: () => Promise.resolve({ ok: true }) } },
+        output: { kind: 'mac', speaker: SILENT_SPEAKER },
         display: {
           show: (event) => {
             shown.push(event);

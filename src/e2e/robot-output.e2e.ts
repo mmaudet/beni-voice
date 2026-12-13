@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { makeDaemonBody } from '../adapters/daemon-body.ts';
-import { makeGradiumVoice } from '../adapters/gradium-voice.ts';
+import { type GradiumLimits, makeGradiumVoice } from '../adapters/gradium-voice.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
@@ -77,7 +77,11 @@ const RESUME_SHOWN_MS = 2_000;
 const TEST_OPERATOR = { by: 'beni-voice-e2e' };
 
 /** What beni-voice gives Gradium, so that the daemon, which waits 15 s, gets the audio in time. */
-const GRADIUM_TIMEOUT_MS = 10_000;
+const GRADIUM_LIMITS: GradiumLimits = {
+  firstSamplesLimitMs: 2_000,
+  pieceGapLimitMs: 2_000,
+  wholeLimitMs: 10_000,
+};
 
 interface RecordedRequest {
   /** The method and path, such as "POST /api/safety". */
@@ -163,7 +167,7 @@ describe('the robot output, against the mock daemon', () => {
     ]);
     const timings = shown.find((event) => event.type === 'timings');
     expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
-      { voice: 'say', durationMs: expect.any(Number) as number, succeeded: true },
+      { voice: 'say', durationMs: expect.any(Number) as number, outcome: 'spoke' },
     ]);
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
     expect(await fetchDigest()).toMatchObject({
@@ -190,7 +194,7 @@ describe('the robot output, against the mock daemon', () => {
         url: config.voices.gradiumUrl,
         apiKey: gradiumKey,
         voices: config.voices.gradium,
-        timeoutMs: GRADIUM_TIMEOUT_MS,
+        ...GRADIUM_LIMITS,
         signal,
       }),
     );
@@ -199,7 +203,7 @@ describe('the robot output, against the mock daemon', () => {
     expect(ttsProxy.requests).toHaveLength(1);
     const timings = shown.find((event) => event.type === 'timings');
     expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
-      { voice: 'gradium', durationMs: expect.any(Number) as number, succeeded: true },
+      { voice: 'gradium', durationMs: expect.any(Number) as number, outcome: 'spoke' },
     ]);
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
   });

@@ -10,7 +10,13 @@ import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
-import { ECHO_BRAIN, fetchTestConfig, makeReplayRecorder, makeTestTempDir } from './support.ts';
+import {
+  ECHO_BRAIN,
+  fetchTestConfig,
+  makeReplayRecorder,
+  makeTestTempDir,
+  SILENT_SPEAKER,
+} from './support.ts';
 
 // The latency of questions asked after a pause, against the real transcription service. The
 // transcription time runs from the end of the recording to the transcript.
@@ -72,7 +78,7 @@ describe('questions asked after a pause', () => {
             transcriber,
             brain: ECHO_BRAIN,
             voices: [],
-            output: { kind: 'mac', speaker: { play: () => Promise.resolve({ ok: true }) } },
+            output: { kind: 'mac', speaker: SILENT_SPEAKER },
             display: {
               show: (event) => {
                 shown.push(event);

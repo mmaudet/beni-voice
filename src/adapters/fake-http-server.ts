@@ -4,6 +4,7 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 /** A request the fake server received. */
 export interface RecordedRequest {
@@ -13,13 +14,26 @@ export interface RecordedRequest {
   readonly body: unknown;
 }
 
+/** A piece of a streamed body, sent once so many milliseconds have passed since the one before. */
+export interface FakePiece {
+  readonly afterMs: number;
+  readonly bytes: Uint8Array;
+}
+
 /**
  * What the fake server answers every request with: a status and a JSON body, raw bytes of a
- * content type, or nothing at all.
+ * content type, a body streamed in timed pieces, or nothing at all. A streamed body that ends with
+ * 'drop' loses its connection after its last piece, as a stream cut short does.
  */
 export type FakeAnswer =
   | { readonly status: number; readonly body: unknown }
   | { readonly status: number; readonly bytes: Uint8Array; readonly contentType: string }
+  | {
+      readonly status: number;
+      readonly pieces: readonly FakePiece[];
+      readonly contentType: string;
+      readonly end?: 'drop';
+    }
   | 'no answer';
 
 /** An HTTP server for the adapter tests, in place of a daemon, a service or an API. */
@@ -121,6 +135,19 @@ async function sendAnswer(
   if ('bytes' in answer) {
     response.writeHead(answer.status, { 'Content-Type': answer.contentType });
     response.end(answer.bytes);
+    return;
+  }
+  if ('pieces' in answer) {
+    response.writeHead(answer.status, { 'Content-Type': answer.contentType });
+    for (const piece of answer.pieces) {
+      await sleep(piece.afterMs);
+      response.write(piece.bytes);
+    }
+    if (answer.end === 'drop') {
+      response.destroy();
+      return;
+    }
+    response.end();
     return;
   }
   response.writeHead(answer.status, { 'Content-Type': 'application/json' });
