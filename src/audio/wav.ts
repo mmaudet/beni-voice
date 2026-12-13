@@ -1,4 +1,5 @@
-const HEADER_BYTES = 44;
+/** The size of the header that encodeWav writes before the samples. */
+export const WAV_HEADER_BYTES = 44;
 const FORMAT_CHUNK_BYTES = 16;
 const PCM_FORMAT = 1;
 const CHANNELS = 1;
@@ -7,10 +8,10 @@ const BYTES_PER_FRAME = CHANNELS * (BITS_PER_SAMPLE / 8);
 
 /** Wraps 16-bit mono PCM in a WAV header, in memory. */
 export function encodeWav(pcm: Uint8Array, sampleRate: number): Uint8Array {
-  const wav = new Uint8Array(HEADER_BYTES + pcm.length);
+  const wav = new Uint8Array(WAV_HEADER_BYTES + pcm.length);
   const header = new DataView(wav.buffer);
   writeAscii(header, 0, 'RIFF');
-  header.setUint32(4, HEADER_BYTES - 8 + pcm.length, true);
+  header.setUint32(4, WAV_HEADER_BYTES - 8 + pcm.length, true);
   writeAscii(header, 8, 'WAVE');
   writeAscii(header, 12, 'fmt ');
   header.setUint32(16, FORMAT_CHUNK_BYTES, true);
@@ -22,7 +23,7 @@ export function encodeWav(pcm: Uint8Array, sampleRate: number): Uint8Array {
   header.setUint16(34, BITS_PER_SAMPLE, true);
   writeAscii(header, 36, 'data');
   header.setUint32(40, pcm.length, true);
-  wav.set(pcm, HEADER_BYTES);
+  wav.set(pcm, WAV_HEADER_BYTES);
   return wav;
 }
 
@@ -51,7 +52,7 @@ export function isPlayableWav(bytes: Uint8Array): boolean {
 
 /** True when every sample of a WAV made by encodeWav is exactly zero. */
 export function isDigitalSilence(wav: Uint8Array): boolean {
-  return wav.subarray(HEADER_BYTES).every((byte) => byte === 0);
+  return wav.subarray(WAV_HEADER_BYTES).every((byte) => byte === 0);
 }
 
 /** Writes ASCII text into the header in place, so there is nothing to return. */
