@@ -7,9 +7,11 @@ import { makeFfplaySpeaker } from '../adapters/ffplay-speaker.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
+import { encodeWav } from '../audio/wav.ts';
 import type { Config } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
+import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
   BeniVoiceProcess,
@@ -41,8 +43,15 @@ const QUESTIONS: readonly {
     question: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?",
     keyWords: ['agenda', 'aujourd'],
   },
+  { language: 'fr', question: 'Qui es-tu ?', keyWords: ['qui es-tu'] },
   { language: 'en', question: 'What is on my calendar today?', keyWords: ['calendar', 'today'] },
 ];
+
+/** The word that the transcription service has the model hear before a French question. */
+const PRIMER_WORD = /^\s*bonjour\b/i;
+
+/** A second of silence, as the microphone records it: 16-bit mono samples at 16 kHz. */
+const SECOND_OF_SILENCE = encodeWav(new Uint8Array(2 * 16_000), 16_000);
 
 /** Beni thinks only when it understood the question, which it may not with the room's sound. */
 const TIMINGS_LINE =
@@ -55,7 +64,7 @@ beforeAll(async () => {
 });
 
 describe.each(QUESTIONS)(
-  'an echo turn in a $language session, through every real adapter but the microphone',
+  'an echo turn of "$question" in a $language session, through every real adapter but the microphone',
   ({ language, question, keyWords }) => {
     it('transcribes the question, says it back and plays it, with metadata-only logs', async () => {
       const session = new AbortController();
@@ -107,6 +116,7 @@ describe.each(QUESTIONS)(
         for (const word of keyWords) {
           expect(heard.toLowerCase()).toContain(word);
         }
+        expect(heard).not.toMatch(PRIMER_WORD);
         expect(textsOf(shown, 'answer')).toEqual([heard]);
         expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
         expect(played).toHaveLength(1);
@@ -124,6 +134,46 @@ describe.each(QUESTIONS)(
     });
   },
 );
+
+describe('a turn of silence in a French session, through the real transcription service', () => {
+  it('hears nothing, and says that it did not understand', async () => {
+    const session = new AbortController();
+    const tempDir = makeTestTempDir();
+    try {
+      const shown: TurnEvent[] = [];
+      const conversation = new Conversation(
+        {
+          clock: SYSTEM_CLOCK,
+          recorder: makeReplayRecorder([SECOND_OF_SILENCE]),
+          transcriber: makeTranscriptionClient({
+            url: config.transcriptionUrl,
+            signal: session.signal,
+          }),
+          brain: ECHO_BRAIN,
+          voices: [makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal })],
+          output: { kind: 'mac', speaker: makeFfplaySpeaker({ signal: session.signal }) },
+          display: {
+            show: (event) => {
+              shown.push(event);
+            },
+          },
+          logger: makeCapturedLogs().logger,
+        },
+        { language: 'fr' },
+      );
+
+      await conversation.pushToTalk();
+      await conversation.pushToTalk();
+
+      expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
+      expect(textsOf(shown, 'heard')).toEqual(['']);
+      expect(textsOf(shown, 'answer')).toEqual([SPOKEN_MESSAGES.fr.notUnderstood]);
+    } finally {
+      session.abort();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('the beni-voice command', () => {
   it('checks its dependencies, answers a turn from the microphone and quits on Ctrl-C', async () => {

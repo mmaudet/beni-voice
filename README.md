@@ -88,8 +88,8 @@ The end-to-end tests use the microphone, and the language model's and Gradium's 
 npm run e2e
 ```
 
-- A French and an English question, spoken by `say` in place of the microphone, go through the real transcription service, `say` and ffplay, with a brain that says them back. Beni must say back the key words, and the logs must not contain them.
-- The language model must answer "Qui es-tu ?" as Beni, with "vous", "Who are you?" as Beni, and a multiplication with the result in words, in at most three sentences, without markdown or links. These questions go to the brain as text, as the transcription service may hear a question that short as English.
+- Two French questions, one as short as "Qui es-tu ?", and an English one, spoken by `say` in place of the microphone, go through the real transcription service, `say` and ffplay, with a brain that says them back. Beni must say back the key words, without the French primer, and the logs must not contain them. A second of silence in a French session must be heard as nothing, and Beni must say that it did not understand.
+- The language model must answer "Qui es-tu ?" as Beni, with "vous", "Who are you?" as Beni, and a multiplication with the result in words, in at most three sentences, without markdown or links. These questions go to the brain as text, so that they test the model alone.
 - A French session spoken by `say` goes through the real transcription service and language model: the second question needs the first one's answer. Each answer is timed, and the logs carry neither what was said nor the key.
 - The live MCP servers of Twake Calendar and Mail, started by mcp-twake-ai, list each allowed tool as read-only, and the newest unread mail stays unread once read with its thread. With them and the real language model, which is offered the tools of both as in beni-voice, "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" is answered after reading today's schedule, "Et demain ?" after reading tomorrow's, and "Est-ce que j'ai des mails importants non lus ?" by naming a sender of the newest unread mail in the inbox, which stays unread. Asked to add a meeting, or to reply to, send or forward a mail, Beni says it cannot yet and runs no tool that writes. These tests only read the calendar and the mail, and no failure prints what they hold.
 - The real `beni-voice` command starts, records 1.5 s from the microphone, answers, and quits cleanly on Ctrl-C, leaving no ffmpeg process and no temporary folder. Its logs must not carry what it heard or said, looked for as whole words: a noise heard as a short word such as "se" is not found inside "phase".
@@ -243,10 +243,15 @@ In robot mode, beni-voice serves the daemon's HTTP TTS contract on `http://127.0
 
 The service transcribes speech on the Mac with [parakeet-mlx](https://github.com/senstella/parakeet-mlx) and the `mlx-community/parakeet-tdt-0.6b-v3` model. The model knows 25 European languages, French and English included, and detects the spoken language by itself. Audio never leaves the machine and is never written to disk.
 
+The model heard short French questions as English: "Qui es-tu ?", spoken by `say`, came back as "Yeah too.". So in a French session, the service has the model hear a primer first, "Bonjour.", which `say` renders at startup with the voice Thomas, then takes that word out of the transcript. The primer needs Thomas even when beni-voice speaks with another French voice: without Thomas, the service warns at startup with where to add it, and transcribes French without the primer. English questions get no primer: the model heard them in English without one.
+
+Sixteen French questions, most of them a few words long, spoken by five French voices of `say` at three speech rates, came back word for word 75 times out of 240 without the primer, and 188 times with it, punctuation aside and with "Benny" or "Bunny" taken for Beni. With Thomas, the primer's own voice, that was 44 and 48 times out of 48; with the four other voices, 31 and 140 times out of 192. Three were right without the primer and wrong with it, all "Bonjour Beni.", whose "Bunny" became "Banny". The questions that the primer leaves wrong come back with other words, such as "Qui as-tu ?" for "Qui es-tu ?" with the voice Jacques, and the presenter can ask again. No human voice was measured. The primer and the silences around the question add 1.7 s of audio, and a warm French question still took 0.14 s in the self-test. A second of noise, which the model heard as "Yeah." without the primer, comes back empty with it.
+
 ### Prerequisites
 
 - An Apple silicon Mac.
 - [uv](https://docs.astral.sh/uv/) and ffmpeg: `brew install uv ffmpeg`.
+- macOS `say` with the voice Thomas, for the French primer.
 
 ### Setup
 
@@ -274,7 +279,7 @@ The service loads the model from the cache without network access and warms it u
 - `GET /health` answers `{"status": "ok", "model": "..."}` once the model is loaded and warm.
 - `POST /v1/audio/transcriptions` follows OpenAI's transcription API. It takes a `multipart/form-data` form with the audio in `file`, and answers `{"text": "..."}`.
   - Any format ffmpeg reads is accepted, up to 25 MiB and 120 s. A whole WAV that is already 16 kHz mono 16-bit, as beni-voice records it, is read without starting ffmpeg, which saves about 0.1 s.
-  - `language` is optional, for example `fr`, `en` or `fr-FR`. The model always detects the spoken language by itself, so this field cannot steer it and there is no default language. The field is only checked against the 25 languages the model knows.
+  - `language` is optional, for example `fr`, `en` or `fr-FR`. The model detects the spoken language by itself, and there is no default language. Only French steers it: the model then hears the French primer before the audio. The field is checked against the 25 languages the model knows.
   - `response_format` can only be `json`. Other fields, such as `model`, are ignored.
   - Errors answer `{"error": {"message": "..."}}`, with status 400, 411, 413 or 500.
 - `POST /warm`, with an empty body, opens a warm period and answers `{"status": "warm", "seconds": 60}`. Until the next transcription request, or for 60 s, the service runs a silent inference of 0.25 s about every 0.5 s, between requests, so never at the same time as a transcription. Outside a warm period it runs none. A silent inference that fails ends the warm period, and the service goes on. beni-voice calls this route when recording starts.
@@ -283,7 +288,7 @@ The service loads the model from the cache without network access and warms it u
 curl -F file=@question.wav -F language=fr http://127.0.0.1:8765/v1/audio/transcriptions
 ```
 
-On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each other. After some idle seconds the GPU slows down, and the next request takes 0.4 to 1.1 s. With a warm period opened while the presenter speaks, a 2 to 5 s question asked after 15 s of idle took 0.11 to 0.14 s in the end-to-end test.
+On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each other. After some idle seconds the GPU slows down, and the next request takes 0.4 to 1.1 s. With a warm period opened while the presenter speaks, a 2 to 5 s French question asked after 15 s of idle took 0.11 to 0.17 s in the end-to-end test, with the primer.
 
 ### Checks
 
@@ -293,7 +298,7 @@ uv run ruff check && uv run ruff format --check && uv run mypy
 uv run python -m unittest discover -s tests
 ```
 
-The unit tests drive warm periods with a fake clock and a fake silent inference.
+The unit tests drive warm periods with a fake clock and a fake silent inference, and take the primer out of tokens that the model gave.
 
 ## Self-test
 
@@ -304,7 +309,7 @@ scripts/selftest.sh
 It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with the voices Thomas (French) and Samantha (English), the language model's and Gradium's keys in the Keychain (see [API key](#api-key) and [Gradium key](#gradium-key)), mcp-twake-ai logged in to Twake (see [Twake services](#twake-services)), and the oh-my-beni daemon built (see [Robot output](#robot-output)). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
 
 - the service listens on 127.0.0.1 only;
-- it transcribes a French and an English question spoken by `say`, with their key words;
+- it transcribes two French questions, one as short as "Qui es-tu ?", and an English one, spoken by `say`, with their key words;
 - once warm, it transcribes the French question in under 0.5 s;
 - `POST /warm` opens a warm period, which a transcription ends;
 - after 15 s of idle, with a warm period opened 3 s before, it transcribes the French question in under 0.3 s; without one, the self-test only reports the time, for reference;

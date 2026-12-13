@@ -23,7 +23,8 @@ POLL_SECONDS = 0.1
 # The upload limit of OpenAI's transcription API, far above any spoken question.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # The 25 languages of parakeet-tdt-0.6b-v3, from its model card. The model detects the spoken
-# language by itself: a requested language is checked against this list but cannot steer it.
+# language by itself: a requested language is checked against this list, and steers the model
+# only through the primer of that language, if it has one.
 SUPPORTED_LANGUAGES = frozenset(
     {"bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it"}
     | {"lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"}
@@ -130,7 +131,7 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.BAD_REQUEST, "only the json response format is supported")
         self._warm_period.end("a transcription request")
         try:
-            return self._engine.transcribe(audio)
+            return self._engine.transcribe(audio, primary_language or None)
         except AudioError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
 
