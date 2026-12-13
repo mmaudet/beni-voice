@@ -4,7 +4,8 @@ import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { closeFakeHttpServers, type FakeAnswer, startFakeHttpServer } from './fake-http-server.ts';
-import { type GradiumLimits, makeGradiumVoice } from './gradium-voice.ts';
+import { makeGradiumVoice } from './gradium-voice.ts';
+import type { SpeechLimits } from './speech-stream.ts';
 
 const API_KEY = 'fake-gradium-key';
 const VOICES = { fr: 'voice-fr', en: 'voice-en' };
@@ -14,16 +15,18 @@ afterEach(closeFakeHttpServers);
 
 function makeVoice(
   url: string,
-  limits: Partial<GradiumLimits> = {},
+  limits: Partial<SpeechLimits> = {},
   signal = new AbortController().signal,
 ): VoiceProvider {
   return makeGradiumVoice({
     url: `${url}/api`,
     apiKey: API_KEY,
     voices: VOICES,
-    firstSamplesLimitMs: limits.firstSamplesLimitMs ?? 5_000,
-    pieceGapLimitMs: limits.pieceGapLimitMs ?? 5_000,
-    wholeLimitMs: limits.wholeLimitMs ?? null,
+    limits: {
+      firstSamplesLimitMs: limits.firstSamplesLimitMs ?? 5_000,
+      pieceGapLimitMs: limits.pieceGapLimitMs ?? 5_000,
+      wholeLimitMs: limits.wholeLimitMs ?? null,
+    },
     signal,
   });
 }
