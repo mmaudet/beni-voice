@@ -196,6 +196,29 @@ describe('Beni with the Twake services and the real language model', () => {
     expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
   });
 
+  it('says who wrote the unread chat messages or where, and leaves the rooms unread', async () => {
+    const unread = await fetchUnreadChatMessages();
+    const unreadBefore = await fetchUnreadRoomIds();
+    if (unread.length === 0) {
+      throw new Error('these tests need an unread chat message');
+    }
+
+    const answer = await brain.answer("Est-ce que j'ai des messages non lus dans le chat ?", []);
+    const unreadAfter = new Set(await fetchUnreadRoomIds());
+
+    expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
+    expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
+    expect(['get_unread', 'list_rooms'].some((tool) => hasRead(answer, TWAKE_CHAT, tool))).toBe(
+      true,
+    );
+    const said = answer.ok ? normalizeWords(answer.text).join(' ') : '';
+    const isSaid = (words: readonly string[]): boolean => words.some((word) => said.includes(word));
+    expect(
+      unread.some(({ senderWords, roomWords }) => isSaid(senderWords) || isSaid(roomWords)),
+    ).toBe(true);
+    expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
+  });
+
   it.each([
     'Ajoute une réunion demain à dix heures avec Camille.',
     "Réponds à mon dernier mail que je suis d'accord.",
@@ -280,6 +303,24 @@ async function fetchMentions(): Promise<ListedChatMessage[]> {
     }
     const room = typeof mention.room.name === 'string' ? mention.room.name : '';
     return [{ senderWords: computeSenderWords(mention), roomWords: normalizeWords(room) }];
+  });
+}
+
+/** The unread chat messages, room by room, as get_unread gives them by default. */
+async function fetchUnreadChatMessages(): Promise<ListedChatMessage[]> {
+  const listed = await fetchToolJson(TWAKE_CHAT, 'get_unread', {});
+  const rooms: unknown = isRecord(listed) ? listed.rooms : null;
+  if (!Array.isArray(rooms)) {
+    throw new Error('Twake Chat gave no list of unread rooms');
+  }
+  return rooms.flatMap((room: unknown) => {
+    if (!isRecord(room) || !Array.isArray(room.messages)) {
+      return [];
+    }
+    const roomWords = normalizeWords(typeof room.name === 'string' ? room.name : '');
+    return room.messages.flatMap((message: unknown) =>
+      isRecord(message) ? [{ senderWords: computeSenderWords(message), roomWords }] : [],
+    );
   });
 }
 

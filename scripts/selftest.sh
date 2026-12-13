@@ -26,9 +26,9 @@
 # ones only read Twake Calendar, Mail and Chat, through their live MCP servers: each allowed tool
 # listed as read-only, the newest unread mail and the unread chat rooms left unread once read
 # directly, today's agenda, "Et demain ?" as a follow-up, the important unread mail, which stays
-# unread, the latest chat mentions, which leave the rooms unread, and requests to add an event,
-# to reply to, send or forward a mail, and to write or send a message in the chat, which Beni
-# declines.
+# unread, the latest chat mentions and the unread chat messages, which leave the rooms unread, and
+# requests to add an event, to reply to, send or forward a mail, and to write or send a message in
+# the chat, which Beni declines.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
