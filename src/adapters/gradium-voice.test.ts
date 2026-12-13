@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { encodeWav } from '../audio/wav.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
+import { gatherSpeech } from '../conversation/speech.ts';
 import { closeFakeHttpServers, startFakeHttpServer } from './fake-http-server.ts';
 import { makeGradiumVoice } from './gradium-voice.ts';
 
@@ -43,7 +44,7 @@ describe('the Gradium voice', () => {
         contentType: 'audio/wav',
       });
 
-      const speech = await makeVoice(gradium.url).synthesize('Bonjour.', language);
+      const speech = await gatherSpeech(makeVoice(gradium.url).synthesize('Bonjour.', language));
 
       expect(speech).toEqual({ ok: true, wav: STREAMED_WAV });
       expect(gradium.requests).toEqual([
@@ -68,7 +69,7 @@ describe('the Gradium voice', () => {
       body: { detail: 'Invalid or expired API key' },
     });
 
-    const speech = await makeVoice(gradium.url).synthesize('Bonjour.', 'fr');
+    const speech = await gatherSpeech(makeVoice(gradium.url).synthesize('Bonjour.', 'fr'));
 
     expect(speech).toEqual({
       ok: false,
@@ -82,7 +83,7 @@ describe('the Gradium voice', () => {
       body: { detail: `The key ${API_KEY} is invalid; it ends in ${API_KEY.slice(-4)}` },
     });
 
-    const speech = await makeVoice(gradium.url).synthesize('Bonjour.', 'fr');
+    const speech = await gatherSpeech(makeVoice(gradium.url).synthesize('Bonjour.', 'fr'));
 
     expect(speech).toEqual({
       ok: false,
@@ -93,7 +94,7 @@ describe('the Gradium voice', () => {
   it('gives the status of a refusal without a reason', async () => {
     const gradium = await startFakeHttpServer({ status: 422, body: { detail: [{ msg: 'x' }] } });
 
-    const speech = await makeVoice(gradium.url).synthesize('Bonjour.', 'fr');
+    const speech = await gatherSpeech(makeVoice(gradium.url).synthesize('Bonjour.', 'fr'));
 
     expect(speech).toEqual({ ok: false, error: 'Gradium refused the request: HTTP 422' });
   });
@@ -101,7 +102,7 @@ describe('the Gradium voice', () => {
   it('gives up on Gradium when it takes too long', async () => {
     const gradium = await startFakeHttpServer('no answer');
 
-    const speech = await makeVoice(gradium.url, 50).synthesize('Bonjour.', 'fr');
+    const speech = await gatherSpeech(makeVoice(gradium.url, 50).synthesize('Bonjour.', 'fr'));
 
     expect(speech).toEqual({ ok: false, error: 'Gradium did not answer within 0.05 s' });
   });
@@ -110,7 +111,7 @@ describe('the Gradium voice', () => {
     const gradium = await startFakeHttpServer('no answer');
     await gradium.close();
 
-    const speech = await makeVoice(gradium.url).synthesize('Bonjour.', 'fr');
+    const speech = await gatherSpeech(makeVoice(gradium.url).synthesize('Bonjour.', 'fr'));
 
     expect(speech.ok).toBe(false);
     expect(speech.ok ? '' : speech.error).toMatch(/^Gradium did not answer: fetch failed/);
@@ -125,7 +126,7 @@ describe('the Gradium voice', () => {
   ])('refuses %s in place of WAV audio', async (_, bytes) => {
     const gradium = await startFakeHttpServer({ status: 200, bytes, contentType: 'audio/wav' });
 
-    const speech = await makeVoice(gradium.url).synthesize('Bonjour.', 'fr');
+    const speech = await gatherSpeech(makeVoice(gradium.url).synthesize('Bonjour.', 'fr'));
 
     expect(speech).toEqual({ ok: false, error: 'Gradium answered without WAV audio' });
   });

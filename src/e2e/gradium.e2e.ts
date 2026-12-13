@@ -7,6 +7,7 @@ import { closeFakeHttpServers, startFakeHttpServer } from '../adapters/fake-http
 import { makeGradiumVoice } from '../adapters/gradium-voice.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import type { Config } from '../config.ts';
+import { gatherSpeech } from '../conversation/speech.ts';
 import {
   BeniVoiceProcess,
   fetchGradiumKey,
@@ -58,7 +59,7 @@ describe("Gradium's voice", () => {
           signal: session.signal,
         });
 
-        const speech = await voice.synthesize(text, language);
+        const speech = await gatherSpeech(voice.synthesize(text, language));
         if (!speech.ok) {
           throw new Error(`Gradium did not speak: ${speech.error}`);
         }

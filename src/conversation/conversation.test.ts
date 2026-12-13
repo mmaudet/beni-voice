@@ -16,8 +16,8 @@ import type {
   ReasoningEffort,
   RecordedAudio,
   RecorderStart,
+  SpeechPiece,
   SpeechSwayReading,
-  Synthesis,
   ToolCall,
   ToolDescription,
   ToolResult,
@@ -167,6 +167,24 @@ interface FakeVoice {
   readonly error?: string | Error;
   /** How long it takes, in clock milliseconds; durations.synthesis by default. */
   readonly durationMs?: number;
+  /** How many pieces it gives its audio in, in order; one by default. */
+  readonly pieces?: number;
+}
+
+/** What a fake voice gives for the text: its audio in pieces, in order, or why it cannot speak. */
+function* speakAsAFakeVoice(voice: FakeVoice, text: string): Generator<SpeechPiece> {
+  if (voice.error instanceof Error) {
+    throw voice.error;
+  }
+  if (voice.error !== undefined) {
+    yield { ok: false, error: voice.error };
+    return;
+  }
+  const audio = new TextEncoder().encode(text);
+  const size = Math.ceil(audio.length / (voice.pieces ?? 1));
+  for (let start = 0; start < audio.length; start += size) {
+    yield { ok: true, bytes: audio.subarray(start, start + size) };
+  }
 }
 
 interface RobotScript {
@@ -371,17 +389,11 @@ function setUp(script: Script = {}): Beni {
       ),
       voices: (script.voices ?? [{ name: 'fake voice' }]).map((voice) => ({
         name: voice.name,
-        synthesize: (text: string, language: SessionLanguage): Promise<Synthesis> => {
+        synthesize: (text: string, language: SessionLanguage): AsyncIterable<SpeechPiece> => {
           beni.voicesAsked.push(voice.name);
           beni.synthesized.push({ text, language });
           clock.advance(voice.durationMs ?? script.durations?.synthesis ?? 0);
-          if (voice.error instanceof Error) {
-            return Promise.reject(voice.error);
-          }
-          if (voice.error !== undefined) {
-            return Promise.resolve({ ok: false, error: voice.error });
-          }
-          return Promise.resolve({ ok: true, wav: new TextEncoder().encode(text) });
+          return ReadableStream.from(speakAsAFakeVoice(voice, text));
         },
       })),
       output,
@@ -1275,6 +1287,17 @@ describe('the voice chain', () => {
       firstAudioMs: 10_300,
     });
   });
+
+  it.each(['mac', 'robot'] as const)(
+    'plays the whole answer on the %s when its voice gives the audio in pieces',
+    async (output) => {
+      const beni = setUp({ output, voices: [{ name: 'gradium', pieces: 3 }] });
+
+      await askAQuestion(beni);
+
+      expect(beni.played).toEqual(['Bonjour Beni']);
+    },
+  );
 
   it('counts a voice that throws as one that failed', async () => {
     const beni = setUp({

@@ -3,7 +3,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
-import type { Synthesis, VoiceProvider } from '../conversation/ports.ts';
+import type { SpeechPiece, VoiceProvider } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
 import { runProcess } from './processes.ts';
 
@@ -20,28 +20,37 @@ export interface SayVoiceOptions {
 export function makeSayVoice(options: SayVoiceOptions): VoiceProvider {
   return {
     name: 'say',
-    synthesize: async (text: string, language: SessionLanguage): Promise<Synthesis> => {
-      const file = join(options.tempDir, `${randomUUID()}.wav`);
-      try {
-        const said = await runProcess(
-          'say',
-          [
-            ...['-v', options.voices[language], '-o', file],
-            ...['--file-format=WAVE', '--data-format=LEI16@22050', '-f', '-'],
-          ],
-          { input: text, signal: options.signal },
-        );
-        if (!said.ok) {
-          return { ok: false, error: said.error };
-        }
-        return { ok: true, wav: await readFile(file) };
-      } catch (error: unknown) {
-        return { ok: false, error: describeError(error) };
-      } finally {
-        await rm(file, { force: true });
-      }
+    async *synthesize(text: string, language: SessionLanguage): AsyncGenerator<SpeechPiece> {
+      yield await fetchWavFromSay(text, language, options);
     },
   };
+}
+
+/** Has say write the text's WAV to a file, and reads it back; the file is gone when it returns. */
+async function fetchWavFromSay(
+  text: string,
+  language: SessionLanguage,
+  options: SayVoiceOptions,
+): Promise<SpeechPiece> {
+  const file = join(options.tempDir, `${randomUUID()}.wav`);
+  try {
+    const said = await runProcess(
+      'say',
+      [
+        ...['-v', options.voices[language], '-o', file],
+        ...['--file-format=WAVE', '--data-format=LEI16@22050', '-f', '-'],
+      ],
+      { input: text, signal: options.signal },
+    );
+    if (!said.ok) {
+      return { ok: false, error: said.error };
+    }
+    return { ok: true, bytes: await readFile(file) };
+  } catch (error: unknown) {
+    return { ok: false, error: describeError(error) };
+  } finally {
+    await rm(file, { force: true });
+  }
 }
 
 /**

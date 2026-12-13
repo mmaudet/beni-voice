@@ -166,12 +166,19 @@ export interface Brain {
   answer(question: string, history: readonly Exchange[]): Promise<Answer>;
 }
 
+/** A voice's whole WAV, or why it could not give it. */
 export type Synthesis =
   { readonly ok: true; readonly wav: Uint8Array } | { readonly ok: false; readonly error: string };
 
+/** The next piece of a voice's WAV, the header first, or why the voice stopped, which ends it. */
+export type SpeechPiece =
+  | { readonly ok: true; readonly bytes: Uint8Array }
+  | { readonly ok: false; readonly error: string };
+
 export interface VoiceProvider {
   readonly name: string;
-  synthesize(text: string, language: SessionLanguage): Promise<Synthesis>;
+  /** Gives the text's WAV in pieces, in order, as they come. */
+  synthesize(text: string, language: SessionLanguage): AsyncIterable<SpeechPiece>;
 }
 
 export type Playback = { readonly ok: true } | { readonly ok: false; readonly error: string };

@@ -26,6 +26,7 @@ import type {
   TurnTimings,
   VoiceProvider,
 } from './ports.ts';
+import { gatherSpeech } from './speech.ts';
 
 export interface ConversationPorts {
   readonly clock: Clock;
@@ -418,10 +419,13 @@ export class Conversation {
     return { wav: null, attempts };
   }
 
-  /** A voice that throws breaks its contract, but the next voice must still get its turn. */
+  /**
+   * Gathers the voice's audio whole. A voice that throws breaks its contract, but the next voice
+   * must still get its turn.
+   */
   async #askTheVoice(voice: VoiceProvider, text: string): Promise<Synthesis> {
     try {
-      return await voice.synthesize(text, this.#settings.language);
+      return await gatherSpeech(voice.synthesize(text, this.#settings.language));
     } catch (error: unknown) {
       return { ok: false, error: describeError(error) };
     }
