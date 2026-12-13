@@ -7,6 +7,8 @@ export type ProcessResult =
 
 export interface ProcessOptions {
   readonly input?: string | Uint8Array;
+  /** The command's environment, or this process's when left out. */
+  readonly env?: NodeJS.ProcessEnv;
   /** Aborting it kills the process. */
   readonly signal: AbortSignal;
 }
@@ -18,7 +20,11 @@ export function runProcess(
   options: ProcessOptions,
 ): Promise<ProcessResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: 'pipe', signal: options.signal });
+    const child = spawn(command, args, {
+      stdio: 'pipe',
+      env: options.env ?? process.env,
+      signal: options.signal,
+    });
     const stdout: Buffer[] = [];
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => {

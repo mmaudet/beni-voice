@@ -10,6 +10,7 @@ A voice assistant for the Twake.ai workplace, embodied by the Beni robot. The sp
 - `beni-voice.config.json`: the assistant's non-secret settings.
 - `transcription/`: the local speech-to-text service, in Python.
 - `scripts/robot-daemon.sh`: starts and stops the oh-my-beni daemon in mock mode.
+- `scripts/phonon.sh`: prepares, starts and stops Phonon's server, in Docker.
 - `scripts/selftest.sh`: the integration self-test against real local services.
 
 ## Conversation
@@ -82,7 +83,7 @@ npm run check
 
 It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client, Gradium's adapter and the chat model's adapter against fake services. At the turn, the first voice of the chain speaks, the next one says the same answer when one fails or throws, and the answer stays in the terminal when every voice fails. On the Mac, Beni starts to speak once 0.25 s of audio has come, and a voice that fails after that cuts Beni's voice. Gradium's adapter passes its audio on as it comes, and stops when the first samples or the next piece come late, or when the session ends. With a fake calendar, a fake mailbox and a fake chat whose catalogues hold write tools, only the allowed read-only tools are offered, a call to any other runs nothing, a failed call makes Beni apologize, and the rounds are bounded. The MCP adapter runs against a fake server over stdio. The end-to-end tests' search for whole words in the logs has unit tests too.
 
-The end-to-end tests use the microphone, and the language model's and Gradium's APIs with their keys in the Keychain. They start their own transcription service from the checkout, on a free port, so that they always measure the current code; set `BENI_TRANSCRIPTION_URL` to run them against a service that is already running instead:
+The end-to-end tests use the microphone, and the language model's and Gradium's APIs with their keys in the Keychain. They start their own transcription service from the checkout, on a free port, so that they always measure the current code; set `BENI_TRANSCRIPTION_URL` to run them against a service that is already running instead. They also start their own Phonon server with `scripts/phonon.sh`, on a free port and without your extra voices, so they need Docker running and Phonon's setup done (see [Phonon server](#phonon-server)); without them, the run fails and says so. Its container is named after the run, and the next run removes it if the run ended before stopping it, as on Ctrl-C. Set `BENI_PHONON_URL` to run them against a server that is already running instead:
 
 ```sh
 npm run e2e
@@ -98,6 +99,7 @@ npm run e2e
 - Without ffmpeg, or without a reachable transcription service, the command refuses to start and says how to fix it. So it does without the API key, naming the Keychain item to create, and with a model the API does not serve, listing those it serves.
 - After 15 s of idle each time, three French questions of 2 to 5 s go through the conversation core and the real transcription client. Each must be transcribed in under 0.3 s from the end of its recording.
 - Gradium says a French and an English sentence, which the real transcription service hears back. Beni starts to say three sentences with Gradium within 1 s of the question, and from there each piece of the audio comes before the speaker has played the ones before it. The command speaks with Gradium first and shows no key. Without Gradium's key, it warns and speaks with `say`. When Gradium refuses, `say` speaks the answer and the terminal shows why. No ffplay outlives a turn of these tests, not even the one started for Gradium when it refuses. With Gradium as its only voice and no key, it does not start. The other tests of the command speak with `say` only, as Gradium charges by the character.
+- Phonon's server, started for the tests, answers with French among its languages.
 - `scripts/robot-daemon.sh` starts the mock daemon on free ports, in a temporary folder. A French question then goes through the robot output, with recording proxies between beni-voice and the daemon, and between the daemon and beni-voice's TTS endpoint:
   - beni-voice calls exactly the daemon routes of a turn, in order, and the speech sway goes from on to off;
   - the daemon fetches the answer's audio from beni-voice in its TTS contract format, and its log does not contain the question's key words;
@@ -315,13 +317,53 @@ uv run python -m unittest discover -s tests
 
 The unit tests drive warm periods with a fake clock and a fake silent inference, and take the primer out of tokens that the model gave.
 
+## Phonon server
+
+[Phonon](https://github.com/gradium-ai/xn-ptts) is Gradium's text-to-speech that runs on the Mac. Its server answers OpenAI's speech API, in Docker, with the French model [gradium/phonon-40m-fr](https://huggingface.co/gradium/phonon-40m-fr). beni-voice does not speak with it yet.
+
+The French model is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): beni-voice uses it for the demo only, and a product would need a license from Gradium.
+
+### Prerequisites
+
+- Docker Desktop, running.
+- uv, jq and curl.
+- A Hugging Face account that accepted the model's conditions: open [gradium/phonon-40m-fr](https://huggingface.co/gradium/phonon-40m-fr) logged in to the account, and accept them on that page.
+- A read token of that account, created in [its settings](https://huggingface.co/settings/tokens), in the Keychain item of service `beni-voice` and account `huggingface.co`. This command prompts for it:
+
+```sh
+security add-generic-password -U -s beni-voice -a huggingface.co -w
+```
+
+### Setup
+
+```sh
+scripts/phonon.sh setup
+```
+
+It downloads the model, 246 MB at a pinned revision, into `~/.cache/beni-voice/phonon/model`, with Hugging Face's command from the transcription service's environment, and pulls the server's image, `ghcr.io/gradium-ai/ptts-openai-server:0.8.5`. The token goes to the download through its environment only: never on a command line, in the output or in the container. When the token is missing or refused, the script says how to add one and where to accept the model's conditions. Run again, it downloads nothing it already has. On 2026-12-13 the setup took 17 s, and 2 s run again.
+
+### Run
+
+```sh
+scripts/phonon.sh start
+scripts/phonon.sh stop
+```
+
+`start` starts the server on `http://127.0.0.1:8880/v1`, or on the URL in `BENI_PHONON_URL`, which must be on 127.0.0.1 and end in `/v1`, and waits until it answers. `stop` stops it.
+
+- The server reads the model's q8 weights, on the CPU, from a read-only mount.
+- It also serves the French voices of Gradium's catalog of voices, `gradium/phonon-voices`, at a pinned revision. Its first start downloads them into `~/.cache/beni-voice/phonon/cache`, in about 30 s; later starts take about 1 s.
+- Extra voices, such as one exported from Gradium Studio with "Download for Phonon", go in `~/.cache/beni-voice/phonon/voices`, mounted read only. The server serves each file under its name: `beni.safetensors` as `beni`.
+- `BENI_PHONON_HOME` moves these folders, `BENI_PHONON_CONTAINER` names the container, `beni-phonon` by default, and `BENI_PHONON_VOICE_DIR` points at another folder of extra voices, or at none when empty.
+- The script only ever stops the container it started. It refuses to start when something else listens on the server's port, or when its container listens on another port. An interrupted start removes its container.
+
 ## Self-test
 
 ```sh
 scripts/selftest.sh
 ```
 
-It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with the voices Thomas (French) and Samantha (English), the language model's and Gradium's keys in the Keychain (see [API key](#api-key) and [Gradium key](#gradium-key)), mcp-twake-ai logged in to Twake and connected to Twake Chat (see [Twake services](#twake-services)), and the oh-my-beni daemon built (see [Robot output](#robot-output)). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
+It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with the voices Thomas (French) and Samantha (English), the language model's and Gradium's keys in the Keychain (see [API key](#api-key) and [Gradium key](#gradium-key)), mcp-twake-ai logged in to Twake and connected to Twake Chat (see [Twake services](#twake-services)), the oh-my-beni daemon built (see [Robot output](#robot-output)), and Docker running with Phonon's setup done (see [Phonon server](#phonon-server)). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
 
 - the service listens on 127.0.0.1 only;
 - it transcribes two French questions, one as short as "Qui es-tu ?", and an English one, spoken by `say`, with their key words;
@@ -330,6 +372,7 @@ It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with th
 - after 15 s of idle, with a warm period opened 3 s before, it transcribes the French question in under 0.3 s; without one, the self-test only reports the time, for reference;
 - it rejects unusable requests with a clear error;
 - `scripts/robot-daemon.sh` starts the mock daemon on port 18770, or on `BENI_SELFTEST_DAEMON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
+- `scripts/phonon.sh` starts Phonon's server on port 18880, or on `BENI_SELFTEST_PHONON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
 - the assistant's end-to-end tests pass against it (`npm run e2e`, above), the robot ones against the mock daemon, and the Twake ones against the live MCP servers of Twake Calendar, Mail and Chat, which must list each allowed tool;
 - its log carries no transcript text.
 
