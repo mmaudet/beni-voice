@@ -35,6 +35,12 @@ const UNREAD_MAIL_CHECKED = 50;
 /** How much of the newest unread mail in the inbox Beni may name, as search_emails gives it. */
 const INBOX_MAIL_NAMED = 20;
 
+/**
+ * How long a read of the tests' own may take. These reads only prepare and check what Beni does:
+ * a server slower than `tools.timeoutMs` must fail Beni's answer, not them.
+ */
+const READ_TIMEOUT_MS = 15_000;
+
 interface ListedMail {
   readonly id: string;
   readonly threadId: string;
@@ -43,17 +49,23 @@ interface ListedMail {
 }
 
 let servers: ReadonlyMap<TwakeService, RunningToolServer> = new Map();
+/** The servers that the tests read through, apart from Beni's. */
+let readers: ReadonlyMap<TwakeService, RunningToolServer> = new Map();
 let brain: Brain;
 
 beforeAll(async () => {
   const config = await fetchTestConfig();
   const apiKey = await fetchLlmKey();
-  const twake = await startTwakeServers(TWAKE_SERVICES, config.tools.timeoutMs);
-  servers = twake.started;
-  if (twake.failures.size > 0) {
-    const failures = [...twake.failures].map(
-      ([service, error]) => `${service.displayName}: ${error}`,
-    );
+  const [forBeni, forTests] = await Promise.all([
+    startTwakeServers(TWAKE_SERVICES, config.tools.timeoutMs),
+    startTwakeServers(TWAKE_SERVICES, READ_TIMEOUT_MS),
+  ]);
+  servers = forBeni.started;
+  readers = forTests.started;
+  const failures = [...forBeni.failures, ...forTests.failures].map(
+    ([service, error]) => `${service.displayName}: ${error}`,
+  );
+  if (failures.length > 0) {
     throw new Error(`these tests need the servers of the Twake services: ${failures.join('; ')}`);
   }
   const tools = { servers: [...servers.values()], maxRounds: config.tools.maxRounds };
@@ -61,7 +73,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await Promise.all([...servers.values()].map((server) => server.close()));
+  const all = [...servers.values(), ...readers.values()];
+  await Promise.all(all.map((server) => server.close()));
 });
 
 describe('the live MCP servers of the Twake services', () => {
@@ -207,7 +220,7 @@ async function fetchToolContent(
   tool: string,
   args: Readonly<Record<string, unknown>>,
 ): Promise<string> {
-  const result = await servers.get(service)?.callTool(tool, args);
+  const result = await readers.get(service)?.callTool(tool, args);
   if (!result?.ok) {
     throw new Error(`${service.displayName}'s ${tool} failed: ${result?.error ?? 'no server'}`);
   }
