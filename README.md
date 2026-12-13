@@ -44,9 +44,9 @@ At startup, beni-voice reads the API keys, starts the MCP servers of Twake Calen
 
 - Enter starts listening, as soon as the microphone is open, and Enter again ends the question.
 - While the presenter speaks, beni-voice asks the transcription service to stay warm, so that a question asked after a pause is transcribed as fast as one asked right after another. The turn never waits for this request. A failure is logged as `keep_warm_failed`. A service without warm periods, as another OpenAI-compatible service may be, is logged as `keep_warm_unavailable`.
-- Each turn shows what Beni heard and said. It also shows how long recording, transcription, the language model (`thinking`) and synthesis took, and the first audio: the time from the end of the question until the answer's audio is handed to ffplay.
+- Each turn shows what Beni heard and said. It also shows how long recording, transcription, the language model (`thinking`) and synthesis took, and the first audio: the time from the end of the question until the answer's first samples are handed to ffplay.
 - When the language model called tools, `tools` lists them, in order, with their time, such as `tools twake-dav__get_todays_schedule 0.31 s`. A call marked `refused` ran nothing, and one marked `failed` made Beni apologize. The thinking time includes them.
-- Synthesis lists each voice asked, in order, with its time, such as `synthesis gradium failed 10.00 s, say 0.31 s`. The voice not marked `failed` spoke.
+- Synthesis lists each voice asked, in order, with its time from the request to its last piece of audio, or to its failure, such as `synthesis gradium failed 2.00 s, say 0.31 s`. The voice not marked `failed` spoke. One marked `cut` failed once Beni had begun to speak with it (see [Voices](#voices)).
 - Ctrl-C stops any recording and quits.
 
 ffplay adds 0.3 to 0.4 s per answer, part of it before the first sound, which the first audio does not include.
@@ -80,7 +80,7 @@ BENI_LANGUAGE=en npm start
 npm run check
 ```
 
-It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client, Gradium's adapter and the chat model's adapter against fake services. At the turn, the first voice of the chain speaks, the next one says the same answer when one fails or throws, and the answer stays in the terminal when every voice fails. Gradium's adapter passes its audio on as it comes, and stops when the first samples or the next piece come late, or when the session ends. With a fake calendar, a fake mailbox and a fake chat whose catalogues hold write tools, only the allowed read-only tools are offered, a call to any other runs nothing, a failed call makes Beni apologize, and the rounds are bounded. The MCP adapter runs against a fake server over stdio. The end-to-end tests' search for whole words in the logs has unit tests too.
+It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client, Gradium's adapter and the chat model's adapter against fake services. At the turn, the first voice of the chain speaks, the next one says the same answer when one fails or throws, and the answer stays in the terminal when every voice fails. On the Mac, Beni starts to speak once 0.25 s of audio has come, and a voice that fails after that cuts Beni's voice. Gradium's adapter passes its audio on as it comes, and stops when the first samples or the next piece come late, or when the session ends. With a fake calendar, a fake mailbox and a fake chat whose catalogues hold write tools, only the allowed read-only tools are offered, a call to any other runs nothing, a failed call makes Beni apologize, and the rounds are bounded. The MCP adapter runs against a fake server over stdio. The end-to-end tests' search for whole words in the logs has unit tests too.
 
 The end-to-end tests use the microphone, and the language model's and Gradium's APIs with their keys in the Keychain. They start their own transcription service from the checkout, on a free port, so that they always measure the current code; set `BENI_TRANSCRIPTION_URL` to run them against a service that is already running instead:
 
@@ -174,8 +174,10 @@ On an M4 Pro, the chat's server starts in about 0.3 s, or in about 3 s when the 
 
 Beni says each answer with the first voice of the chain that can, in the order of `voices.order`: Gradium, then macOS `say`, by default.
 
-- When a voice fails or takes too long, the next one says the same answer, and the terminal shows why the first one failed. When every voice fails, the answer stays in the terminal, and the turn ends as usual.
-- The logs carry the voice that spoke and the total synthesis time.
+- On the Mac, Beni starts to speak once 0.25 s of the voice's audio has come, or once the voice is done when it gives less, and plays the rest as it comes. This absorbs the start of Gradium's stream, which can run up to 0.1 s behind real time. The robot's daemon plays a whole WAV, so for the robot each voice renders the whole answer first.
+- When a voice fails or takes too long before Beni speaks with it, the next one says the same answer, and the terminal shows why the first one failed. When every voice fails, the answer stays in the terminal, and the turn ends as usual.
+- When a voice fails once Beni has begun to speak with it, Beni stops speaking, the terminal says why, and no other voice is asked: the answer stays in the terminal. The logs carry it as `voice_cut`, with the voice, its synthesis time, the time from its first samples to the cut, and why it failed.
+- The logs carry the voice heard and the total synthesis time.
 - Gradium's audio stays in memory, and `say`'s goes through a file that is deleted at once (see [say](#say)). No synthesized audio is left on disk.
 
 ### Gradium
@@ -183,8 +185,8 @@ Beni says each answer with the first voice of the chain that can, in the order o
 - beni-voice posts each answer to `https://eu.api.gradium.ai/api/speech/tts`, Gradium's EU endpoint, with `model_name` set to `default`, `output_format` set to `wav` and `only_audio` set to `true`, and gets the WAV as the response. These come from the [endpoint's reference](https://docs.gradium.ai/api-reference/endpoint/tts-post); its [REST guide](https://docs.gradium.ai/guides/text-to-speech-rest) says `default` selects Gradium's latest production model.
 - The voices come from Gradium's catalog, listed in the endpoint's reference: Armand in French (`F7Iib4MAyHIRed0x`), and Marlowe, in American English (`Bla6SbVMczYnOhfK`). `GET /api/voices/?include_catalog=true&language=fr` lists the others, such as Tiphaine (`0fvH6XAKvA748v2v`) in French.
 - The WAV is 48 kHz, 16-bit mono. Gradium streams it, so its header leaves the RIFF and data sizes open (`0xFFFFFFFF`). ffplay, ffmpeg and the robot's daemon read it as it is. A WAV without any sample, as a stream cut short can leave, counts as a failure, and the next voice speaks.
-- On 2026-12-12, Gradium rendered a 4.6 s sentence in about 2.3 s, and three sentences, 11 s of audio, in about 5.3 s. The first bytes come after about 85 ms, but beni-voice waits for the whole WAV.
-- Gradium must send its first samples within 2 s, and then never pause for 2 s, or the next voice speaks instead. The whole answer must come within 10 s, as the robot's daemon waits 15 s for the audio, which leaves `say` the time to speak instead.
+- On 2026-12-13, Gradium's first bytes came 0.09 to 0.12 s after the request, and three sentences, 12.6 to 12.9 s of audio, in 6.0 to 6.2 s, in pieces at most 0.12 s apart.
+- Gradium must send its first samples within 2 s, and then never pause for 2 s, or the next voice speaks instead, unless Beni has begun to speak with Gradium. On the Mac, the whole answer takes as long as it needs. For the robot, it must come within 10 s, as the robot's daemon waits 15 s for the audio, which leaves `say` the time to speak instead.
 - Gradium charges one credit per character.
 - Each response carries Gradium's [data residency](https://docs.gradium.ai/guides/data-residency) in its `x-gradium-residency` header. With the current account it reads `best-effort; zone=eu`: the request was processed in the EU, but the organization is not enrolled in EU residency, so Gradium commits to nothing. Enrollment takes Gradium's S plan or above, and an organization admin sets it in Gradium Studio. The header then reads `pinned; zone=eu`.
 

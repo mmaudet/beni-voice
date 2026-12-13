@@ -55,6 +55,12 @@ describe('the timings line', () => {
     expect(unasked).toContain('· synthesis n/a ·');
   });
 
+  it('shows a voice cut once Beni had begun to speak with it', () => {
+    const line = showTimings([{ voice: 'gradium', durationMs: 4_200, outcome: 'cut' }]);
+
+    expect(line).toContain('· synthesis gradium cut 4.20 s · first audio 11.42 s');
+  });
+
   it('shows the tools called while thinking, refused and failed ones too', () => {
     const line = showTimings(
       [{ voice: 'gradium', durationMs: 2300, outcome: 'spoke' }],

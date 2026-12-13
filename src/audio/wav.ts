@@ -32,10 +32,19 @@ export function isPlayableWav(bytes: Uint8Array): boolean {
   return (findWavData(bytes)?.sampleBytes ?? 0) >= BYTES_PER_FRAME;
 }
 
+/** How many milliseconds of audio the samples among a WAV's first bytes hold. */
+export function computeWavAudioMs(bytes: Uint8Array): number {
+  const data = findWavData(bytes);
+  const bytesPerSecond = data?.bytesPerSecond ?? 0;
+  return data === null || bytesPerSecond === 0 ? 0 : (data.sampleBytes * 1000) / bytesPerSecond;
+}
+
 /** What has come of a WAV's data chunk among its first bytes. */
 interface WavData {
   /** How many bytes of samples have come. */
   readonly sampleBytes: number;
+  /** How many bytes of samples make a second; null when the format chunk is missing. */
+  readonly bytesPerSecond: number | null;
 }
 
 /**
@@ -49,11 +58,16 @@ function findWavData(bytes: Uint8Array): WavData | null {
   if (bytes.length < 12 || readId(0) !== 'RIFF' || readId(8) !== 'WAVE') {
     return null;
   }
+  let bytesPerSecond: number | null = null;
   let offset = 12;
   while (offset + 8 <= bytes.length) {
+    const id = readId(offset);
     const size = view.getUint32(offset + 4, true);
-    if (readId(offset) === 'data') {
-      return { sampleBytes: Math.min(size, bytes.length - offset - 8) };
+    if (id === 'data') {
+      return { sampleBytes: Math.min(size, bytes.length - offset - 8), bytesPerSecond };
+    }
+    if (id === 'fmt ' && offset + 20 <= bytes.length) {
+      bytesPerSecond = view.getUint32(offset + 16, true);
     }
     // Chunks are padded to an even size.
     offset += 8 + size + (size % 2);

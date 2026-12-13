@@ -77,7 +77,10 @@ function renderTools(uses: readonly ToolUse[]): string {
     .join(', ');
 }
 
-/** Each voice asked, in order, such as "gradium failed 10.00 s, say 0.31 s", where say spoke. */
+/**
+ * Each voice asked, in order, such as "gradium failed 2.00 s, say 0.31 s", where say spoke, or
+ * "gradium cut 4.20 s", where Gradium failed after Beni began to speak with it.
+ */
 function renderSynthesis(attempts: readonly SynthesisAttempt[]): string {
   if (attempts.length === 0) {
     return 'n/a';
@@ -89,6 +92,8 @@ function renderSynthesis(attempts: readonly SynthesisAttempt[]): string {
           return `${voice} ${formatSeconds(durationMs)}`;
         case 'failed':
           return `${voice} failed ${formatSeconds(durationMs)}`;
+        case 'cut':
+          return `${voice} cut ${formatSeconds(durationMs)}`;
       }
     })
     .join(', ');

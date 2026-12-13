@@ -4,7 +4,7 @@ import type { SessionLanguage } from './language.ts';
 import type { SpeechPiece, Synthesis, VoiceProvider } from './ports.ts';
 
 /** Why a voice that ended without a single sample could not speak. */
-const NO_AUDIO = 'gave no audio';
+export const NO_AUDIO = 'gave no audio';
 
 /**
  * Asks the voice for the text's audio. A voice that throws breaks its contract: its throw ends its
@@ -35,7 +35,8 @@ export async function gatherSpeech(pieces: AsyncIterable<SpeechPiece>): Promise<
   return isPlayableWav(wav) ? { ok: true, wav } : { ok: false, error: NO_AUDIO };
 }
 
-function joinPieces(pieces: readonly Uint8Array[]): Uint8Array {
+/** Joins a voice's pieces, in order, into one run of bytes. */
+export function joinPieces(pieces: readonly Uint8Array[]): Uint8Array {
   const whole = new Uint8Array(pieces.reduce((length, piece) => length + piece.length, 0));
   let offset = 0;
   for (const piece of pieces) {
