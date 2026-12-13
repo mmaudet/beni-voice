@@ -17,6 +17,7 @@ import {
   fetchSaidQuestion,
   fetchTestConfig,
   findFreePort,
+  hasWholePhrase,
   makeCapturedLogs,
   makeReplayRecorder,
   makeTestTempDir,
@@ -150,9 +151,11 @@ describe('the beni-voice command', () => {
     expect(logEventsOf(beniVoice.stderr)).toContain('turn');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_failed');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_unavailable');
-    for (const said of spokenLines(beniVoice.stdout)) {
-      expect(beniVoice.stderr).not.toContain(said);
-    }
+    // What the microphone heard may be anyone's words: a failure does not print it.
+    const logsCarrySpeech = spokenLines(beniVoice.stdout).some((said) =>
+      hasWholePhrase(beniVoice.stderr, said),
+    );
+    expect(logsCarrySpeech).toBe(false);
   });
 
   it('reports a microphone capture that stops during the question', async () => {
