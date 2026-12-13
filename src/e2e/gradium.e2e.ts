@@ -217,6 +217,7 @@ describe('the beni-voice command with Gradium', () => {
           'Invalid or expired API key (HTTP 401)',
       );
       expect(beniVoice.stdout).toMatch(/· synthesis gradium failed \d+\.\d\d s, say \d+\.\d\d s ·/);
+      expect(beniVoice.stdout).not.toContain('Problem with playback');
       expect(gradium.headers.map((headers) => headers['x-api-key'])).toEqual(['fake-gradium-key']);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
@@ -242,7 +243,10 @@ describe('the beni-voice command with Gradium', () => {
   });
 });
 
-/** Runs the command through one turn from the microphone, then quits it with Ctrl-C. */
+/**
+ * Runs the command through one turn from the microphone, then quits it with Ctrl-C. No ffplay
+ * outlives the turn, not even one started for a voice that failed.
+ */
 async function runCommandTurn(env: Readonly<Record<string, string>>): Promise<BeniVoiceProcess> {
   const beniVoice = new BeniVoiceProcess(env);
   await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
@@ -251,6 +255,7 @@ async function runCommandTurn(env: Readonly<Record<string, string>>): Promise<Be
   await sleep(1_500);
   beniVoice.pressEnter();
   await beniVoice.until(() => occurrences(beniVoice.stdout, 'Press Enter to talk') === 2);
+  expect(beniVoice.findFfplayPids()).toEqual([]);
   beniVoice.interrupt();
   expect(await beniVoice.exited).toBe(0);
   return beniVoice;

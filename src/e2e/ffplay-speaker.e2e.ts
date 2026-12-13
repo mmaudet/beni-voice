@@ -16,8 +16,9 @@ const LONG_SILENCE = encodeWav(new Uint8Array(SAMPLE_RATE * 2 * 10), SAMPLE_RATE
 /** The header and the first half second of the silence: once it has played, ffplay waits. */
 const FIRST_HALF_SECOND = LONG_SILENCE.subarray(0, WAV_HEADER_BYTES + SAMPLE_RATE);
 
-/** Where ffplay is when it is stopped: the audio it got, and how long it ran with it. */
+/** Where ffplay is when it is stopped: the audio it got, if any, and how long it ran with it. */
 const MOMENTS = [
+  { moment: 'before its first samples', audio: null, runMs: 500 },
   { moment: 'while it plays', audio: LONG_SILENCE, runMs: 500 },
   { moment: 'while it waits for the rest of the audio', audio: FIRST_HALF_SECOND, runMs: 1_500 },
 ] as const;
@@ -53,14 +54,16 @@ describe('the ffplay speaker', () => {
   );
 });
 
-/** Starts ffplay, gives it the audio, and lets it run so many milliseconds. */
+/** Starts ffplay, gives it the audio if any, and lets it run so many milliseconds. */
 async function startFfplay(
   signal: AbortSignal,
-  audio: Uint8Array,
+  audio: Uint8Array | null,
   runMs: number,
 ): Promise<PlayingAudio> {
   const playing = makeFfplaySpeaker({ signal }).start();
-  playing.write(audio);
+  if (audio !== null) {
+    playing.write(audio);
+  }
   await sleep(runMs);
   return playing;
 }

@@ -193,7 +193,7 @@ export interface Speaker {
   start(): PlayingAudio;
 }
 
-/** A WAV playing as its pieces come. */
+/** A WAV that plays its pieces as they come, from a start that may be well before the first. */
 export interface PlayingAudio {
   /**
    * Hands on the next piece, which the player keeps until it plays it, so there is nothing to wait

@@ -90,20 +90,15 @@ const NOTHING_SPOKEN: Spoken = { attempts: [], firstAudioAt: null };
  */
 const PLAYBACK_START_MS = 250;
 
-/** A voice's audio playing on the Mac, and when its first samples went to the speaker. */
-interface Playing {
-  readonly audio: PlayingAudio;
-  readonly firstAudioAt: number;
-}
-
 /**
  * How a voice's audio ended on the Mac: whole, and still playing; failed, before Beni spoke with
- * it; or cut, once Beni had begun to.
+ * it; or cut, once Beni had begun to. Beni speaks with a voice from the moment its first samples go
+ * to the speaker.
  */
 type StreamEnd =
-  | { readonly kind: 'whole'; readonly playing: Playing }
+  | { readonly kind: 'whole'; readonly firstAudioAt: number }
   | { readonly kind: 'failed'; readonly error: string }
-  | { readonly kind: 'cut'; readonly error: string; readonly playing: Playing };
+  | { readonly kind: 'cut'; readonly error: string; readonly firstAudioAt: number };
 
 /** How a voice of the chain did on the Mac. */
 interface VoicePlayed {
@@ -365,13 +360,16 @@ export class Conversation {
   }
 
   /**
-   * Plays the voice's audio as it comes. A failure before Beni speaks with it leaves the answer to
-   * the next voice, and one after that cuts Beni's voice.
+   * Plays the voice's audio as it comes, starting the speaker just before the request so that its
+   * own start overlaps the voice's; the voice's time runs from the request. A failure before Beni
+   * speaks with the voice stops the playing audio unheard, and leaves the answer to the next voice;
+   * one after that cuts Beni's voice.
    */
   async #playTheVoice(voice: VoiceProvider, text: string, speaker: Speaker): Promise<VoicePlayed> {
     const { clock } = this.#ports;
+    const playing = speaker.start();
     const askedAt = clock.now();
-    const end = await this.#streamTheVoice(voice, text, speaker);
+    const end = await this.#streamTheVoice(voice, text, playing);
     const endedAt = clock.now();
     const durationMs = computeDurationMs(askedAt, endedAt);
     const makeAttempt = (outcome: SynthesisAttempt['outcome']): SynthesisAttempt => ({
@@ -381,11 +379,12 @@ export class Conversation {
     });
     switch (end.kind) {
       case 'failed':
+        await playing.stop();
         this.#reportProblem('synthesis', `${voice.name}: ${end.error}`);
         return { attempt: makeAttempt('failed'), firstAudioAt: null };
       case 'cut': {
-        const { audio, firstAudioAt } = end.playing;
-        await audio.stop();
+        const { firstAudioAt } = end;
+        await playing.stop();
         this.#reportProblem(
           'synthesis',
           `Beni's voice was cut, as ${voice.name} failed: ${end.error}`,
@@ -399,54 +398,59 @@ export class Conversation {
         return { attempt: makeAttempt('cut'), firstAudioAt };
       }
       case 'whole': {
-        const { audio, firstAudioAt } = end.playing;
-        const playback = await audio.finish();
+        const playback = await playing.finish();
         if (!playback.ok) {
           this.#reportProblem('playback', playback.error);
           return { attempt: makeAttempt('spoke'), firstAudioAt: null };
         }
-        return { attempt: makeAttempt('spoke'), firstAudioAt };
+        return { attempt: makeAttempt('spoke'), firstAudioAt: end.firstAudioAt };
       }
     }
   }
 
   /**
-   * Hands the voice's audio to the speaker as it comes, from the moment PLAYBACK_START_MS of it has
-   * come, or once the voice is done if it gave less.
+   * Hands the voice's pieces to the playing audio as they come, from the moment PLAYBACK_START_MS
+   * of audio has come, or once the voice is done if it gave less.
    */
-  async #streamTheVoice(voice: VoiceProvider, text: string, speaker: Speaker): Promise<StreamEnd> {
+  async #streamTheVoice(
+    voice: VoiceProvider,
+    text: string,
+    playing: PlayingAudio,
+  ): Promise<StreamEnd> {
     const waiting: Uint8Array[] = [];
-    let playing: Playing | null = null;
+    let firstAudioAt: number | null = null;
     for await (const piece of askForSpeech(voice, text, this.#settings.language)) {
       if (!piece.ok) {
-        return playing === null
+        return firstAudioAt === null
           ? { kind: 'failed', error: piece.error }
-          : { kind: 'cut', error: piece.error, playing };
+          : { kind: 'cut', error: piece.error, firstAudioAt };
       }
-      if (playing !== null) {
-        playing.audio.write(piece.bytes);
+      if (firstAudioAt !== null) {
+        playing.write(piece.bytes);
         continue;
       }
       waiting.push(piece.bytes);
       if (computeWavAudioMs(joinPieces(waiting)) >= PLAYBACK_START_MS) {
-        playing = this.#startPlaying(speaker, waiting);
+        firstAudioAt = this.#startSpeaking(playing, waiting);
       }
     }
-    if (playing !== null) {
-      return { kind: 'whole', playing };
+    if (firstAudioAt !== null) {
+      return { kind: 'whole', firstAudioAt };
     }
     return isPlayableWav(joinPieces(waiting))
-      ? { kind: 'whole', playing: this.#startPlaying(speaker, waiting) }
+      ? { kind: 'whole', firstAudioAt: this.#startSpeaking(playing, waiting) }
       : { kind: 'failed', error: NO_AUDIO };
   }
 
-  /** Beni speaks with the voice from now on: the audio that waited goes to a new speaker. */
-  #startPlaying(speaker: Speaker, waiting: readonly Uint8Array[]): Playing {
-    const audio = speaker.start();
+  /**
+   * Beni starts to speak with the voice: the pieces that waited go to the playing audio. Returns the
+   * time Beni starts.
+   */
+  #startSpeaking(playing: PlayingAudio, waiting: readonly Uint8Array[]): number {
     for (const piece of waiting) {
-      audio.write(piece);
+      playing.write(piece);
     }
-    return { audio, firstAudioAt: this.#ports.clock.now() };
+    return this.#ports.clock.now();
   }
 
   /**

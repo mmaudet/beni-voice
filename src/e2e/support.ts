@@ -250,6 +250,11 @@ export class BeniVoiceProcess {
   findFfmpegPids(): number[] {
     return findChildPids(this.#cli.pid ?? -1, 'ffmpeg');
   }
+
+  /** The ffplay processes beni-voice runs to speak on the Mac. */
+  findFfplayPids(): number[] {
+    return findChildPids(this.#cli.pid ?? -1, 'ffplay');
+  }
 }
 
 /** The processes of that name that the parent runs. */
