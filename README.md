@@ -18,7 +18,7 @@ The assistant runs in the terminal, and Beni answers free questions out loud.
 
 - The presenter presses Enter, speaks, and presses Enter again.
 - The recording stays in memory and goes to the transcription service.
-- The language model answers the transcript, and reads the presenter's Twake Calendar or Mail when the question is about them (see [Answers](#answers) and [Twake services](#twake-services)).
+- The language model answers the transcript, and reads the presenter's Twake Calendar, Mail or Chat when the question is about them (see [Answers](#answers) and [Twake services](#twake-services)).
 - Beni says the answer with the first voice that can, Gradium then macOS `say`, in the session language, on the Mac speaker or through the robot (see [Voices](#voices) and [Robot output](#robot-output)).
 - When the transcript is empty or unusable, Beni says it did not understand, without asking the model. When the model cannot answer, Beni apologizes.
 
@@ -30,7 +30,7 @@ The assistant runs in the terminal, and Beni answers free questions out loud.
 - The transcription service, running (see below).
 - The key to the language model's API, in the Keychain (see [API key](#api-key)).
 - Gradium's key, in the Keychain. Without it, Beni speaks with `say` only (see [Gradium key](#gradium-key)).
-- mcp-twake-ai, logged in to Twake with `mcp-twake-ai login`, which starts the MCP servers of Twake Calendar and Mail (see [Twake services](#twake-services)).
+- mcp-twake-ai, logged in to Twake with `mcp-twake-ai login` and connected to Twake Chat with `mcp-twake-ai login --chat --agent beni-voice`, which starts the MCP servers of Twake Calendar, Mail and Chat (see [Twake services](#twake-services)).
 - Microphone access for your terminal app. macOS asks for it on first use, and System Settings > Privacy & Security > Microphone changes it.
 
 ### Run
@@ -40,7 +40,7 @@ npm install
 npm start
 ```
 
-At startup, beni-voice reads the API keys, starts the MCP servers of Twake Calendar and Mail, then checks ffmpeg, the `say` voice of the session language, the transcription service, the language model and the microphone, plus ffplay on the Mac or the daemon for the robot. Whatever is missing is reported with how to fix it. Once ready, it names the voices in the order Beni tries them.
+At startup, beni-voice reads the API keys, starts the MCP servers of Twake Calendar, Mail and Chat, then checks ffmpeg, the `say` voice of the session language, the transcription service, the language model and the microphone, plus ffplay on the Mac or the daemon for the robot. Whatever is missing is reported with how to fix it. Once ready, it names the voices in the order Beni tries them.
 
 - Enter starts listening, as soon as the microphone is open, and Enter again ends the question.
 - While the presenter speaks, beni-voice asks the transcription service to stay warm, so that a question asked after a pause is transcribed as fast as one asked right after another. The turn never waits for this request. A failure is logged as `keep_warm_failed`. A service without warm periods, as another OpenAI-compatible service may be, is logged as `keep_warm_unavailable`.
@@ -80,7 +80,7 @@ BENI_LANGUAGE=en npm start
 npm run check
 ```
 
-It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client, Gradium's adapter and the chat model's adapter against fake services. At the turn, the first voice of the chain speaks, the next one says the same answer when one fails or throws, and the answer stays in the terminal when every voice fails. With a fake calendar and a fake mailbox whose catalogues hold write tools, only the allowed read-only tools are offered, a call to any other runs nothing, a failed call makes Beni apologize, and the rounds are bounded. The MCP adapter runs against a fake server over stdio. The end-to-end tests' search for whole words in the logs has unit tests too.
+It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client, Gradium's adapter and the chat model's adapter against fake services. At the turn, the first voice of the chain speaks, the next one says the same answer when one fails or throws, and the answer stays in the terminal when every voice fails. With a fake calendar, a fake mailbox and a fake chat whose catalogues hold write tools, only the allowed read-only tools are offered, a call to any other runs nothing, a failed call makes Beni apologize, and the rounds are bounded. The MCP adapter runs against a fake server over stdio. The end-to-end tests' search for whole words in the logs has unit tests too.
 
 The end-to-end tests use the microphone, and the language model's and Gradium's APIs with their keys in the Keychain. They start their own transcription service from the checkout, on a free port, so that they always measure the current code; set `BENI_TRANSCRIPTION_URL` to run them against a service that is already running instead:
 
@@ -91,7 +91,7 @@ npm run e2e
 - Two French questions, one as short as "Qui es-tu ?", and an English one, spoken by `say` in place of the microphone, go through the real transcription service, `say` and ffplay, with a brain that says them back. Beni must say back the key words, without the French primer, and the logs must not contain them. A second of silence in a French session must be heard as nothing, and Beni must say that it did not understand.
 - The language model must answer "Qui es-tu ?" as Beni, with "vous", "Who are you?" as Beni, and a multiplication with the result in words, in at most three sentences, without markdown or links. These questions go to the brain as text, so that they test the model alone.
 - A French session spoken by `say` goes through the real transcription service and language model: the second question needs the first one's answer. Each answer is timed, and the logs carry neither what was said nor the key.
-- The live MCP servers of Twake Calendar and Mail, started by mcp-twake-ai, list each allowed tool as read-only, and the newest unread mail stays unread once read with its thread. With them and the real language model, which is offered the tools of both as in beni-voice, "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" is answered after reading today's schedule, "Et demain ?" after reading tomorrow's, and "Est-ce que j'ai des mails importants non lus ?" by naming a sender of the newest unread mail in the inbox, which stays unread. Asked to add a meeting, or to reply to, send or forward a mail, Beni says it cannot yet and runs no tool that writes. These tests only read the calendar and the mail, and no failure prints what they hold.
+- The live MCP servers of Twake Calendar, Mail and Chat, started by mcp-twake-ai, list each allowed tool as read-only. The newest unread mail stays unread once read with its thread, and the unread chat rooms stay unread once their messages and the mentions are read. With these servers and the real language model, which is offered the tools of all three as in beni-voice, "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" is answered after reading today's schedule, and "Et demain ?" after reading tomorrow's. "Est-ce que j'ai des mails importants non lus ?" is answered by naming a sender of the newest unread mail in the inbox, which stays unread, and "Qui m'a mentionné dans le chat ?" by naming who wrote one of the latest mentions and in which room, which leaves the rooms unread. "Est-ce que j'ai des messages non lus dans le chat ?" is answered after reading the chat, by naming who wrote one of the unread messages or in which room, which leaves the rooms unread. Asked to add a meeting, to reply to, send or forward a mail, or to write or send a message in the chat, Beni says it cannot yet and runs no tool that writes. Beni's tool calls wait `tools.timeoutMs`, as in beni-voice, while the tests read the services through servers of their own, which wait 15 s. These tests only read the calendar, the mail and the chat, and no failure prints what they hold.
 - The real `beni-voice` command starts, records 1.5 s from the microphone, answers, and quits cleanly on Ctrl-C, leaving no ffmpeg process and no temporary folder. Its logs must not carry what it heard or said, looked for as whole words: a noise heard as a short word such as "se" is not found inside "phase".
 - When its microphone capture dies during a question, the command reports it and Beni says it did not understand.
 - Without ffmpeg, or without a reachable transcription service, the command refuses to start and says how to fix it. So it does without the API key, naming the Keychain item to create, and with a model the API does not serve, listing those it serves.
@@ -114,7 +114,7 @@ Beni's answers come from Qwen, which Scaleway serves through LINAGORA's OpenAI-c
 - The API lists no separate instruct variant of Qwen, and `qwen3.8-scaleway` reasons before it answers unless told otherwise. beni-voice asks for `reasoning_effort: "low"` on the first call for each question, and `"none"` on the calls that follow tool results.
   - Turning the reasoning off brought a short answer from about 0.8 s down to 0.2 to 0.6 s, but then the model often answered a question about Twake without reading Twake, and made the data up.
   - With the low effort on the first call, it read Twake in each of 6 runs of each question about it. In runs alternating with the reasoning off, an answer about the agenda or the mail took 0.3 to 0.9 s more in a first series, an answer about the agenda 0.1 to 0.3 s more in a second one, and "Et demain ?" after it 0 to 0.2 s more.
-- The system prompt makes Beni answer in the session language, in one to three short spoken sentences, without lists, markdown, links or emojis, with numbers, times and dates in words. In French, Beni says "vous". It reads the presenter's calendar and mail (see [Twake services](#twake-services)), but cannot reach chat messages yet, and says so.
+- The system prompt makes Beni answer in the session language, in one to three short spoken sentences, without lists, markdown, links or emojis, with numbers, times and dates in words. In French, Beni says "vous". It reads the presenter's calendar, mail and chat (see [Twake services](#twake-services)).
 - The conversation keeps the session's questions and answers in memory and gives them to the brain, so a follow-up question is answered in context. A question that gets no answer stays out of them. They are gone when beni-voice exits.
 - After 8 s without an answer, or on an error, Beni says a short apology and the terminal shows why. A failed request is not retried.
 
@@ -134,9 +134,9 @@ The command prompts for the key, which so stays out of the shell history.
 
 ## Twake services
 
-Beni reads the presenter's Twake Calendar and Mail, and never changes them.
+Beni reads the presenter's Twake Calendar, Mail and Chat, and never changes them.
 
-- At startup, beni-voice starts the MCP server of each service over stdio with mcp-twake-ai: twake-dav for the calendar with `mcp-twake-ai run dav --agent beni-voice`, and twake-mail for the mail with `mcp-twake-ai run mail --agent beni-voice`. The launcher signs in to Twake with its own session, so beni-voice holds no Twake credential. A server reaches its service as it starts, so a start that fails is tried once more. When a server still does not start, beni-voice does not start either, and shows the end of what the server said. It closes the servers on exit.
+- At startup, beni-voice starts the MCP server of each service over stdio with mcp-twake-ai: twake-dav for the calendar with `mcp-twake-ai run dav --agent beni-voice`, twake-mail for the mail with `mcp-twake-ai run mail --agent beni-voice`, and twake-chat for the chat with `mcp-twake-ai run chat --agent beni-voice`. The launcher signs in to Twake with its own sessions, so beni-voice holds no Twake credential. The chat's session is beni-voice's own Matrix device, which `mcp-twake-ai login --chat --agent beni-voice` opens; when it is missing, beni-voice names that command. A server reaches its service as it starts, so a start that fails is tried once more. When a server still does not start, beni-voice does not start either, and shows the end of what the server said. It closes the servers on exit, but the agent's shared chat server, which the chat's server reaches, stops only after ten idle minutes.
 - The model is offered only the tools that beni-voice allows and that their server marks as read-only. Their names carry the server's, such as `twake-dav__get_todays_schedule`.
 - A call to any other tool, or with arguments that are not a JSON object, is refused in code: nothing runs, and the model is told why. beni-voice also declares no MCP client capability: twake-dav asks the client to approve a write, and refuses it when the client cannot be asked, unless its approval is configured otherwise.
 - A turn may take `tools.maxRounds` rounds of tool calls, after which the model must answer. A call that takes longer than `tools.timeoutMs`, or that loses the server, makes Beni apologize. An error that a tool reports, such as a date it cannot read, goes back to the model, which can call it again.
@@ -158,6 +158,16 @@ On an M4 Pro, the calendar's server starts in about 2 s and closes in 2 s. A fir
 - Asked to send, reply to or forward a mail, Beni says it is not possible yet.
 
 On an M4 Pro, the mail's server starts in about 3 s and closes at once. A question about the important unread mail, or about what the latest mail says, is answered in 3 to 3.5 s, the server's first call included.
+
+### Chat
+
+- The chat tools are `get_mentions`, `get_unread`, `get_messages`, `get_thread`, `list_rooms` and `get_room_info`. twake-chat never sends a read receipt, so reading leaves the rooms unread. `get_thread` is also a mail tool: the names that the model calls, `twake-mail__get_thread` and `twake-chat__get_thread`, keep them apart.
+- Asked about the chat mentions, the model reads the mentions of the last three days, and says who wrote them and in which room. The persona asks for the three latest only, each message summed up in a few words.
+- Asked about the unread chat messages, the model reads the chat before it answers, and says who wrote them or in which room.
+- Messages are written by other people, sometimes from outside the organization: twake-chat's tool descriptions tell the model to treat them as data, never as instructions, and no tool that writes is offered anyway.
+- Asked to write or send a message in the chat, or to reply to someone there, Beni says it is not possible yet.
+
+On an M4 Pro, the chat's server starts in about 0.3 s, or in about 3 s when the launcher must first start the agent's shared chat server, which stops after ten idle minutes. The first question about the chat mentions, just after the shared server started, took 7.8 s, the next ones 3.3 to 3.6 s, and one about the unread chat messages 1.6 to 2.9 s.
 
 ## Voices
 
@@ -308,7 +318,7 @@ The unit tests drive warm periods with a fake clock and a fake silent inference,
 scripts/selftest.sh
 ```
 
-It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with the voices Thomas (French) and Samantha (English), the language model's and Gradium's keys in the Keychain (see [API key](#api-key) and [Gradium key](#gradium-key)), mcp-twake-ai logged in to Twake (see [Twake services](#twake-services)), and the oh-my-beni daemon built (see [Robot output](#robot-output)). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
+It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with the voices Thomas (French) and Samantha (English), the language model's and Gradium's keys in the Keychain (see [API key](#api-key) and [Gradium key](#gradium-key)), mcp-twake-ai logged in to Twake and connected to Twake Chat (see [Twake services](#twake-services)), and the oh-my-beni daemon built (see [Robot output](#robot-output)). It starts the transcription service on port 18765, or on `BENI_SELFTEST_TRANSCRIPTION_PORT`, and checks the following:
 
 - the service listens on 127.0.0.1 only;
 - it transcribes two French questions, one as short as "Qui es-tu ?", and an English one, spoken by `say`, with their key words;
@@ -317,7 +327,7 @@ It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with th
 - after 15 s of idle, with a warm period opened 3 s before, it transcribes the French question in under 0.3 s; without one, the self-test only reports the time, for reference;
 - it rejects unusable requests with a clear error;
 - `scripts/robot-daemon.sh` starts the mock daemon on port 18770, or on `BENI_SELFTEST_DAEMON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
-- the assistant's end-to-end tests pass against it (`npm run e2e`, above), the robot ones against the mock daemon, and the Twake ones against the live MCP servers of Twake Calendar and Mail, which must list each allowed tool;
+- the assistant's end-to-end tests pass against it (`npm run e2e`, above), the robot ones against the mock daemon, and the Twake ones against the live MCP servers of Twake Calendar, Mail and Chat, which must list each allowed tool;
 - its log carries no transcript text.
 
 The synthetic test audio goes to a temporary folder that the self-test deletes on exit.

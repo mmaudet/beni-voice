@@ -24,6 +24,7 @@ import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
 import {
   describeTwakeCommand,
+  describeTwakeLogin,
   startTwakeServers,
   TWAKE_SERVICES,
   type TwakeService,
@@ -232,7 +233,7 @@ function describeTwakeProblem(service: TwakeService, error: string): string {
     `${service.displayName}'s MCP server did not start with ${describeTwakeCommand(service)}: ` +
     `${error}. ` +
     'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in to ' +
-    'Twake with: mcp-twake-ai login'
+    `Twake with: ${describeTwakeLogin(service)}`
   );
 }
 
