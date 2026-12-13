@@ -27,27 +27,38 @@ export function encodeWav(pcm: Uint8Array, sampleRate: number): Uint8Array {
   return wav;
 }
 
-/**
- * True when the bytes are a WAV file with at least one sample. A streamed WAV's header leaves its
- * sizes open, so the samples are those after the data chunk's header, up to its declared size.
- */
+/** True when the bytes are a WAV file, or its first bytes, with at least one sample. */
 export function isPlayableWav(bytes: Uint8Array): boolean {
+  return (findWavData(bytes)?.sampleBytes ?? 0) >= BYTES_PER_FRAME;
+}
+
+/** What has come of a WAV's data chunk among its first bytes. */
+interface WavData {
+  /** How many bytes of samples have come. */
+  readonly sampleBytes: number;
+}
+
+/**
+ * Finds the data chunk among a WAV's first bytes, or null before it. A streamed WAV's header leaves
+ * its sizes open, so the samples are those after the data chunk's header, up to its declared size.
+ */
+function findWavData(bytes: Uint8Array): WavData | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const readId = (offset: number): string =>
     String.fromCharCode(...bytes.subarray(offset, offset + 4));
   if (bytes.length < 12 || readId(0) !== 'RIFF' || readId(8) !== 'WAVE') {
-    return false;
+    return null;
   }
   let offset = 12;
   while (offset + 8 <= bytes.length) {
     const size = view.getUint32(offset + 4, true);
     if (readId(offset) === 'data') {
-      return Math.min(size, bytes.length - offset - 8) >= BYTES_PER_FRAME;
+      return { sampleBytes: Math.min(size, bytes.length - offset - 8) };
     }
     // Chunks are padded to an even size.
     offset += 8 + size + (size % 2);
   }
-  return false;
+  return null;
 }
 
 /** True when every sample of a WAV made by encodeWav is exactly zero. */
