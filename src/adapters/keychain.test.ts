@@ -33,6 +33,28 @@ describe('reading a secret from the Keychain', () => {
 
     expect(await fetchSecret(ITEM, run)).toEqual({ ok: false, error: 'the password is empty' });
   });
+
+  it('keeps a password whose line break is a carriage return and a line feed', async () => {
+    const run: RunCommand = () => Promise.resolve({ ok: true, stdout: Buffer.from('sk-test\r\n') });
+
+    expect(await fetchSecret(ITEM, run)).toEqual({ ok: true, secret: 'sk-test' });
+  });
+
+  it.each([
+    { what: 'a line break in its middle', stdout: 'fake-key-part-one\nfake-key-part-two\n' },
+    { what: 'a carriage return', stdout: 'fake-key\rfake-rest\n' },
+    { what: 'a NUL', stdout: 'fake-key\u0000fake-rest\n' },
+    { what: 'a tab', stdout: 'fake-key\tfake-rest\n' },
+    { what: 'a DEL', stdout: 'fake-key\u007ffake-rest\n' },
+    { what: 'a control character beyond ASCII', stdout: 'fake-key\u0085fake-rest\n' },
+  ])('refuses a password with $what, and shows no part of it', async ({ stdout }) => {
+    const run: RunCommand = () => Promise.resolve({ ok: true, stdout: Buffer.from(stdout) });
+
+    expect(await fetchSecret(ITEM, run)).toEqual({
+      ok: false,
+      error: 'the password holds a line break or another control character',
+    });
+  });
 });
 
 async function fetchSecret(

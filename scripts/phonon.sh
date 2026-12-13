@@ -81,6 +81,12 @@ setup() {
     describe_token_help >&2
     exit 1
   fi
+  # No token holds a control character: one pasted on two lines would break the request's header.
+  if [[ "$token" == *[[:cntrl:]]* ]]; then
+    log "the Hugging Face token in the Keychain holds a line break or another control character" >&2
+    describe_token_help >&2
+    exit 1
+  fi
   mkdir -p "$MODEL_DIR" "$CACHE_DIR" "$PHONON_HOME/voices"
   output="$(mktemp)"
   # The path is expanded now: output is local, and gone by the time the script exits.

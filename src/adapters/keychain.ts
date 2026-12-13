@@ -40,7 +40,15 @@ export async function fetchKeychainSecret(
     return { ok: false, error: found.error };
   }
   const secret = found.stdout.toString('utf8').replace(/\r?\n$/, '');
-  return secret === '' ? { ok: false, error: 'the password is empty' } : { ok: true, secret };
+  if (secret === '') {
+    return { ok: false, error: 'the password is empty' };
+  }
+  // No key holds a control character. A key pasted on two lines would break the header that
+  // carries it, and fetch quotes the whole header in its error.
+  if (/\p{Cc}/u.test(secret)) {
+    return { ok: false, error: 'the password holds a line break or another control character' };
+  }
+  return { ok: true, secret };
 }
 
 /**
