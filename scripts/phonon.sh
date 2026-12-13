@@ -8,8 +8,8 @@
 #   start  starts the server, unless it runs already, and waits until it answers
 #   stop   stops the server this script started
 #
-# The server listens on http://127.0.0.1:8880/v1, or on BENI_PHONON_URL, which must be
-# http://127.0.0.1:<port>/v1.
+# The server listens on voices.phonon.url, which must be http://127.0.0.1:<port>/v1.
+# BENI_PHONON_URL overrides it, as it does for beni-voice.
 #
 # BENI_PHONON_HOME       where the model, the extra voices and the cache of the catalog of voices
 #                        go (default: ~/.cache/beni-voice/phonon)
@@ -19,6 +19,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CONFIG="$ROOT/beni-voice.config.json"
 PHONON_HOME="${BENI_PHONON_HOME:-$HOME/.cache/beni-voice/phonon}"
 MODEL_DIR="$PHONON_HOME/model"
 CACHE_DIR="$PHONON_HOME/cache"
@@ -52,9 +53,11 @@ require_docker() {
 }
 
 read_settings() {
-  local url="${BENI_PHONON_URL:-http://127.0.0.1:8880/v1}"
+  local url
+  url="${BENI_PHONON_URL:-$(jq -r '.voices.phonon.url // empty' "$CONFIG")}"
+  [ -n "$url" ] || die "voices.phonon.url is missing from $CONFIG"
   if [[ ! "$url" =~ ^http://127\.0\.0\.1:([0-9]+)/v1/?$ ]]; then
-    die "Phonon's server runs on this Mac: its URL must be http://127.0.0.1:<port>/v1, not $url"
+    die "Phonon's server runs on this Mac: voices.phonon.url must be http://127.0.0.1:<port>/v1, not $url"
   fi
   PORT="${BASH_REMATCH[1]}"
   URL="http://127.0.0.1:$PORT/v1"
@@ -168,7 +171,7 @@ start() {
   [ -f "$MODEL_DIR/config.json" ] && [ -f "$MODEL_DIR/model.q8.gguf" ] ||
     die "Phonon's model is not in $MODEL_DIR: run scripts/phonon.sh setup first"
   if is_port_taken; then
-    die "something that this script did not start already listens on 127.0.0.1:$PORT: stop it, or choose another BENI_PHONON_URL"
+    die "something that this script did not start already listens on 127.0.0.1:$PORT: stop it, or choose another voices.phonon.url"
   fi
   mkdir -p "$CACHE_DIR"
   if [ -n "$VOICE_DIR" ]; then
@@ -204,6 +207,7 @@ stop() {
 }
 
 main() {
+  require jq
   read_settings
   case "${1:-}" in
     setup) setup ;;

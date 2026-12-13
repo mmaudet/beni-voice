@@ -14,6 +14,7 @@ const BASE_FILE = {
   llm: { baseUrl: 'https://ai-api.linagora.com/v1', model: 'qwen3.8-scaleway' },
   voices: {
     order: ['gradium', 'say'],
+    phonon: { url: 'http://127.0.0.1:8880/v1', fr: 'phonon-fr' },
     gradium: { url: 'https://eu.api.gradium.ai/api', fr: 'gradium-fr', en: 'gradium-en' },
     say: { fr: 'Thomas', en: 'Samantha' },
   },
@@ -81,11 +82,13 @@ describe('the language model settings', () => {
 });
 
 describe('the voice settings', () => {
-  it('are Gradium on its EU endpoint, then say, in the shipped config', async () => {
+  it('are Gradium on its EU endpoint, then say, with Phonon on this Mac, in the shipped config', async () => {
     const loaded = await fetchConfig(SHIPPED_CONFIG, {});
 
     expect(loaded.ok && loaded.config.voices).toEqual({
       order: ['gradium', 'say'],
+      phononUrl: 'http://127.0.0.1:8880/v1',
+      phonon: { fr: 'Marius' },
       gradiumUrl: 'https://eu.api.gradium.ai/api',
       gradium: { fr: 'F7Iib4MAyHIRed0x', en: 'Bla6SbVMczYnOhfK' },
       say: { fr: 'Thomas', en: 'Samantha' },
@@ -96,7 +99,9 @@ describe('the voice settings', () => {
     const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
 
     const loaded = await fetchConfig(path, {
-      BENI_VOICES: 'say, gradium',
+      BENI_VOICES: 'phonon, say, gradium',
+      BENI_PHONON_URL: 'http://127.0.0.1:9200/v1',
+      BENI_PHONON_VOICE_FR: 'beni',
       BENI_GRADIUM_URL: 'http://127.0.0.1:9100/api',
       BENI_GRADIUM_VOICE_FR: 'other-fr',
       BENI_GRADIUM_VOICE_EN: 'other-en',
@@ -105,10 +110,30 @@ describe('the voice settings', () => {
     });
 
     expect(loaded.ok && loaded.config.voices).toEqual({
-      order: ['say', 'gradium'],
+      order: ['phonon', 'say', 'gradium'],
+      phononUrl: 'http://127.0.0.1:9200/v1',
+      phonon: { fr: 'beni' },
       gradiumUrl: 'http://127.0.0.1:9100/api',
       gradium: { fr: 'other-fr', en: 'other-en' },
       say: { fr: 'Amélie', en: 'Daniel' },
+    });
+  });
+
+  it('rejects a Phonon URL that is not http(s), and a Phonon voice without a name', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      voices: { ...BASE_FILE.voices, phonon: { url: '127.0.0.1:8880', fr: ' ' } },
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"voices.phonon.url" in beni-voice.config.json must be an http(s) URL, not "127.0.0.1:8880"',
+        '"voices.phonon.fr" in beni-voice.config.json must be a voice name, not " "',
+      ],
     });
   });
 
@@ -126,7 +151,7 @@ describe('the voice settings', () => {
       expect(loaded).toEqual({
         ok: false,
         errors: [
-          `"voices.order" in beni-voice.config.json must be a list of voice providers among "gradium" and "say", each once, not ${JSON.stringify(order)}`,
+          `"voices.order" in beni-voice.config.json must be a list of voice providers among "phonon", "gradium" and "say", each once, not ${JSON.stringify(order)}`,
         ],
       });
     },
@@ -138,6 +163,7 @@ describe('the voice settings', () => {
       output: 'mac',
       voices: {
         order: ['gradium', 'say'],
+        phonon: BASE_FILE.voices.phonon,
         gradium: { url: 'wss://eu.api.gradium.ai/api', fr: '', en: 'gradium-en' },
         say: { fr: 'Thomas' },
       },

@@ -1,7 +1,44 @@
-import { describe, expect, inject, it } from 'vitest';
+import { beforeAll, describe, expect, inject, it } from 'vitest';
+
+import { makePhononVoice } from '../adapters/phonon-voice.ts';
+import type { SpeechLimits } from '../adapters/speech-stream.ts';
+import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
+import type { Config } from '../config.ts';
+import type { VoiceProvider } from '../conversation/ports.ts';
+import { gatherSpeech } from '../conversation/speech.ts';
+import {
+  fetchTestConfig,
+  findLatePieces,
+  recordVoiceTurn,
+  runCommandTurn,
+  THREE_SENTENCES,
+} from './support.ts';
 
 // End-to-end tests of Phonon, against the real server that the end-to-end setup starts with
-// scripts/phonon.sh, or the one that BENI_PHONON_URL names. Nothing is played aloud.
+// scripts/phonon.sh, or the one that BENI_PHONON_URL names, with the voice of the config file,
+// and the real transcription service. Nothing is played aloud.
+
+/** Twice what beni-voice gives Phonon, so that a busy Mac does not fail the round trip. */
+const PHONON_LIMITS: SpeechLimits = {
+  firstSamplesLimitMs: 4_000,
+  pieceGapLimitMs: 4_000,
+  wholeLimitMs: null,
+};
+
+let config: Config;
+
+beforeAll(async () => {
+  config = await fetchTestConfig();
+});
+
+function makeVoice(signal: AbortSignal): VoiceProvider {
+  return makePhononVoice({
+    url: config.voices.phononUrl,
+    voices: config.voices.phonon,
+    limits: PHONON_LIMITS,
+    signal,
+  });
+}
 
 describe("Phonon's server", () => {
   it('answers, with French among its languages', async () => {
@@ -11,5 +48,71 @@ describe("Phonon's server", () => {
     expect(await response.json()).toMatchObject({
       data: [{ languages: expect.arrayContaining(['fr']) as unknown }],
     });
+  });
+});
+
+describe("Phonon's voice", () => {
+  it('says French that the transcription service hears back', async () => {
+    const session = new AbortController();
+    try {
+      const transcriber = makeTranscriptionClient({
+        url: config.transcriptionUrl,
+        signal: session.signal,
+      });
+
+      const speech = await gatherSpeech(
+        makeVoice(session.signal).synthesize("Bonjour, il fait beau aujourd'hui à Paris.", 'fr'),
+      );
+      if (!speech.ok) {
+        throw new Error(`Phonon did not speak: ${speech.error}`);
+      }
+      const heard = await transcriber.transcribe(speech.wav, 'fr');
+
+      expect(heard.ok ? 'heard' : heard.error).toBe('heard');
+      const transcript = heard.ok ? heard.text.toLowerCase() : '';
+      for (const word of ['bonjour', 'beau', 'paris']) {
+        expect(transcript).toContain(word);
+      }
+    } finally {
+      session.abort();
+    }
+  });
+
+  it('has Beni speak within 0.5 s of the request, once warm, and stays ahead of him to the end', async () => {
+    const session = new AbortController();
+    try {
+      const voice = makeVoice(session.signal);
+      const warmUp = await gatherSpeech(voice.synthesize('Bonjour.', 'fr'));
+      expect(warmUp.ok ? 'spoke' : warmUp.error).toBe('spoke');
+
+      const { writes, problems } = await recordVoiceTurn(voice, THREE_SENTENCES);
+
+      expect(problems).toEqual([]);
+      expect(writes[0]?.atMs ?? Number.POSITIVE_INFINITY).toBeLessThan(500);
+      expect(findLatePieces(writes)).toEqual([]);
+      expect(writes.at(-1)?.audioMs).toBeGreaterThan(5_000);
+    } finally {
+      session.abort();
+    }
+  });
+});
+
+describe('the beni-voice command with Phonon', () => {
+  it('speaks with Phonon first', async () => {
+    const beniVoice = await runCommandTurn({ BENI_LANGUAGE: 'fr', BENI_VOICES: 'phonon,say' });
+
+    expect(beniVoice.stdout).toContain('Voices: phonon, then say.');
+    expect(beniVoice.stdout).toMatch(/· synthesis phonon \d+\.\d\d s ·/);
+    expect(beniVoice.stdout).not.toContain('Problem with');
+  });
+
+  it('says that Phonon is off in an English session, and speaks with say', async () => {
+    const beniVoice = await runCommandTurn({ BENI_LANGUAGE: 'en', BENI_VOICES: 'phonon,say' });
+
+    expect(beniVoice.stderr).toContain(
+      'Phonon is off, as it speaks only French here, and the session is in English.',
+    );
+    expect(beniVoice.stdout).toContain('Voices: say.');
+    expect(beniVoice.stdout).toMatch(/· synthesis say \d+\.\d\d s ·/);
   });
 });

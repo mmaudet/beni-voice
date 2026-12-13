@@ -17,7 +17,9 @@ import {
   LLM_API_KEY_ITEM,
 } from './adapters/keychain.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
+import { findPhononProblem, makePhononVoice } from './adapters/phonon-voice.ts';
 import { makeSayVoice } from './adapters/say-voice.ts';
+import type { SpeechLimits } from './adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
@@ -46,16 +48,19 @@ const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.me
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
 /** Past this, Beni apologizes rather than keep the presenter waiting. */
 const LLM_TIMEOUT_MS = 8_000;
-/** Gradium's first samples come about 0.1 s after the request; past this, the next voice speaks. */
-const GRADIUM_FIRST_SAMPLES_LIMIT_MS = 2_000;
-/** Gradium then sends its audio about twice as fast as Beni speaks it. */
-const GRADIUM_PIECE_GAP_LIMIT_MS = 2_000;
 /**
- * For the robot only. Gradium renders three short sentences, Beni's longest answer, in about 6 s.
- * The robot's daemon waits 15 s for the whole audio of an answer, which leaves say the time to
- * speak instead.
+ * Phonon's and Gradium's first samples come about 0.1 s after the request; past this, the next
+ * voice speaks.
  */
-const GRADIUM_ROBOT_LIMIT_MS = 10_000;
+const VOICE_FIRST_SAMPLES_LIMIT_MS = 2_000;
+/** Gradium then sends its audio about twice as fast as Beni speaks it, and Phonon faster still. */
+const VOICE_PIECE_GAP_LIMIT_MS = 2_000;
+/**
+ * For the robot only. Gradium renders three short sentences, Beni's longest answer, in about 6 s,
+ * and Phonon in about 2 s. The robot's daemon waits 15 s for the whole audio of an answer, which
+ * leaves say the time to speak instead.
+ */
+const VOICE_ROBOT_LIMIT_MS = 10_000;
 
 async function main(): Promise<number> {
   const loaded = await fetchConfig(CONFIG_PATH, process.env);
@@ -89,11 +94,18 @@ async function main(): Promise<number> {
         describeHowToAddKey(GRADIUM_API_KEY_ITEM),
     );
   }
+  const phononProblem = config.voices.order.includes('phonon')
+    ? findPhononProblem(config.language)
+    : null;
+  if (phononProblem !== null) {
+    process.stderr.write(`Phonon is off, as ${phononProblem}.\n`);
+  }
   const tempDir = mkdtempSync(join(tmpdir(), 'beni-voice-'));
   process.on('exit', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
   const voices = makeVoices(config.voices, {
+    isPhononUsable: phononProblem === null,
     gradiumKey: gradiumKey?.ok ? gradiumKey.secret : null,
     output: config.output.kind,
     tempDir,
@@ -196,6 +208,8 @@ function describeHowToAddKey(item: KeychainItem): string {
 }
 
 interface VoiceDependencies {
+  /** False to leave Phonon out of the chain, as when it cannot speak in the session. */
+  readonly isPhononUsable: boolean;
   /** Gradium's key, or null to leave Gradium out of the chain. */
   readonly gradiumKey: string | null;
   /** Where Beni speaks: the robot's daemon waits for the whole audio of an answer. */
@@ -206,8 +220,17 @@ interface VoiceDependencies {
 
 /** The voice chain, in the order of the settings. */
 function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): VoiceProvider[] {
-  const { gradiumKey, output, tempDir, signal } = dependencies;
+  const { isPhononUsable, gradiumKey, output, tempDir, signal } = dependencies;
+  const limits: SpeechLimits = {
+    firstSamplesLimitMs: VOICE_FIRST_SAMPLES_LIMIT_MS,
+    pieceGapLimitMs: VOICE_PIECE_GAP_LIMIT_MS,
+    wholeLimitMs: output === 'robot' ? VOICE_ROBOT_LIMIT_MS : null,
+  };
   const makers: Record<VoiceProviderName, () => VoiceProvider | null> = {
+    phonon: () =>
+      isPhononUsable
+        ? makePhononVoice({ url: settings.phononUrl, voices: settings.phonon, limits, signal })
+        : null,
     gradium: () =>
       gradiumKey === null
         ? null
@@ -215,11 +238,7 @@ function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): V
             url: settings.gradiumUrl,
             apiKey: gradiumKey,
             voices: settings.gradium,
-            limits: {
-              firstSamplesLimitMs: GRADIUM_FIRST_SAMPLES_LIMIT_MS,
-              pieceGapLimitMs: GRADIUM_PIECE_GAP_LIMIT_MS,
-              wholeLimitMs: output === 'robot' ? GRADIUM_ROBOT_LIMIT_MS : null,
-            },
+            limits,
             signal,
           }),
     say: () => makeSayVoice({ voices: settings.say, tempDir, signal }),

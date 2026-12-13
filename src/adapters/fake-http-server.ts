@@ -6,6 +6,8 @@ import {
 } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
+
 /** A request the fake server received. */
 export interface RecordedRequest {
   /** The method and path, such as "POST /api/safety". */
@@ -152,6 +154,31 @@ async function sendAnswer(
   }
   response.writeHead(answer.status, { 'Content-Type': 'application/json' });
   response.end(JSON.stringify(answer.body));
+}
+
+/**
+ * A 16-bit mono WAV as a voice's server streams it: its header leaves the RIFF and data sizes
+ * open, as they are not known yet.
+ */
+export function makeStreamedWav(pcm: Uint8Array, sampleRate: number): Uint8Array {
+  const wav = encodeWav(pcm, sampleRate);
+  const header = new DataView(wav.buffer);
+  header.setUint32(4, 0xff_ff_ff_ff, true);
+  header.setUint32(40, 0xff_ff_ff_ff, true);
+  return wav;
+}
+
+/** A WAV answered as a steady stream: its header at once, then a sample every pieceMs. */
+export function makeSteadyAnswer(wav: Uint8Array, pieceMs: number): FakeAnswer {
+  const samples = Array.from({ length: (wav.length - WAV_HEADER_BYTES) / 2 }, (_, index) => ({
+    afterMs: pieceMs,
+    bytes: wav.subarray(WAV_HEADER_BYTES + index * 2, WAV_HEADER_BYTES + 2 + index * 2),
+  }));
+  return {
+    status: 200,
+    contentType: 'audio/wav',
+    pieces: [{ afterMs: 0, bytes: wav.subarray(0, WAV_HEADER_BYTES) }, ...samples],
+  };
 }
 
 /** Stops every fake server the test started, for an afterEach hook. */

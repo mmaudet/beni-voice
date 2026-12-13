@@ -9,6 +9,10 @@
   },
   "voices": {
     "order": ["gradium", "say"],
+    "phonon": {
+      "url": "http://127.0.0.1:8880/v1",
+      "fr": "Marius"
+    },
     "gradium": {
       "url": "https://eu.api.gradium.ai/api",
       "fr": "F7Iib4MAyHIRed0x",
