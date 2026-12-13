@@ -34,13 +34,17 @@ export interface LlmSettings {
   readonly model: string;
 }
 
-const VOICE_PROVIDERS = ['gradium', 'say'] as const;
+const VOICE_PROVIDERS = ['phonon', 'gradium', 'say'] as const;
 
 export type VoiceProviderName = (typeof VOICE_PROVIDERS)[number];
 
 /** The voice providers to try, in order, for each answer, with their voice in each language. */
 export interface VoiceSettings {
   readonly order: readonly VoiceProviderName[];
+  /** Base URL of Phonon's OpenAI-compatible API, such as http://127.0.0.1:8880/v1. */
+  readonly phononUrl: string;
+  /** Phonon's voice for French sessions: Phonon speaks only French here. */
+  readonly phonon: Pick<VoicesByLanguage, 'fr'>;
   /** Base URL of Gradium's API, such as https://eu.api.gradium.ai/api. */
   readonly gradiumUrl: string;
   /** Gradium's voice id for each session language. */
@@ -97,8 +101,9 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
 
 /**
  * Reads the non-secret config file, then applies the environment overrides BENI_LANGUAGE,
- * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES, BENI_GRADIUM_URL,
- * BENI_GRADIUM_VOICE_FR, BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN,
+ * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES, BENI_PHONON_URL,
+ * BENI_PHONON_VOICE_FR, BENI_GRADIUM_URL, BENI_GRADIUM_VOICE_FR, BENI_GRADIUM_VOICE_EN,
+ * BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and
  * BENI_LOG_LEVEL.
  */
@@ -190,22 +195,36 @@ function parseVoices(
   setting: SettingReader,
 ): ParsedGroup<VoiceSettings> {
   const voices = isRecord(file.voices) ? file.voices : {};
+  const phonon = isRecord(voices.phonon) ? voices.phonon : {};
   const gradium = isRecord(voices.gradium) ? voices.gradium : {};
   const say = isRecord(voices.say) ? voices.say : {};
   const order = parseVoiceOrder(setting('BENI_VOICES', 'voices.order', voices.order));
+  const phononUrl = parseHttpUrl(setting('BENI_PHONON_URL', 'voices.phonon.url', phonon.url));
   const gradiumUrl = parseHttpUrl(setting('BENI_GRADIUM_URL', 'voices.gradium.url', gradium.url));
   const parseVoice = (envName: string, key: string, value: unknown): Parsed<string> =>
     parseName(setting(envName, key, value), 'a voice name');
+  const phononFr = parseVoice('BENI_PHONON_VOICE_FR', 'voices.phonon.fr', phonon.fr);
   const gradiumFr = parseVoice('BENI_GRADIUM_VOICE_FR', 'voices.gradium.fr', gradium.fr);
   const gradiumEn = parseVoice('BENI_GRADIUM_VOICE_EN', 'voices.gradium.en', gradium.en);
   const sayFr = parseVoice('BENI_SAY_VOICE_FR', 'voices.say.fr', say.fr);
   const sayEn = parseVoice('BENI_SAY_VOICE_EN', 'voices.say.en', say.en);
-  if (!order.ok || !gradiumUrl.ok || !gradiumFr.ok || !gradiumEn.ok || !sayFr.ok || !sayEn.ok) {
+  if (
+    !order.ok ||
+    !phononUrl.ok ||
+    !phononFr.ok ||
+    !gradiumUrl.ok ||
+    !gradiumFr.ok ||
+    !gradiumEn.ok ||
+    !sayFr.ok ||
+    !sayEn.ok
+  ) {
     return {
       ok: false,
       errors: [
         ...(order.ok ? [] : [order.error]),
-        ...[gradiumUrl, gradiumFr, gradiumEn, sayFr, sayEn].flatMap(listRejection),
+        ...[phononUrl, phononFr, gradiumUrl, gradiumFr, gradiumEn, sayFr, sayEn].flatMap(
+          listRejection,
+        ),
       ],
     };
   }
@@ -213,6 +232,8 @@ function parseVoices(
     ok: true,
     value: {
       order: order.value,
+      phononUrl: phononUrl.value,
+      phonon: { fr: phononFr.value },
       gradiumUrl: gradiumUrl.value,
       gradium: { fr: gradiumFr.value, en: gradiumEn.value },
       say: { fr: sayFr.value, en: sayEn.value },
@@ -232,7 +253,9 @@ function parseVoiceOrder(
         : [];
   const order = names.flatMap((name) => VOICE_PROVIDERS.filter((provider) => provider === name));
   if (order.length === 0 || order.length !== names.length || new Set(order).size !== order.length) {
-    const choices = VOICE_PROVIDERS.map((choice) => JSON.stringify(choice)).join(' and ');
+    const choices = new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(
+      VOICE_PROVIDERS.map((choice) => JSON.stringify(choice)),
+    );
     return makeRejection(setting, `a list of voice providers among ${choices}, each once`);
   }
   return { ok: true, value: order };
