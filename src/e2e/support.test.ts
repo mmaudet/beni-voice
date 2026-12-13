@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { hasWholePhrase } from './support.ts';
+import { findLatePieces, hasWholePhrase } from './support.ts';
 
 /** Log lines as beni-voice writes them. */
 const LOGS = [
@@ -31,5 +31,27 @@ describe('a phrase looked for as whole words', () => {
 
   it('is never found when it has no words', () => {
     expect(hasWholePhrase(LOGS, ' … ')).toBe(false);
+  });
+});
+
+describe('the pieces of audio that came late', () => {
+  it('are none while each piece comes before the audio before it has played', () => {
+    const writes = [
+      { atMs: 100, audioMs: 250 },
+      { atMs: 300, audioMs: 500 },
+      { atMs: 600, audioMs: 750 },
+    ];
+
+    expect(findLatePieces(writes)).toEqual([]);
+  });
+
+  it('are those that came once the audio before them had played, from the first piece', () => {
+    const writes = [
+      { atMs: 100, audioMs: 250 },
+      { atMs: 400, audioMs: 500 },
+      { atMs: 500, audioMs: 750 },
+    ];
+
+    expect(findLatePieces(writes)).toEqual([{ atMs: 400, audioMs: 500 }]);
   });
 });

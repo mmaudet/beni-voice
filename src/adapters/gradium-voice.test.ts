@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
+import { WAV_HEADER_BYTES } from '../audio/wav.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
-import { closeFakeHttpServers, type FakeAnswer, startFakeHttpServer } from './fake-http-server.ts';
+import {
+  closeFakeHttpServers,
+  makeSteadyAnswer,
+  makeStreamedWav,
+  startFakeHttpServer,
+} from './fake-http-server.ts';
 import { makeGradiumVoice } from './gradium-voice.ts';
 import type { SpeechLimits } from './speech-stream.ts';
 
 const API_KEY = 'fake-gradium-key';
 const VOICES = { fr: 'voice-fr', en: 'voice-en' };
-const STREAMED_WAV = makeStreamedWav(new Uint8Array([1, 0, 2, 0]));
+/** Gradium sends 48 kHz. */
+const STREAMED_WAV = makeStreamedWav(new Uint8Array([1, 0, 2, 0]), 48_000);
 
 afterEach(closeFakeHttpServers);
 
@@ -31,29 +37,10 @@ function makeVoice(
   });
 }
 
-const STEADY_WAV = makeStreamedWav(new Uint8Array(12).fill(7));
+const STEADY_WAV = makeStreamedWav(new Uint8Array(12).fill(7), 48_000);
 
 /** STEADY_WAV in a piece every 60 ms, so that it takes longer in all than between two pieces. */
-function makeSteadyAnswer(): FakeAnswer {
-  const samples = Array.from({ length: 6 }, (_, index) => ({
-    afterMs: 60,
-    bytes: STEADY_WAV.subarray(WAV_HEADER_BYTES + index * 2, WAV_HEADER_BYTES + 2 + index * 2),
-  }));
-  return {
-    status: 200,
-    contentType: 'audio/wav',
-    pieces: [{ afterMs: 0, bytes: STEADY_WAV.subarray(0, WAV_HEADER_BYTES) }, ...samples],
-  };
-}
-
-/** A WAV as Gradium streams it: its header leaves the sizes open, as they are not known yet. */
-function makeStreamedWav(pcm: Uint8Array): Uint8Array {
-  const wav = encodeWav(pcm, 48_000);
-  const header = new DataView(wav.buffer);
-  header.setUint32(4, 0xff_ff_ff_ff, true);
-  header.setUint32(40, 0xff_ff_ff_ff, true);
-  return wav;
-}
+const STEADY_PIECE_MS = 60;
 
 describe('the Gradium voice', () => {
   it.each([
@@ -170,7 +157,7 @@ describe('the Gradium voice', () => {
   });
 
   it('stops where the audio is when the session ends, as on Ctrl-C', async () => {
-    const gradium = await startFakeHttpServer(makeSteadyAnswer());
+    const gradium = await startFakeHttpServer(makeSteadyAnswer(STEADY_WAV, STEADY_PIECE_MS));
     const session = new AbortController();
     const voice = makeVoice(gradium.url, {}, session.signal);
     const pieces = voice.synthesize('Bonjour.', 'fr')[Symbol.asyncIterator]();
@@ -204,7 +191,7 @@ describe('the Gradium voice', () => {
   });
 
   it('waits for the whole of a slow but steady audio, with no limit in all', async () => {
-    const gradium = await startFakeHttpServer(makeSteadyAnswer());
+    const gradium = await startFakeHttpServer(makeSteadyAnswer(STEADY_WAV, STEADY_PIECE_MS));
 
     const speech = await gatherSpeech(
       makeVoice(gradium.url, { firstSamplesLimitMs: 100, pieceGapLimitMs: 100 }).synthesize(
@@ -217,7 +204,7 @@ describe('the Gradium voice', () => {
   });
 
   it('gives up on Gradium when the whole audio takes too long, given a limit in all', async () => {
-    const gradium = await startFakeHttpServer(makeSteadyAnswer());
+    const gradium = await startFakeHttpServer(makeSteadyAnswer(STEADY_WAV, STEADY_PIECE_MS));
 
     const speech = await gatherSpeech(
       makeVoice(gradium.url, { pieceGapLimitMs: 100, wholeLimitMs: 150 }).synthesize(
@@ -259,7 +246,7 @@ describe('the Gradium voice', () => {
     ['JSON', new TextEncoder().encode('{"audio": "UklGRg=="}')],
     [
       'a WAV header without samples, as a stream cut short sends',
-      makeStreamedWav(new Uint8Array()),
+      makeStreamedWav(new Uint8Array(), 48_000),
     ],
   ])('refuses %s in place of WAV audio', async (_, bytes) => {
     const gradium = await startFakeHttpServer({ status: 200, bytes, contentType: 'audio/wav' });

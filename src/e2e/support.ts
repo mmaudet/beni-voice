@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { inject } from 'vitest';
+import { expect, inject } from 'vitest';
 
 import { makeJsonLogger } from '../adapters/json-logger.ts';
 import {
@@ -16,7 +16,10 @@ import {
   LLM_API_KEY_ITEM,
 } from '../adapters/keychain.ts';
 import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
+import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
+import { computeWavAudioMs, encodeWav } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
+import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type {
   Brain,
@@ -26,7 +29,7 @@ import type {
   TurnEvent,
   VoiceProvider,
 } from '../conversation/ports.ts';
-import { gatherSpeech } from '../conversation/speech.ts';
+import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
 
 // What the end-to-end tests share.
 
@@ -255,6 +258,104 @@ export class BeniVoiceProcess {
   findFfplayPids(): number[] {
     return findChildPids(this.#cli.pid ?? -1, 'ffplay');
   }
+}
+
+/** Beni's longest answer, three short sentences, about 10 to 13 s of audio. */
+export const THREE_SENTENCES =
+  'Bonjour, je suis Beni, votre assistant vocal. Votre prochaine réunion commence à quatorze ' +
+  'heures, dans la salle Jupiter. Pensez à relire le compte rendu de la semaine dernière avant ' +
+  "d'y aller.";
+
+/** A piece of audio handed to the speaker: when, and how much audio had come by then. */
+export interface SpeakerWrite {
+  /** Milliseconds after the end of the question. */
+  readonly atMs: number;
+  readonly audioMs: number;
+}
+
+/** What reached the speaker in a turn, and the problems the turn showed. */
+export interface VoiceTurn {
+  readonly writes: readonly SpeakerWrite[];
+  readonly problems: readonly TurnEvent[];
+}
+
+/**
+ * Has Beni say the text with the voice, through the conversation core on the Mac, with a speaker
+ * that records when each piece of the audio comes. Nothing is played.
+ */
+export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promise<VoiceTurn> {
+  const writes: SpeakerWrite[] = [];
+  const shown: TurnEvent[] = [];
+  let askedAt = 0;
+  const speaker: Speaker = {
+    start: () => {
+      const received: Uint8Array[] = [];
+      return {
+        write: (piece) => {
+          received.push(piece);
+          const audioMs = computeWavAudioMs(joinPieces(received));
+          writes.push({ atMs: performance.now() - askedAt, audioMs });
+        },
+        finish: () => Promise.resolve({ ok: true }),
+        stop: () => Promise.resolve(),
+      };
+    },
+  };
+  const conversation = new Conversation(
+    {
+      clock: SYSTEM_CLOCK,
+      recorder: makeReplayRecorder([encodeWav(new Uint8Array(3_200), 16_000)]),
+      transcriber: {
+        keepWarm: () => Promise.resolve({ ok: true, opened: false }),
+        transcribe: () => Promise.resolve({ ok: true, text }),
+      },
+      brain: ECHO_BRAIN,
+      voices: [voice],
+      output: { kind: 'mac', speaker },
+      display: {
+        show: (event) => {
+          shown.push(event);
+        },
+      },
+      logger: makeCapturedLogs().logger,
+    },
+    { language: 'fr' },
+  );
+  await conversation.pushToTalk();
+  askedAt = performance.now();
+  await conversation.pushToTalk();
+  return { writes, problems: shown.filter((event) => event.type === 'problem') };
+}
+
+/**
+ * The pieces that came after the speaker, which started at the first one, had played all those
+ * before them: none, when the voice stays ahead of Beni to the end.
+ */
+export function findLatePieces(writes: readonly SpeakerWrite[]): SpeakerWrite[] {
+  const startedAt = writes[0]?.atMs ?? 0;
+  return writes
+    .slice(1)
+    .filter((write, index) => (writes[index]?.audioMs ?? 0) < write.atMs - startedAt);
+}
+
+/**
+ * Runs the command through one turn from the microphone, then quits it with Ctrl-C. No ffplay
+ * outlives the turn, not even one started for a voice that failed.
+ */
+export async function runCommandTurn(
+  env: Readonly<Record<string, string>>,
+): Promise<BeniVoiceProcess> {
+  const beniVoice = new BeniVoiceProcess(env);
+  await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
+  beniVoice.pressEnter();
+  await beniVoice.until(() => beniVoice.stdout.includes('Listening'));
+  await sleep(1_500);
+  beniVoice.pressEnter();
+  await beniVoice.until(() => occurrences(beniVoice.stdout, 'Press Enter to talk') === 2);
+  expect(beniVoice.findFfplayPids()).toEqual([]);
+  beniVoice.interrupt();
+  expect(await beniVoice.exited).toBe(0);
+  return beniVoice;
 }
 
 /** The processes of that name that the parent runs. */
