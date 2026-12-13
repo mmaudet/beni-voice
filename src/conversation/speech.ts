@@ -1,4 +1,8 @@
+import { isPlayableWav } from '../audio/wav.ts';
 import type { SpeechPiece, Synthesis } from './ports.ts';
+
+/** Why a voice that ended without a single sample could not speak. */
+const NO_AUDIO = 'gave no audio';
 
 /** Gathers a voice's pieces into its whole WAV, or gives the failure that ended them. */
 export async function gatherSpeech(pieces: AsyncIterable<SpeechPiece>): Promise<Synthesis> {
@@ -9,7 +13,8 @@ export async function gatherSpeech(pieces: AsyncIterable<SpeechPiece>): Promise<
     }
     received.push(piece.bytes);
   }
-  return { ok: true, wav: joinPieces(received) };
+  const wav = joinPieces(received);
+  return isPlayableWav(wav) ? { ok: true, wav } : { ok: false, error: NO_AUDIO };
 }
 
 function joinPieces(pieces: readonly Uint8Array[]): Uint8Array {

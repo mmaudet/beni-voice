@@ -170,13 +170,28 @@ interface FakeVoice {
   readonly durationMs?: number;
   /** How many pieces it gives its audio in, in order; one by default. */
   readonly pieces?: number;
+  /** Its audio as timed steps, in place of the text it was given. */
+  readonly steps?: readonly FakeStep[];
 }
+
+/**
+ * A step of a fake voice, so long after the request: a piece with so many milliseconds of silence,
+ * the first one with the header, or the failure that ends the voice.
+ */
+type FakeStep =
+  | { readonly atMs: number; readonly audioMs: number }
+  | { readonly atMs: number; readonly error: string };
 
 /** A fake voice's audio is its text as 16-bit mono samples, at 100 a second: 5 ms a byte. */
 const FAKE_SAMPLE_RATE = 100;
+const FAKE_MS_PER_BYTE = 5;
 
 /** What a fake voice gives for the text: its audio in pieces, in order, or why it cannot speak. */
-function* speakAsAFakeVoice(voice: FakeVoice, text: string): Generator<SpeechPiece> {
+function* speakAsAFakeVoice(
+  voice: FakeVoice,
+  text: string,
+  clock: FakeClock,
+): Generator<SpeechPiece> {
   if (voice.error instanceof Error) {
     throw voice.error;
   }
@@ -184,10 +199,32 @@ function* speakAsAFakeVoice(voice: FakeVoice, text: string): Generator<SpeechPie
     yield { ok: false, error: voice.error };
     return;
   }
+  if (voice.steps !== undefined) {
+    yield* takeFakeSteps(voice.steps, clock);
+    return;
+  }
   const audio = encodeWav(new TextEncoder().encode(text), FAKE_SAMPLE_RATE);
   const size = Math.ceil(audio.length / (voice.pieces ?? 1));
   for (let start = 0; start < audio.length; start += size) {
     yield { ok: true, bytes: audio.subarray(start, start + size) };
+  }
+}
+
+/** Gives each step once the clock has moved on to its time, as the voice's reader asks for it. */
+function* takeFakeSteps(steps: readonly FakeStep[], clock: FakeClock): Generator<SpeechPiece> {
+  const askedAt = clock.now();
+  const audioMs = steps.reduce((total, step) => total + ('audioMs' in step ? step.audioMs : 0), 0);
+  const wav = encodeWav(new Uint8Array(audioMs / FAKE_MS_PER_BYTE), FAKE_SAMPLE_RATE);
+  let sent = 0;
+  for (const step of steps) {
+    clock.advance(askedAt + step.atMs - clock.now());
+    if ('error' in step) {
+      yield { ok: false, error: step.error };
+      return;
+    }
+    const end = Math.max(sent, WAV_HEADER_BYTES) + step.audioMs / FAKE_MS_PER_BYTE;
+    yield { ok: true, bytes: wav.subarray(sent, end) };
+    sent = end;
   }
 }
 
@@ -402,7 +439,7 @@ function setUp(script: Script = {}): Beni {
           beni.voicesAsked.push(voice.name);
           beni.synthesized.push({ text, language });
           clock.advance(voice.durationMs ?? script.durations?.synthesis ?? 0);
-          return ReadableStream.from(speakAsAFakeVoice(voice, text));
+          return ReadableStream.from(speakAsAFakeVoice(voice, text, clock));
         },
       })),
       output,
@@ -1305,6 +1342,23 @@ describe('the voice chain', () => {
       await askAQuestion(beni);
 
       expect(beni.played).toEqual(['Bonjour Beni']);
+    },
+  );
+
+  it.each(['mac', 'robot'] as const)(
+    'has the next voice speak on the %s when one ends without any samples',
+    async (output) => {
+      const beni = setUp({
+        output,
+        voices: [{ name: 'gradium', steps: [{ atMs: 100, audioMs: 0 }] }, { name: 'say' }],
+      });
+
+      await askAQuestion(beni);
+
+      expect(beni.played).toEqual(['Bonjour Beni']);
+      expect(problemsOf(beni)).toEqual([
+        { type: 'problem', stage: 'synthesis', message: 'gradium: gave no audio' },
+      ]);
     },
   );
 
