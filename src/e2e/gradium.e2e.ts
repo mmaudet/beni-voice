@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { closeFakeHttpServers, startFakeHttpServer } from '../adapters/fake-http-server.ts';
-import { makeGradiumVoice } from '../adapters/gradium-voice.ts';
+import { type GradiumLimits, makeGradiumVoice } from '../adapters/gradium-voice.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import type { Config } from '../config.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
@@ -20,7 +20,11 @@ import {
 // real transcription service. Nothing is played aloud.
 
 /** Twice what beni-voice gives Gradium, so that a slow network does not fail the round trip. */
-const SYNTHESIS_TIMEOUT_MS = 20_000;
+const GRADIUM_LIMITS: GradiumLimits = {
+  firstSamplesLimitMs: 4_000,
+  pieceGapLimitMs: 4_000,
+  wholeLimitMs: null,
+};
 
 let config: Config;
 
@@ -51,7 +55,7 @@ describe("Gradium's voice", () => {
           url: config.voices.gradiumUrl,
           apiKey: await fetchGradiumKey(),
           voices: config.voices.gradium,
-          timeoutMs: SYNTHESIS_TIMEOUT_MS,
+          ...GRADIUM_LIMITS,
           signal: session.signal,
         });
         const transcriber = makeTranscriptionClient({

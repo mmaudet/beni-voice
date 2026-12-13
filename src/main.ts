@@ -46,11 +46,15 @@ const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.me
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
 /** Past this, Beni apologizes rather than keep the presenter waiting. */
 const LLM_TIMEOUT_MS = 8_000;
+/** Gradium's first samples come about 0.1 s after the request; past this, the next voice speaks. */
+const GRADIUM_FIRST_SAMPLES_LIMIT_MS = 2_000;
+/** Gradium then sends its audio about twice as fast as Beni speaks it. */
+const GRADIUM_PIECE_GAP_LIMIT_MS = 2_000;
 /**
- * Gradium renders three short sentences, Beni's longest answer, in about 5.5 s. The robot's daemon
- * waits 15 s for the audio of an answer, which leaves say the time to speak instead.
+ * Gradium renders three short sentences, Beni's longest answer, in about 6 s. The robot's daemon
+ * waits 15 s for the whole audio of an answer, which leaves say the time to speak instead.
  */
-const GRADIUM_TIMEOUT_MS = 10_000;
+const GRADIUM_WHOLE_LIMIT_MS = 10_000;
 
 async function main(): Promise<number> {
   const loaded = await fetchConfig(CONFIG_PATH, process.env);
@@ -206,7 +210,9 @@ function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): V
             url: settings.gradiumUrl,
             apiKey: gradiumKey,
             voices: settings.gradium,
-            timeoutMs: GRADIUM_TIMEOUT_MS,
+            firstSamplesLimitMs: GRADIUM_FIRST_SAMPLES_LIMIT_MS,
+            pieceGapLimitMs: GRADIUM_PIECE_GAP_LIMIT_MS,
+            wholeLimitMs: GRADIUM_WHOLE_LIMIT_MS,
             signal,
           }),
     say: () => makeSayVoice({ voices: settings.say, tempDir, signal }),
