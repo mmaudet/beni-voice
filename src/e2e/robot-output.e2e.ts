@@ -17,6 +17,7 @@ import type { Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import {
   BeniVoiceProcess,
+  type CapturedLogs,
   ECHO_BRAIN,
   fetchGradiumKey,
   fetchSaidQuestion,
@@ -63,6 +64,15 @@ const PAUSED_TURN_ROUTES = TURN_ROUTES.filter((route) => !route.startsWith('POST
 
 /** The LED changes of one turn, each one skipped on a paused robot. */
 const LED_CHANGES_PER_TURN = TURN_ROUTES.length - PAUSED_TURN_ROUTES.length;
+
+/** The LED changes of one turn, before the one of Beni's exit. */
+const LED_CHANGES_BEFORE_EXIT = LED_CHANGES_PER_TURN - 1;
+
+/** How long an LED change may take to reach the daemon. */
+const LED_CHANGE_MS = 1_000;
+
+/** How long the robot's resume may take to show on its LEDs. */
+const RESUME_SHOWN_MS = 2_000;
 
 const TEST_OPERATOR = { by: 'beni-voice-e2e' };
 
@@ -212,7 +222,8 @@ describe('the robot output, against the mock daemon', () => {
         message: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
       },
     ]);
-    expect(pausedRoutes).toEqual(PAUSED_TURN_ROUTES);
+    // While the robot is paused, Beni also reads the body's mode to see it resumed.
+    expect(withoutStateReads(pausedRoutes)).toEqual(withoutStateReads(PAUSED_TURN_ROUTES));
     expect(pausedTts).toEqual([]);
     expect(paused.digest).toMatchObject({ led_preset: 'alert_red' });
     expect(occurrences(paused.turn.logs, '"event":"leds_skipped"')).toBe(LED_CHANGES_PER_TURN);
@@ -220,6 +231,31 @@ describe('the robot output, against the mock daemon', () => {
     expect(problemsOf(resumed.shown)).toEqual([]);
     expect(daemonProxy.requests.map((request) => request.route)).toEqual(TURN_ROUTES);
     expect(afterTheResumedTurn).toMatchObject({ led_preset: 'off', led_locked: true });
+  });
+
+  it('shows the idle LEDs again within two seconds of the resume, without another turn', async () => {
+    clearRecordedRequests();
+    let isTurnSkipped = false;
+    let isIdleShown = false;
+
+    const turn = await runWhilePaused(() =>
+      runRobotTurn(undefined, async (logs) => {
+        // The turn's last LED change may still be on its way once the turn has ended.
+        isTurnSkipped = await waitUntil(
+          () => occurrences(logs.text, '"event":"leds_skipped"') === LED_CHANGES_BEFORE_EXIT,
+          LED_CHANGE_MS,
+        );
+        await postToDaemon('/api/resume', TEST_OPERATOR);
+        isIdleShown = await waitUntil(
+          async () => (await fetchDigest()).led_preset === 'off',
+          RESUME_SHOWN_MS,
+        );
+      }),
+    );
+
+    expect(isTurnSkipped).toBe(true);
+    expect(isIdleShown).toBe(true);
+    expect(occurrences(turn.logs, '"event":"leds_restored"')).toBe(1);
   });
 
   it('runs as a command that turns the LEDs off at startup and on exit', async () => {
@@ -260,10 +296,8 @@ describe('the robot output, against the mock daemon', () => {
     });
 
     expect(paused.exitCode).toBe(0);
-    expect(daemonProxy.requests.map(describeRequest)).toEqual([
-      'GET /api/state null',
-      'GET /api/state null',
-    ]);
+    // Only reads of the body's mode: at startup, on exit, and while waiting for the resume.
+    expect(withoutStateReads(daemonProxy.requests.map(({ route }) => route))).toEqual([]);
     expect(paused.digest).toMatchObject({ led_preset: 'alert_red' });
     // The LEDs turned off at startup, then on exit.
     expect(occurrences(paused.logs, '"event":"leds_skipped"')).toBe(2);
@@ -320,6 +354,8 @@ describe('the Mac output', () => {
  */
 async function runRobotTurn(
   makeAnswerVoice?: (signal: AbortSignal) => VoiceProvider,
+  /** What the test does once the turn has ended, before Beni exits, given the turn's logs. */
+  beforeExit?: (logs: CapturedLogs) => Promise<void>,
 ): Promise<RobotTurn> {
   const session = new AbortController();
   const tempDir = makeTestTempDir();
@@ -367,6 +403,7 @@ async function runRobotTurn(
     try {
       await conversation.pushToTalk();
       await conversation.pushToTalk();
+      await beforeExit?.(logs);
       // Exits as beni-voice does, which waits for the LED changes still in flight.
       await conversation.shutdown();
     } finally {
@@ -509,6 +546,26 @@ async function postToDaemon(path: string, body: object): Promise<void> {
   if (!answer.ok) {
     throw new Error(`the mock daemon answered ${path} with HTTP ${String(answer.status)}`);
   }
+}
+
+/** The routes, without the reads of the daemon's state. */
+function withoutStateReads(routes: readonly string[]): string[] {
+  return routes.filter((route) => route !== 'GET /api/state');
+}
+
+/** Waits until the condition holds, for at most this long, and says whether it held. */
+async function waitUntil(
+  condition: () => boolean | Promise<boolean>,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await condition())) {
+    if (Date.now() >= deadline) {
+      return false;
+    }
+    await sleep(100);
+  }
+  return true;
 }
 
 function describeRequest(request: RecordedRequest): string {
