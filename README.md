@@ -6,7 +6,7 @@ A voice assistant for the Twake.ai workplace, embodied by the Beni robot. The sp
 
 - `src/`: the assistant, in TypeScript.
   - `src/conversation/` is the conversation core: the turn state machine and the ports it depends on.
-  - `src/adapters/` connects the ports to ffmpeg, the transcription service, the language model's API, the MCP servers of Twake, the Keychain, Gradium, `say`, ffplay, the robot's daemon and the terminal.
+  - `src/adapters/` connects the ports to ffmpeg, the transcription service, the language model's API, the MCP servers of Twake, the Keychain, Phonon, Gradium, `say`, ffplay, the robot's daemon and the terminal.
 - `beni-voice.config.json`: the assistant's non-secret settings.
 - `transcription/`: the local speech-to-text service, in Python.
 - `scripts/robot-daemon.sh`: starts and stops the oh-my-beni daemon in mock mode.
@@ -60,7 +60,9 @@ ffplay adds time to each answer, part of it before the first sound, which the fi
 - `transcription.url`, or `BENI_TRANSCRIPTION_URL`: the base URL of the transcription service.
 - `llm.baseUrl`, or `BENI_LLM_BASE_URL`: the base URL of the language model's OpenAI-compatible API.
 - `llm.model`, or `BENI_LLM_MODEL`: the model that answers.
-- `voices.order`, or `BENI_VOICES`: the voices Beni tries for each answer, in order, among `gradium` and `say`. The default is `["gradium", "say"]`, or `gradium,say` in the environment.
+- `voices.order`, or `BENI_VOICES`: the voices Beni tries for each answer, in order, among `phonon`, `gradium` and `say`. The default is `["gradium", "say"]`, or `gradium,say` in the environment; `phonon,gradium,say` puts Phonon first (see [Phonon](#phonon)).
+  - `voices.phonon.url`, or `BENI_PHONON_URL`: the base URL of Phonon's server, `http://127.0.0.1:8880/v1` by default.
+  - `voices.phonon.fr`, or `BENI_PHONON_VOICE_FR`: Phonon's voice in French sessions, Marius by default. Phonon speaks only French here.
   - `voices.gradium.url`, or `BENI_GRADIUM_URL`: the base URL of Gradium's API, `https://eu.api.gradium.ai/api` by default.
   - `voices.gradium.fr` and `voices.gradium.en`, or `BENI_GRADIUM_VOICE_FR` and `BENI_GRADIUM_VOICE_EN`: Gradium's voice id in each language.
   - `voices.say.fr` and `voices.say.en`, or `BENI_SAY_VOICE_FR` and `BENI_SAY_VOICE_EN`: the macOS voice in each language, Thomas and Samantha by default.
@@ -81,7 +83,7 @@ BENI_LANGUAGE=en npm start
 npm run check
 ```
 
-It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client, Gradium's adapter and the chat model's adapter against fake services. At the turn, the first voice of the chain speaks, the next one says the same answer when one fails or throws, and the answer stays in the terminal when every voice fails. On the Mac, Beni starts to speak once 0.25 s of audio has come, and a voice that fails after that cuts Beni's voice. Gradium's adapter passes its audio on as it comes, and stops when the first samples or the next piece come late, or when the session ends. With a fake calendar, a fake mailbox and a fake chat whose catalogues hold write tools, only the allowed read-only tools are offered, a call to any other runs nothing, a failed call makes Beni apologize, and the rounds are bounded. The MCP adapter runs against a fake server over stdio. The end-to-end tests' search for whole words in the logs has unit tests too.
+It runs the type check, ESLint, Prettier and the unit tests. The unit tests drive the conversation core through its ports, with fakes, a fake clock and a scripted chat model, and the transcription client, Phonon's and Gradium's adapters and the chat model's adapter against fake services. At the turn, the first voice of the chain speaks, the next one says the same answer when one fails or throws, and the answer stays in the terminal when every voice fails. On the Mac, Beni starts to speak once 0.25 s of audio has come, and a voice that fails after that cuts Beni's voice. Phonon's and Gradium's adapters pass their audio on as it comes, and stop when the first samples or the next piece come late, or when the session ends. With a fake calendar, a fake mailbox and a fake chat whose catalogues hold write tools, only the allowed read-only tools are offered, a call to any other runs nothing, a failed call makes Beni apologize, and the rounds are bounded. The MCP adapter runs against a fake server over stdio. The end-to-end tests' search for whole words in the logs has unit tests too.
 
 The end-to-end tests use the microphone, and the language model's and Gradium's APIs with their keys in the Keychain. They start their own transcription service from the checkout, on a free port, so that they always measure the current code; set `BENI_TRANSCRIPTION_URL` to run them against a service that is already running instead. They also start their own Phonon server with `scripts/phonon.sh`, on a free port and without your extra voices, so they need Docker running and Phonon's setup done (see [Phonon server](#phonon-server)); without them, the run fails and says so. Its container is named after the run, and the next run removes it if the run ended before stopping it, as on Ctrl-C. Set `BENI_PHONON_URL` to run them against a server that is already running instead:
 
@@ -99,7 +101,7 @@ npm run e2e
 - Without ffmpeg, or without a reachable transcription service, the command refuses to start and says how to fix it. So it does without the API key, naming the Keychain item to create, and with a model the API does not serve, listing those it serves.
 - After 15 s of idle each time, three French questions of 2 to 5 s go through the conversation core and the real transcription client. Each must be transcribed in under 0.3 s from the end of its recording.
 - Gradium says a French and an English sentence, which the real transcription service hears back. Beni starts to say three sentences with Gradium within 1 s of the question, and from there each piece of the audio comes before the speaker has played the ones before it. The command speaks with Gradium first and shows no key. Without Gradium's key, it warns and speaks with `say`. When Gradium refuses, `say` speaks the answer and the terminal shows why. No ffplay outlives a turn of these tests, not even the one started for Gradium when it refuses. With Gradium as its only voice and no key, it does not start. The other tests of the command speak with `say` only, as Gradium charges by the character.
-- Phonon's server, started for the tests, answers with French among its languages.
+- Phonon's server, started for the tests, answers with French among its languages. Phonon says a French sentence with the voice of the config file, which the real transcription service hears back. Once warm, Beni starts to say three sentences with Phonon within 0.5 s of the question, and the audio stays ahead of the speaker to the end. The command speaks with Phonon first, and in an English session it says that Phonon is off and speaks with `say`.
 - `scripts/robot-daemon.sh` starts the mock daemon on free ports, in a temporary folder. A French question then goes through the robot output, with recording proxies between beni-voice and the daemon, and between the daemon and beni-voice's TTS endpoint:
   - beni-voice calls exactly the daemon routes of a turn, in order, and the speech sway goes from on to off;
   - the daemon fetches the answer's audio from beni-voice in its TTS contract format, and its log does not contain the question's key words;
@@ -174,13 +176,38 @@ On an M4 Pro, the chat's server starts in about 0.3 s, or in about 3 s when the 
 
 ## Voices
 
-Beni says each answer with the first voice of the chain that can, in the order of `voices.order`: Gradium, then macOS `say`, by default.
+Beni says each answer with the first voice of the chain that can, in the order of `voices.order`: Gradium, then macOS `say`, by default, and Phonon first when the presenter puts it there.
 
 - On the Mac, Beni starts to speak once 0.25 s of the voice's audio has come, or once the voice is done when it gives less, and plays the rest as it comes. This absorbs the start of Gradium's stream, which can run up to 0.1 s behind real time. ffplay starts with the request to each voice, so that its own start overlaps the voice's first pieces; when the voice fails before Beni speaks with it, that ffplay stops without having played anything, and the next voice plays through a new one. The robot's daemon plays a whole WAV, so for the robot each voice renders the whole answer first.
 - When a voice fails or takes too long before Beni speaks with it, the next one says the same answer, and the terminal shows why the first one failed. When every voice fails, the answer stays in the terminal, and the turn ends as usual.
 - When a voice fails once Beni has begun to speak with it, Beni stops speaking, the terminal says why, and no other voice is asked: the answer stays in the terminal. The logs carry it as `voice_cut`, with the voice, its synthesis time, the time from its first samples to the cut, and why it failed.
 - The logs carry the voice heard and the total synthesis time.
-- Gradium's audio stays in memory, and `say`'s goes through a file that is deleted at once (see [say](#say)). No synthesized audio is left on disk.
+- Phonon's and Gradium's audio stays in memory, and `say`'s goes through a file that is deleted at once (see [say](#say)). No synthesized audio is left on disk.
+
+### Phonon
+
+Phonon renders the answers on the Mac, with the server of [Phonon server](#phonon-server), which must run before beni-voice starts. Put it first with `BENI_VOICES=phonon,gradium,say npm start`, or in `voices.order`.
+
+- beni-voice posts each answer to the server's `/audio/speech`, with the text as `input`, the voice of `voices.phonon.fr` and `response_format` set to `wav`, and passes the audio on as it comes. The WAV is 24 kHz, 16-bit mono, and its header leaves the sizes open, as Gradium's does.
+- Phonon must send its first samples within 2 s, and then never pause for 2 s, or the next voice speaks instead, unless Beni has begun to speak with Phonon. For the robot, the whole answer must come within 10 s. These are Gradium's limits.
+- A refusal shows the server's reason, such as `Phonon refused the request: unknown voice 'beni'; this server has … (HTTP 400)`, and the next voice speaks. The server refuses a text over 4096 characters.
+- Phonon speaks only French here: its server speaks the one language of its model. In an English session, beni-voice says at startup that Phonon is off, and Beni speaks with the other voices.
+- On 2026-12-13, on an M4 Pro, in Docker on the CPU, with the q8 weights and the model's own voice:
+  - for the three sentences of the end-to-end test, a warm server sent its first bytes in 6 to 13 ms, the first 0.25 s of audio in 87 to 148 ms, and the whole in 1.0 to 2.4 s, for 9.6 to 11.3 s of audio, where Gradium sent its first bytes in 0.09 to 0.12 s and the whole in 6.0 to 6.2 s, for 12.6 to 12.9 s of audio;
+  - for one short sentence, the first 0.25 s came in 85 to 118 ms, and the whole in 0.28 to 0.48 s;
+  - the first request after the server started took 0.65 s for its first 0.25 s; after 3 to 40 s without a request, 98 to 122 ms; after 150 s, 0.43 s, then 0.10 s right after.
+- Marius is the voice of the config file. On 2026-12-13, the transcription service heard back what the French male voices of the catalog said. On six sentences, Baptiste got one word fewer right than the others, 62 of 66 against 63. On fifteen sentences, Marius and Augustin got 149 words of 160 right, Arnaud, Jules and Lucien 148: the voices differ by a word, and Marius spoke the briskest, in 44.6 s against 45.5 s for Augustin. The model's own voice, `default`, speaks English, as Phonon's documentation says.
+- For the robot, the daemon gets Phonon's whole WAV; the real robot has not played a 24 kHz WAV yet. As Phonon and Gradium each get 10 s for the whole answer, a Phonon that streams but takes all of its 10 s would leave Gradium too little of the daemon's 15 s; Phonon renders three sentences in about 2 s.
+
+#### Beni's voice
+
+Export Beni's voice from [Gradium Studio](https://studio.gradium.ai): click ⋮ on the voice, then **Download for Phonon**, and save the file as `~/.cache/beni-voice/phonon/voices/beni.safetensors`. Stop and start the server again, with `scripts/phonon.sh stop` then `start`: it then serves the file as `beni`. Give it to beni-voice:
+
+```sh
+BENI_VOICES=phonon,gradium,say BENI_PHONON_VOICE_FR=beni npm start
+```
+
+The voice file stays out of the repository, and so does its use: the config file keeps Marius, and the end-to-end tests never use the presenter's voices.
 
 ### Gradium
 
@@ -319,7 +346,7 @@ The unit tests drive warm periods with a fake clock and a fake silent inference,
 
 ## Phonon server
 
-[Phonon](https://github.com/gradium-ai/xn-ptts) is Gradium's text-to-speech that runs on the Mac. Its server answers OpenAI's speech API, in Docker, with the French model [gradium/phonon-40m-fr](https://huggingface.co/gradium/phonon-40m-fr). beni-voice does not speak with it yet.
+[Phonon](https://github.com/gradium-ai/xn-ptts) is Gradium's text-to-speech that runs on the Mac. Its server answers OpenAI's speech API, in Docker, with the French model [gradium/phonon-40m-fr](https://huggingface.co/gradium/phonon-40m-fr). beni-voice speaks with it when `phonon` is in `voices.order` (see [Phonon](#phonon)).
 
 The French model is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): beni-voice uses it for the demo only, and a product would need a license from Gradium.
 
@@ -349,7 +376,7 @@ scripts/phonon.sh start
 scripts/phonon.sh stop
 ```
 
-`start` starts the server on `http://127.0.0.1:8880/v1`, or on the URL in `BENI_PHONON_URL`, which must be on 127.0.0.1 and end in `/v1`, and waits until it answers. `stop` stops it.
+`start` starts the server on the URL of `voices.phonon.url`, `http://127.0.0.1:8880/v1`, or of `BENI_PHONON_URL`, as beni-voice does, which must be on 127.0.0.1 and end in `/v1`, and waits until it answers. `stop` stops it.
 
 - The server reads the model's q8 weights, on the CPU, from a read-only mount.
 - It also serves the French voices of Gradium's catalog of voices, `gradium/phonon-voices`, at a pinned revision. Its first start downloads them into `~/.cache/beni-voice/phonon/cache`, in about 30 s; later starts take about 1 s.

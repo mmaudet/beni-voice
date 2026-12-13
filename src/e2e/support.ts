@@ -46,13 +46,27 @@ const ANSWER_TIMEOUT_MS = 20_000;
 export const SILENT_PLAYBACK: { readonly SDL_AUDIODRIVER: string } = { SDL_AUDIODRIVER: 'dummy' };
 
 /**
+ * The services and voices of the tests: the transcription service and the Phonon server that the
+ * end-to-end setup started, or that BENI_TRANSCRIPTION_URL and BENI_PHONON_URL named, and Phonon's
+ * voice from the config file, whatever BENI_PHONON_VOICE_FR says, as the tests' server has none of
+ * the presenter's own voices.
+ */
+function makeTestServiceEnv(): NodeJS.ProcessEnv {
+  return {
+    BENI_TRANSCRIPTION_URL: inject('transcriptionUrl'),
+    BENI_PHONON_URL: inject('phononUrl'),
+    BENI_PHONON_VOICE_FR: undefined,
+  };
+}
+
+/**
  * The config beni-voice would run with: its config file, with the environment's overrides and
- * the tests' transcription service.
+ * the tests' services.
  */
 export async function fetchTestConfig(): Promise<Config> {
   const loaded = await fetchConfig(join(ROOT, 'beni-voice.config.json'), {
     ...process.env,
-    BENI_TRANSCRIPTION_URL: inject('transcriptionUrl'),
+    ...makeTestServiceEnv(),
   });
   if (!loaded.ok) {
     throw new Error(loaded.errors.join('\n'));
@@ -179,8 +193,8 @@ export function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): 
 
 /**
  * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
- * on the Mac with say only, and uses the tests' transcription service, unless env says
- * otherwise, whatever the config file says. Only the tests of Gradium pay for its voice.
+ * on the Mac with say only, and uses the tests' services, unless env says otherwise, whatever the
+ * config file says. Only the tests of Gradium pay for its voice.
  */
 export class BeniVoiceProcess {
   readonly exited: Promise<number | null>;
@@ -198,7 +212,7 @@ export class BeniVoiceProcess {
         BENI_LOG_LEVEL: 'info',
         BENI_OUTPUT: 'mac',
         BENI_VOICES: 'say',
-        BENI_TRANSCRIPTION_URL: inject('transcriptionUrl'),
+        ...makeTestServiceEnv(),
         ...env,
       },
       stdio: 'pipe',
