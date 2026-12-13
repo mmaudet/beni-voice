@@ -136,6 +136,7 @@ The command prompts for the key, which so stays out of the shell history.
 
 - At startup, beni-voice lists the API's models, which checks the key and the model: it does not start when the API does not answer, refuses the key or does not list the model.
 - The proxy behind the API puts the end of a refused key in its error messages, and the key's alias when the key is over budget; beni-voice hides both.
+- No key holds a control character, such as a line break. One pasted on two lines would break the header that carries it, and the header's error quotes the whole key. So beni-voice refuses such a key when it reads it, Gradium's key too, says to add it again, and shows no part of it. The line break that ends what the Keychain gives is not part of the key.
 - beni-voice ignores the shell's `OPENAI_*` variables, which are meant for other tools. Of the headers the OpenAI client would send, it keeps only `Authorization`, `Content-Type` and `Accept`.
 
 ## Twake services
@@ -233,7 +234,7 @@ The voice file stays out of the repository, and so does its use: the config file
 
 ### Gradium key
 
-beni-voice reads Gradium's key at startup from the Keychain item of service `beni-voice` and account `gradium.ai`, and keeps it in memory only. Without it, Gradium is off: beni-voice says so, gives the command that creates the item, and speaks with the other voices. With no voice left, it does not start.
+beni-voice reads Gradium's key at startup from the Keychain item of service `beni-voice` and account `gradium.ai`, and keeps it in memory only. Without it, or with a key that holds a line break or another control character (see [API key](#api-key)), Gradium is off: beni-voice says so, gives the command that creates the item, and speaks with the other voices. With no voice left, it does not start.
 
 ```sh
 security add-generic-password -U -s beni-voice -a gradium.ai -w
