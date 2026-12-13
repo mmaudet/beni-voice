@@ -8,7 +8,7 @@
     "model": "qwen3.8-scaleway"
   },
   "voices": {
-    "order": ["gradium", "say"],
+    "order": ["phonon", "gradium", "say"],
     "phonon": {
       "url": "http://127.0.0.1:8880/v1",
       "fr": "Marius"
