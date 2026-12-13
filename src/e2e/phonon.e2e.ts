@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { beforeAll, describe, expect, inject, it } from 'vitest';
 
 import { makePhononVoice } from '../adapters/phonon-voice.ts';
@@ -139,6 +140,23 @@ describe('the beni-voice command with Phonon', () => {
     expect(beniVoice.stderr).toContain('beni-voice has no voice left to speak with.');
     expect(beniVoice.stderr).toContain('- Phonon: Start it with: scripts/phonon.sh start');
     expect(beniVoice.stdout).not.toContain('Beni is ready');
+  });
+
+  it('ends a turn quit during the answer as a quit: no problem, no cut, no timings', async () => {
+    const beniVoice = new BeniVoiceProcess({ BENI_LANGUAGE: 'fr', BENI_VOICES: 'phonon,say' });
+    await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
+    beniVoice.pressEnter();
+    await beniVoice.until(() => beniVoice.stdout.includes('Listening'));
+    await sleep(1_500);
+    beniVoice.pressEnter();
+    await beniVoice.until(() => beniVoice.stdout.includes('Speaking'));
+    beniVoice.interrupt();
+
+    expect(await beniVoice.exited).toBe(0);
+    expect(beniVoice.stdout).not.toContain('Problem with');
+    expect(beniVoice.stdout).not.toMatch(/· synthesis /);
+    expect(beniVoice.stderr).toContain('"event":"turn_quit"');
+    expect(beniVoice.stderr).not.toContain('"event":"voice_cut"');
   });
 
   it('says that Phonon is off in an English session, and speaks with say', async () => {

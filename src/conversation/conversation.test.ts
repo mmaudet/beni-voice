@@ -189,7 +189,9 @@ interface FakeVoice {
  */
 type FakeStep =
   | { readonly atMs: number; readonly audioMs: number }
-  | { readonly atMs: number; readonly error: string };
+  | { readonly atMs: number; readonly error: string }
+  /** The presenter quits, as with Ctrl-C, which aborts the request: the voice fails with quitError. */
+  | { readonly atMs: number; readonly quitError: string };
 
 /** A fake voice's audio is its text as 16-bit mono samples, at 100 a second: 5 ms a byte. */
 const FAKE_SAMPLE_RATE = 100;
@@ -200,6 +202,7 @@ function* speakAsAFakeVoice(
   voice: FakeVoice,
   text: string,
   clock: FakeClock,
+  quit: () => void,
 ): Generator<SpeechPiece> {
   if (voice.error instanceof Error) {
     throw voice.error;
@@ -209,7 +212,7 @@ function* speakAsAFakeVoice(
     return;
   }
   if (voice.steps !== undefined) {
-    yield* takeFakeSteps(voice.steps, clock);
+    yield* takeFakeSteps(voice.steps, clock, quit);
     return;
   }
   const audio = encodeWav(new TextEncoder().encode(text), FAKE_SAMPLE_RATE);
@@ -220,13 +223,22 @@ function* speakAsAFakeVoice(
 }
 
 /** Gives each step once the clock has moved on to its time, as the voice's reader asks for it. */
-function* takeFakeSteps(steps: readonly FakeStep[], clock: FakeClock): Generator<SpeechPiece> {
+function* takeFakeSteps(
+  steps: readonly FakeStep[],
+  clock: FakeClock,
+  quit: () => void,
+): Generator<SpeechPiece> {
   const askedAt = clock.now();
   const audioMs = steps.reduce((total, step) => total + ('audioMs' in step ? step.audioMs : 0), 0);
   const wav = encodeWav(new Uint8Array(audioMs / FAKE_MS_PER_BYTE), FAKE_SAMPLE_RATE);
   let sent = 0;
   for (const step of steps) {
     clock.advance(askedAt + step.atMs - clock.now());
+    if ('quitError' in step) {
+      quit();
+      yield { ok: false, error: step.quitError };
+      return;
+    }
     if ('error' in step) {
       yield { ok: false, error: step.error };
       return;
@@ -490,7 +502,13 @@ function setUp(script: Script = {}): Beni {
           beni.voicesAsked.push(voice.name);
           beni.synthesized.push({ text, language });
           clock.advance(voice.durationMs ?? script.durations?.synthesis ?? 0);
-          return ReadableStream.from(speakAsAFakeVoice(voice, text, clock));
+          // shutdown marks the session ended at once, as Ctrl-C does before it aborts requests.
+          const quitAndForget = (): void => {
+            conversation.shutdown().catch((error: unknown) => {
+              expect.unreachable(`shutdown cannot fail: ${String(error)}`);
+            });
+          };
+          return ReadableStream.from(speakAsAFakeVoice(voice, text, clock, quitAndForget));
         };
         const warmth = voice.keepWarm;
         if (warmth === undefined) {
@@ -1113,6 +1131,94 @@ describe('keeping the transcription service warm', () => {
     expect(beni.logs).toContainEqual({ level: 'info', event: 'keep_warm_unavailable', fields: {} });
     expect(beni.logs.filter((log) => log.level === 'warn')).toEqual([]);
     expect(beni.played).toEqual(['Bonjour Beni']);
+  });
+});
+
+describe('quitting during an answer', () => {
+  const QUIT_TURN = { level: 'info', event: 'turn_quit', fields: { during: 'speaking' } };
+
+  it.each(['mac', 'robot'] as const)(
+    'ends the turn as a quit before Beni speaks, asking no other voice and showing no problem, on the %s',
+    async (output) => {
+      const beni = setUp({
+        output,
+        voices: [
+          {
+            name: 'gradium',
+            steps: [{ atMs: 100, quitError: 'Gradium did not answer: This operation was aborted' }],
+          },
+          { name: 'say' },
+        ],
+      });
+
+      await askAQuestion(beni);
+
+      expect(beni.voicesAsked).toEqual(['gradium']);
+      expect(problemsOf(beni)).toEqual([]);
+      expect(timingsOf(beni)).toBeNull();
+      expect(beni.logs).toContainEqual(QUIT_TURN);
+      expect(beni.logs.map((log) => log.event)).not.toContain('turn');
+    },
+  );
+
+  it('ends the turn as a quit once Beni has begun to speak, without calling it a cut', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 300 },
+            {
+              atMs: 600,
+              quitError: 'Gradium stopped sending audio: This operation was aborted',
+            },
+          ],
+        },
+        { name: 'say' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.voicesAsked).toEqual(['gradium']);
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      { audioMs: 300, atMs: 100 },
+      { stoppedAtMs: 600 },
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs.map((log) => log.event)).not.toContain('voice_cut');
+    expect(beni.logs).toContainEqual(QUIT_TURN);
+  });
+
+  it('shows nothing of a transcription that the quit aborted, and lets the exit wait for the turn', async () => {
+    const transcribing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      transcriptionGate: transcribing.promise,
+      transcription: { ok: false, error: 'This operation was aborted' },
+    });
+    await beni.conversation.pushToTalk();
+    const answering = beni.conversation.pushToTalk();
+
+    await beni.conversation.shutdown();
+    let ended = false;
+    const turnEnd = beni.conversation.waitUntilTheTurnEnds().then(() => {
+      ended = true;
+    });
+    await Promise.resolve();
+    const endedBeforeTheTranscription = ended;
+    transcribing.resolve(undefined);
+    await turnEnd;
+    await answering;
+
+    expect(endedBeforeTheTranscription).toBe(false);
+    expect(beni.voicesAsked).toEqual([]);
+    expect(beni.shown.filter((event) => event.type !== 'phase')).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_quit',
+      fields: { during: 'transcribing' },
+    });
   });
 });
 
