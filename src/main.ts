@@ -183,8 +183,9 @@ async function main(): Promise<number> {
 
   await waitUntilTheOperatorQuits(conversation, logger);
   await conversation.shutdown();
-  await closeServers();
+  // Stops Beni's voice, and any request under way, without waiting for the servers to close.
   session.abort();
+  await closeServers();
   process.stdout.write('\nBye.\n');
   return 0;
 }

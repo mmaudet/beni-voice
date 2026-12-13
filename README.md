@@ -47,7 +47,7 @@ At startup, beni-voice reads the API keys, starts the MCP servers of Twake Calen
 - Each turn shows what Beni heard and said. It also shows how long recording, transcription, the language model (`thinking`) and synthesis took, and the first audio: the time from the end of the question until the answer's first samples are handed to ffplay.
 - When the language model called tools, `tools` lists them, in order, with their time, such as `tools twake-dav__get_todays_schedule 0.31 s`. A call marked `refused` ran nothing, and one marked `failed` made Beni apologize. The thinking time includes them.
 - Synthesis lists each voice asked, in order, with its time from the request to its last piece of audio, or to its failure, such as `synthesis gradium failed 2.00 s, say 0.31 s`. The voice not marked `failed` spoke. One marked `cut` failed once Beni had begun to speak with it (see [Voices](#voices)).
-- Ctrl-C stops any recording and quits.
+- Ctrl-C stops any recording, the request to the voice and Beni's voice, where they are, and quits.
 
 ffplay adds 0.3 to 0.4 s per answer, part of it before the first sound, which the first audio does not include.
 
