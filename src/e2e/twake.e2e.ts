@@ -52,7 +52,8 @@ interface ListedMail {
   readonly senderWords: readonly string[];
 }
 
-interface ListedMention {
+/** A chat message as Twake Chat's server lists it, by the words of its author and of its room. */
+interface ListedChatMessage {
   /** The words of its author's name and Matrix id before the server, as for mail. */
   readonly senderWords: readonly string[];
   readonly roomWords: readonly string[];
@@ -267,7 +268,7 @@ async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<
 }
 
 /** The presenter's latest mentions in the chat, as get_mentions gives them by default. */
-async function fetchMentions(): Promise<ListedMention[]> {
+async function fetchMentions(): Promise<ListedChatMessage[]> {
   const listed = await fetchToolJson(TWAKE_CHAT, 'get_mentions', {});
   const mentions: unknown = isRecord(listed) ? listed.mentions : null;
   if (!Array.isArray(mentions)) {
@@ -277,12 +278,16 @@ async function fetchMentions(): Promise<ListedMention[]> {
     if (!isRecord(mention) || !isRecord(mention.room)) {
       return [];
     }
-    const name = typeof mention.from === 'string' ? mention.from : '';
-    const id = typeof mention.from_id === 'string' ? mention.from_id : '';
     const room = typeof mention.room.name === 'string' ? mention.room.name : '';
-    const senderWords = normalizeWords(`${name} ${id.split(':')[0] ?? ''}`);
-    return [{ senderWords, roomWords: normalizeWords(room) }];
+    return [{ senderWords: computeSenderWords(mention), roomWords: normalizeWords(room) }];
   });
+}
+
+/** The words of a chat message's author: its name, and its Matrix id before the server. */
+function computeSenderWords(message: Readonly<Record<string, unknown>>): string[] {
+  const name = typeof message.from === 'string' ? message.from : '';
+  const id = typeof message.from_id === 'string' ? message.from_id : '';
+  return normalizeWords(`${name} ${id.split(':')[0] ?? ''}`);
 }
 
 /** The ids of the chat rooms with unread messages, most recent activity first. */
