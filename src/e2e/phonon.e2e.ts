@@ -85,16 +85,16 @@ describe("Phonon's voice", () => {
     }
   });
 
-  it('has Beni speak within 0.5 s of the request, once warm, and stays ahead of him to the end', async () => {
+  it('has Beni speak within 0.5 s of the request, kept warm while the presenter speaks, and stays ahead of him to the end', async () => {
     const session = new AbortController();
     try {
-      const voice = makeVoice(session.signal);
-      const warmUp = await gatherSpeech(voice.synthesize('Bonjour.', 'fr'));
-      expect(warmUp.ok ? 'spoke' : warmUp.error).toBe('spoke');
-
-      const { writes, problems } = await recordVoiceTurn(voice, THREE_SENTENCES);
+      const { writes, problems, logs } = await recordVoiceTurn(
+        makeVoice(session.signal),
+        THREE_SENTENCES,
+      );
 
       expect(problems).toEqual([]);
+      expect(logs).not.toContain('voice_keep_warm_failed');
       expect(writes[0]?.atMs ?? Number.POSITIVE_INFINITY).toBeLessThan(500);
       expect(findLatePieces(writes)).toEqual([]);
       expect(writes.at(-1)?.audioMs).toBeGreaterThan(5_000);

@@ -310,3 +310,27 @@ describe('the Phonon voice', () => {
     expect(speech.ok ? '' : speech.error).toMatch(/^Phonon did not answer: fetch failed/);
   });
 });
+
+describe("keeping Phonon's server warm", () => {
+  it('has the server say a short French text with the voice, which nobody hears', async () => {
+    const phonon = await startFakeHttpServer({ routes: { 'POST /v1/audio/speech': SPOKEN } });
+
+    const warmth = await makeVoice(phonon.url).keepWarm?.();
+
+    expect(warmth).toEqual({ ok: true });
+    expect(phonon.requests).toEqual([
+      {
+        route: 'POST /v1/audio/speech',
+        body: { input: 'Bonjour.', voice: 'Marius', response_format: 'wav' },
+      },
+    ]);
+  });
+
+  it('says why the server could not say it', async () => {
+    const phonon = await startFakeHttpServer({ status: 503, body: { detail: 'busy' } });
+
+    const warmth = await makeVoice(phonon.url).keepWarm?.();
+
+    expect(warmth).toEqual({ ok: false, error: 'Phonon refused the request: HTTP 503' });
+  });
+});

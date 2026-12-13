@@ -3,7 +3,7 @@ import {
   type SessionLanguage,
   type VoicesByLanguage,
 } from '../conversation/language.ts';
-import type { SpeechPiece, VoiceProvider } from '../conversation/ports.ts';
+import type { SpeechPiece, VoiceProvider, Warmth } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { isRecord } from '../json.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl } from './http.ts';
@@ -22,18 +22,36 @@ export interface PhononVoiceOptions {
 /** How long the server may take to list its model's languages. */
 const MODELS_TIMEOUT_MS = 2_000;
 
-/** The short French text that the server says when it is checked, which nobody hears. */
-const CHECK_TEXT = 'Bonjour.';
+/**
+ * The short French text that warms the server, at the startup check and while the presenter
+ * speaks; nobody hears it.
+ */
+const WARM_UP_TEXT = 'Bonjour.';
 
-/** How long the check's short text may take in all, even on the Mac, where answers may not. */
-const CHECK_WHOLE_LIMIT_MS = 5_000;
+/** How long the warm-up may take in all, even on the Mac, where answers have no such limit. */
+const WARM_UP_WHOLE_LIMIT_MS = 5_000;
+
+/** Phonon's voice, which always has a server to keep warm. */
+export interface PhononVoice extends VoiceProvider {
+  keepWarm(): Promise<Warmth>;
+}
 
 /**
  * Synthesizes WAV with Phonon's server, one request per text, and passes the audio on as it
  * arrives: the first piece holds the header and the first samples. Phonon speaks only French here.
  */
-export function makePhononVoice(options: PhononVoiceOptions): VoiceProvider {
+export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
   const endpoint = makeServiceUrl(options.url, 'audio/speech');
+  const fetchPieces = (text: string, limits: SpeechLimits): AsyncIterable<SpeechPiece> =>
+    fetchSpeechPieces(
+      endpoint,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: text, voice: options.voices.fr, response_format: 'wav' }),
+      },
+      { service: 'Phonon', limits, findRefusalReason, signal: options.signal },
+    );
   return {
     name: 'phonon',
     async *synthesize(text: string, language: SessionLanguage): AsyncGenerator<SpeechPiece> {
@@ -42,15 +60,12 @@ export function makePhononVoice(options: PhononVoiceOptions): VoiceProvider {
         yield { ok: false, error: `Phonon is off, as ${problem}` };
         return;
       }
-      yield* fetchSpeechPieces(
-        endpoint,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ input: text, voice: options.voices.fr, response_format: 'wav' }),
-        },
-        { service: 'Phonon', limits: options.limits, findRefusalReason, signal: options.signal },
-      );
+      yield* fetchPieces(text, options.limits);
+    },
+    keepWarm: async (): Promise<Warmth> => {
+      const limits = { ...options.limits, wholeLimitMs: WARM_UP_WHOLE_LIMIT_MS };
+      const speech = await gatherSpeech(fetchPieces(WARM_UP_TEXT, limits));
+      return speech.ok ? { ok: true } : { ok: false, error: speech.error };
     },
   };
 }
@@ -101,12 +116,10 @@ export async function fetchPhononProblem(
   if (!languages.includes('fr')) {
     return { kind: 'not phonon', reason: `${server} speaks ${languages.join(', ')}, not fr` };
   }
-  const limits = { ...options.limits, wholeLimitMs: CHECK_WHOLE_LIMIT_MS };
-  const voice = makePhononVoice({ ...options, limits });
-  const speech = await gatherSpeech(voice.synthesize(CHECK_TEXT, 'fr'));
-  return speech.ok
+  const warmth = await makePhononVoice(options).keepWarm();
+  return warmth.ok
     ? null
-    : { kind: 'cannot speak', reason: `it could not say a short text: ${speech.error}` };
+    : { kind: 'cannot speak', reason: `it could not say a short text: ${warmth.error}` };
 }
 
 /**
