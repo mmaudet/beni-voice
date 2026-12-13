@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { LogFields, RobotBody } from '../conversation/ports.ts';
@@ -6,10 +8,30 @@ import {
   closeFakeHttpServers,
   type FakeAnswer,
   type FakeHttpServer,
+  type RecordedRequest,
   startFakeHttpServer,
 } from './fake-http-server.ts';
 
-afterEach(closeFakeHttpServers);
+/** The sessions of the bodies that a test made, which end with it. */
+const sessions: AbortController[] = [];
+
+afterEach(async () => {
+  for (const session of sessions.splice(0)) {
+    session.abort();
+  }
+  await closeFakeHttpServers();
+});
+
+/** How often the body's mode is read while a skipped LED change waits, short for the tests. */
+const RESUME_CHECK_MS = 20;
+
+/** Longer than five readings of the body's mode while a skipped LED change waits. */
+const WAITING_SPAN_MS = 150;
+
+/** How long the robot's resume may take to show on its LEDs. */
+const RESUME_SHOWN_MS = 1_000;
+
+const LEDS_OFF_REQUEST = { route: 'POST /api/led/preset', body: { preset: 'off' } };
 
 interface LogRecord {
   readonly level: 'info' | 'warn';
@@ -19,11 +41,17 @@ interface LogRecord {
 
 const STATE_REQUEST = { route: 'GET /api/state', body: null };
 
-/** The body, whose logs go to logs. */
-function makeBody(daemon: FakeHttpServer, logs: LogRecord[] = []): RobotBody {
+/** The body, whose logs go to logs, for a session that ends with the test unless it ends first. */
+function makeBody(
+  daemon: FakeHttpServer,
+  logs: LogRecord[] = [],
+  session = new AbortController(),
+): RobotBody {
+  sessions.push(session);
   return makeDaemonBody({
     url: daemon.url,
-    signal: new AbortController().signal,
+    signal: session.signal,
+    resumeCheckMs: RESUME_CHECK_MS,
     logger: {
       info: (event, fields = {}) => {
         logs.push({ level: 'info', event, fields });
@@ -38,6 +66,19 @@ function makeBody(daemon: FakeHttpServer, logs: LogRecord[] = []): RobotBody {
 /** What the daemon answers any request with: done, and a state where the body is in this mode. */
 function makeDaemonAnswer(mode: string): FakeAnswer {
   return { status: 200, body: { ok: true, data: { body_state: { mode } } } };
+}
+
+function findLedRequests(daemon: FakeHttpServer): RecordedRequest[] {
+  return daemon.requests.filter(({ route }) => route.startsWith('POST /api/led/'));
+}
+
+/** Waits until the condition holds, for at most this long, and says whether it held. */
+async function waitUntil(condition: () => boolean, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition() && Date.now() < deadline) {
+    await sleep(20);
+  }
+  return condition();
 }
 
 describe('the robot body, through the oh-my-beni daemon', () => {
@@ -149,6 +190,147 @@ describe('the robot body, through the oh-my-beni daemon', () => {
       error: 'the body mode could not be read: the daemon state has no body mode',
     });
     expect(daemon.requests).toEqual([STATE_REQUEST]);
+  });
+
+  it('makes the last LED change skipped once the robot is resumed, logs it, then stops reading', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('PAUSED'));
+    const logs: LogRecord[] = [];
+    const body = makeBody(daemon, logs);
+    await body.lightLeds('blue');
+    await body.turnLedsOff();
+
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    const isShown = await waitUntil(() => findLedRequests(daemon).length > 0, RESUME_SHOWN_MS);
+    const requestsOnceShown = daemon.requests.length;
+    await sleep(WAITING_SPAN_MS);
+
+    expect(isShown).toBe(true);
+    expect(findLedRequests(daemon)).toEqual([LEDS_OFF_REQUEST]);
+    expect(logs.at(-1)).toEqual({
+      level: 'info',
+      event: 'leds_restored',
+      fields: { leds: 'off', mode: 'READY' },
+    });
+    expect(daemon.requests).toHaveLength(requestsOnceShown);
+  });
+
+  it('reads the body mode only while a skipped LED change waits', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('READY'));
+    await makeBody(daemon).turnLedsOff();
+
+    await sleep(WAITING_SPAN_MS);
+
+    expect(daemon.requests.map(({ route }) => route)).toEqual([
+      'GET /api/state',
+      'POST /api/led/preset',
+    ]);
+  });
+
+  it('drops a skipped LED change once a newer one is made', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('PAUSED'));
+    const body = makeBody(daemon);
+    await body.lightLeds('blue');
+
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    await body.turnLedsOff();
+    await sleep(WAITING_SPAN_MS);
+
+    expect(findLedRequests(daemon)).toEqual([LEDS_OFF_REQUEST]);
+  });
+
+  it('never makes a skipped LED change after a newer one asked while it is made', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('PAUSED'));
+    const body = makeBody(daemon);
+    await body.lightLeds('blue');
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    const releaseResumeReading = daemon.holdNextAnswer();
+    const isReading = await waitUntil(() => daemon.requests.length === 2, RESUME_SHOWN_MS);
+
+    const newer = body.turnLedsOff();
+    await sleep(WAITING_SPAN_MS);
+    releaseResumeReading();
+    const result = await newer;
+
+    expect(isReading).toBe(true);
+    expect(result).toEqual({ ok: true });
+    expect(findLedRequests(daemon).map(({ route }) => route)).toEqual([
+      'POST /api/led/pixels',
+      'POST /api/led/preset',
+    ]);
+    expect(findLedRequests(daemon).at(-1)).toEqual(LEDS_OFF_REQUEST);
+  });
+
+  it('makes the LED change skipped in each pause once the robot is resumed', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('PAUSED'));
+    const body = makeBody(daemon);
+    await body.lightLeds('blue');
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    const isFirstShown = await waitUntil(
+      () => findLedRequests(daemon).length === 1,
+      RESUME_SHOWN_MS,
+    );
+
+    daemon.changeAnswer(makeDaemonAnswer('PAUSED'));
+    await body.turnLedsOff();
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    const isSecondShown = await waitUntil(
+      () => findLedRequests(daemon).length === 2,
+      RESUME_SHOWN_MS,
+    );
+
+    expect([isFirstShown, isSecondShown]).toEqual([true, true]);
+    expect(findLedRequests(daemon).at(-1)).toEqual(LEDS_OFF_REQUEST);
+  });
+
+  it('logs a skipped LED change that the daemon refuses once resumed, and does not retry it', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('PAUSED'));
+    const logs: LogRecord[] = [];
+    await makeBody(daemon, logs).turnLedsOff();
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    const releaseResumeReading = daemon.holdNextAnswer();
+    const isReading = await waitUntil(() => daemon.requests.length === 2, RESUME_SHOWN_MS);
+
+    daemon.changeAnswer({ status: 409, body: { ok: false, error: 'the LEDs are locked' } });
+    releaseResumeReading();
+    const isTried = await waitUntil(() => findLedRequests(daemon).length > 0, RESUME_SHOWN_MS);
+    // A retry would now find the robot resumed, and make the change again.
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    await sleep(WAITING_SPAN_MS);
+
+    expect([isReading, isTried]).toEqual([true, true]);
+    expect(findLedRequests(daemon)).toEqual([LEDS_OFF_REQUEST]);
+    expect(logs.at(-1)).toEqual({
+      level: 'warn',
+      event: 'leds_failed',
+      fields: { leds: 'off', message: 'the LEDs are locked' },
+    });
+  });
+
+  it('makes the newest LED change once the robot is resumed, even one it could not check', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('PAUSED'));
+    const body = makeBody(daemon);
+    await body.lightLeds('blue');
+    daemon.changeAnswer({ status: 200, body: { ok: true, data: { body_state: {} } } });
+    const unchecked = await body.turnLedsOff();
+
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    const isShown = await waitUntil(() => findLedRequests(daemon).length > 0, RESUME_SHOWN_MS);
+
+    expect(unchecked.ok).toBe(false);
+    expect(isShown).toBe(true);
+    expect(findLedRequests(daemon)).toEqual([LEDS_OFF_REQUEST]);
+  });
+
+  it('stops waiting for the resume once its session ends', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('PAUSED'));
+    const session = new AbortController();
+    await makeBody(daemon, [], session).turnLedsOff();
+
+    session.abort();
+    daemon.changeAnswer(makeDaemonAnswer('READY'));
+    await sleep(WAITING_SPAN_MS);
+
+    expect(findLedRequests(daemon)).toEqual([]);
   });
 
   it.each([true, false])(

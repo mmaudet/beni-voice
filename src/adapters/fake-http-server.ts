@@ -1,4 +1,9 @@
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 
 /** A request the fake server received. */
 export interface RecordedRequest {
@@ -23,6 +28,14 @@ export interface FakeHttpServer {
   readonly requests: readonly RecordedRequest[];
   /** The headers of each request, in the same order. */
   readonly headers: readonly IncomingHttpHeaders[];
+  /** Answers the requests that follow with this answer instead. Setting it cannot fail. */
+  changeAnswer(answer: FakeAnswer): void;
+  /**
+   * Holds back the answer to the next request, the answer in force when that request comes, until
+   * the release returned is called. Releasing cannot fail. The requests after it are answered at
+   * once.
+   */
+  holdNextAnswer(): () => void;
   /** Stops listening and drops the requests left unanswered, even if it was already stopped. */
   close(): Promise<void>;
 }
@@ -30,7 +43,10 @@ export interface FakeHttpServer {
 const runningServers = new Set<FakeHttpServer>();
 
 /** Starts a fake server on a free port of 127.0.0.1, which records each request then answers. */
-export async function startFakeHttpServer(answer: FakeAnswer): Promise<FakeHttpServer> {
+export async function startFakeHttpServer(firstAnswer: FakeAnswer): Promise<FakeHttpServer> {
+  let answer = firstAnswer;
+  /** What releases the answer to the next request, or null when it goes at once. */
+  let nextAnswerRelease: Promise<undefined> | null = null;
   const requests: RecordedRequest[] = [];
   const headers: IncomingHttpHeaders[] = [];
   const server = createServer((request, response) => {
@@ -45,16 +61,8 @@ export async function startFakeHttpServer(answer: FakeAnswer): Promise<FakeHttpS
         route: `${request.method ?? ''} ${request.url ?? ''}`,
         body: text === '' ? null : (JSON.parse(text) as unknown),
       });
-      if (answer === 'no answer') {
-        return;
-      }
-      if ('bytes' in answer) {
-        response.writeHead(answer.status, { 'Content-Type': answer.contentType });
-        response.end(answer.bytes);
-        return;
-      }
-      response.writeHead(answer.status, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify(answer.body));
+      sendAnswerAndForget(response, answer, nextAnswerRelease);
+      nextAnswerRelease = null;
     });
   });
   await new Promise<void>((resolve) => {
@@ -68,10 +76,55 @@ export async function startFakeHttpServer(answer: FakeAnswer): Promise<FakeHttpS
     url: `http://127.0.0.1:${String(address.port)}`,
     requests,
     headers,
+    changeAnswer: (next) => {
+      answer = next;
+    },
+    holdNextAnswer: () => {
+      const release = Promise.withResolvers<undefined>();
+      nextAnswerRelease = release.promise;
+      return () => {
+        release.resolve(undefined);
+      };
+    },
     close: () => closeServer(server),
   };
   runningServers.add(fake);
   return fake;
+}
+
+/**
+ * Answers in the background, so that a held answer never holds up the requests after it. A failure
+ * to answer drops the connection, which the client sees.
+ */
+function sendAnswerAndForget(
+  response: ServerResponse,
+  answer: FakeAnswer,
+  release: Promise<undefined> | null,
+): void {
+  sendAnswer(response, answer, release).catch(() => {
+    response.destroy();
+  });
+}
+
+/** Sends the answer, once released when it is held. */
+async function sendAnswer(
+  response: ServerResponse,
+  answer: FakeAnswer,
+  release: Promise<undefined> | null,
+): Promise<void> {
+  if (release !== null) {
+    await release;
+  }
+  if (answer === 'no answer') {
+    return;
+  }
+  if ('bytes' in answer) {
+    response.writeHead(answer.status, { 'Content-Type': answer.contentType });
+    response.end(answer.bytes);
+    return;
+  }
+  response.writeHead(answer.status, { 'Content-Type': 'application/json' });
+  response.end(JSON.stringify(answer.body));
 }
 
 /** Stops every fake server the test started, for an afterEach hook. */
