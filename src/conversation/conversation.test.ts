@@ -28,7 +28,9 @@ import type {
   Transcription,
   TurnEvent,
   TurnTimings,
+  VoiceProvider,
   WarmPeriod,
+  Warmth,
 } from './ports.ts';
 
 const QUESTION_WAV = new Uint8Array([82, 73, 70, 70]);
@@ -174,6 +176,11 @@ interface FakeVoice {
   readonly pieces?: number;
   /** Its audio as timed steps, in place of the text it was given. */
   readonly steps?: readonly FakeStep[];
+  /**
+   * What its keep-warm request returns, for a voice that has something to warm; 'no answer' leaves
+   * it pending forever.
+   */
+  readonly keepWarm?: Warmth | 'no answer';
 }
 
 /**
@@ -269,6 +276,8 @@ interface Beni {
   readonly microphone: ('start' | 'stop' | 'discard')[];
   /** For each keep-warm request, the microphone events that came before it. */
   readonly keepWarmRequests: string[][];
+  /** For each keep-warm request to a voice, the voice and the microphone events before it. */
+  readonly voiceKeepWarmRequests: { voice: string; microphone: string[] }[];
   readonly transcribed: { wav: Uint8Array; language: SessionLanguage }[];
   /** The messages of each request to the chat model. */
   readonly chatRequests: (readonly ChatMessage[])[];
@@ -299,6 +308,7 @@ function setUp(script: Script = {}): Beni {
     clock,
     microphone: [],
     keepWarmRequests: [],
+    voiceKeepWarmRequests: [],
     transcribed: [],
     chatRequests: [],
     toolsOffered: [],
@@ -472,15 +482,32 @@ function setUp(script: Script = {}): Beni {
         { servers, maxRounds: script.maxToolRounds ?? 3 },
         clock,
       ),
-      voices: (script.voices ?? [{ name: 'fake voice' }]).map((voice) => ({
-        name: voice.name,
-        synthesize: (text: string, language: SessionLanguage): AsyncIterable<SpeechPiece> => {
+      voices: (script.voices ?? [{ name: 'fake voice' }]).map((voice): VoiceProvider => {
+        const synthesize = (
+          text: string,
+          language: SessionLanguage,
+        ): AsyncIterable<SpeechPiece> => {
           beni.voicesAsked.push(voice.name);
           beni.synthesized.push({ text, language });
           clock.advance(voice.durationMs ?? script.durations?.synthesis ?? 0);
           return ReadableStream.from(speakAsAFakeVoice(voice, text, clock));
-        },
-      })),
+        };
+        const warmth = voice.keepWarm;
+        if (warmth === undefined) {
+          return { name: voice.name, synthesize };
+        }
+        return {
+          name: voice.name,
+          synthesize,
+          keepWarm: (): Promise<Warmth> => {
+            beni.voiceKeepWarmRequests.push({
+              voice: voice.name,
+              microphone: [...beni.microphone],
+            });
+            return warmth === 'no answer' ? new Promise(() => undefined) : Promise.resolve(warmth);
+          },
+        };
+      }),
       output,
       display: {
         show: (event) => {
@@ -1085,6 +1112,75 @@ describe('keeping the transcription service warm', () => {
 
     expect(beni.logs).toContainEqual({ level: 'info', event: 'keep_warm_unavailable', fields: {} });
     expect(beni.logs.filter((log) => log.level === 'warn')).toEqual([]);
+    expect(beni.played).toEqual(['Bonjour Beni']);
+  });
+});
+
+describe('keeping the voices warm', () => {
+  it('is asked of each voice that has something to warm, as soon as the microphone is open', async () => {
+    const beni = setUp({
+      voices: [
+        { name: 'phonon', keepWarm: { ok: true } },
+        { name: 'gradium' },
+        { name: 'local voice', keepWarm: { ok: true } },
+      ],
+    });
+
+    await beni.conversation.pushToTalk();
+
+    expect(beni.voiceKeepWarmRequests).toEqual([
+      { voice: 'phonon', microphone: ['start'] },
+      { voice: 'local voice', microphone: ['start'] },
+    ]);
+  });
+
+  it('is not asked for when the microphone cannot start', async () => {
+    const beni = setUp({
+      microphoneError: 'the microphone sent no audio',
+      voices: [{ name: 'phonon', keepWarm: { ok: true } }],
+    });
+
+    await beni.conversation.pushToTalk();
+
+    expect(beni.voiceKeepWarmRequests).toEqual([]);
+  });
+
+  it('delays nothing when a voice does not answer', async () => {
+    const beni = setUp({
+      voices: [{ name: 'phonon', keepWarm: 'no answer' }],
+      durations: { transcription: 420, synthesis: 310 },
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(beni.shown).toContainEqual({
+      type: 'timings',
+      timings: {
+        recordingMs: 0,
+        transcriptionMs: 420,
+        thinkingMs: 0,
+        tools: [],
+        synthesis: [{ voice: 'phonon', durationMs: 310, outcome: 'spoke' }],
+        firstAudioMs: 730,
+      },
+    });
+  });
+
+  it("is logged with the voice's name when it fails, and the turn goes on", async () => {
+    const beni = setUp({
+      voices: [
+        { name: 'phonon', keepWarm: { ok: false, error: 'Phonon refused the request: HTTP 503' } },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'voice_keep_warm_failed',
+      fields: { voice: 'phonon', message: 'Phonon refused the request: HTTP 503' },
+    });
     expect(beni.played).toEqual(['Bonjour Beni']);
   });
 });

@@ -217,7 +217,35 @@ export class Conversation {
     this.#recording = started.recording;
     this.#listeningSince = this.#ports.clock.now();
     this.#keepTranscriptionWarmAndForget();
+    this.#keepVoicesWarmAndForget();
     this.#enter('listening');
+  }
+
+  /**
+   * Asks each voice of the chain that has something to warm, so that the answer starts as fast
+   * after a pause as after another answer. The turn never waits for it.
+   */
+  #keepVoicesWarmAndForget(): void {
+    for (const voice of this.#ports.voices) {
+      this.#keepVoiceWarm(voice).catch((error: unknown) => {
+        this.#logVoiceKeepWarmFailure(voice, describeError(error));
+      });
+    }
+  }
+
+  /** A voice that stays cold only costs latency, so the outcome is only logged. */
+  async #keepVoiceWarm(voice: VoiceProvider): Promise<void> {
+    if (voice.keepWarm === undefined) {
+      return;
+    }
+    const warmth = await voice.keepWarm();
+    if (!warmth.ok) {
+      this.#logVoiceKeepWarmFailure(voice, warmth.error);
+    }
+  }
+
+  #logVoiceKeepWarmFailure(voice: VoiceProvider, message: string): void {
+    this.#ports.logger.warn('voice_keep_warm_failed', { voice: voice.name, message });
   }
 
   /** While the presenter speaks; a failure only costs latency, so the turn never waits for it. */

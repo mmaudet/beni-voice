@@ -184,7 +184,15 @@ export interface VoiceProvider {
   readonly name: string;
   /** Gives the text's WAV in pieces, in order, as they come. */
   synthesize(text: string, language: SessionLanguage): AsyncIterable<SpeechPiece>;
+  /**
+   * Asks the voice's service to stay fast for the next answer, as a server that runs on the Mac
+   * slows down once idle. A voice with nothing to warm, such as a cloud API, has none.
+   */
+  keepWarm?(): Promise<Warmth>;
 }
+
+/** Whether a voice's service is warm for the next answer, or why it could not be warmed. */
+export type Warmth = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 export type Playback = { readonly ok: true } | { readonly ok: false; readonly error: string };
 

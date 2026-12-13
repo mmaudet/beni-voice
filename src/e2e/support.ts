@@ -291,7 +291,12 @@ export interface SpeakerWrite {
 export interface VoiceTurn {
   readonly writes: readonly SpeakerWrite[];
   readonly problems: readonly TurnEvent[];
+  /** The lines that the turn logged, metadata only. */
+  readonly logs: string;
 }
+
+/** How long the presenter speaks in a recorded turn, while the voices are kept warm. */
+const SPEAKING_MS = 1_000;
 
 /**
  * Has Beni say the text with the voice, through the conversation core on the Mac, with a speaker
@@ -300,6 +305,7 @@ export interface VoiceTurn {
 export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promise<VoiceTurn> {
   const writes: SpeakerWrite[] = [];
   const shown: TurnEvent[] = [];
+  const logs = makeCapturedLogs();
   let askedAt = 0;
   const speaker: Speaker = {
     start: () => {
@@ -331,14 +337,19 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
           shown.push(event);
         },
       },
-      logger: makeCapturedLogs().logger,
+      logger: logs.logger,
     },
     { language: 'fr' },
   );
   await conversation.pushToTalk();
+  await sleep(SPEAKING_MS);
   askedAt = performance.now();
   await conversation.pushToTalk();
-  return { writes, problems: shown.filter((event) => event.type === 'problem') };
+  return {
+    writes,
+    problems: shown.filter((event) => event.type === 'problem'),
+    logs: logs.text,
+  };
 }
 
 /**
