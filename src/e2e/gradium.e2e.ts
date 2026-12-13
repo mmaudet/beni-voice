@@ -4,7 +4,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { closeFakeHttpServers, startFakeHttpServer } from '../adapters/fake-http-server.ts';
-import { type GradiumLimits, makeGradiumVoice } from '../adapters/gradium-voice.ts';
+import { makeGradiumVoice } from '../adapters/gradium-voice.ts';
+import type { SpeechLimits } from '../adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { computeWavAudioMs, encodeWav } from '../audio/wav.ts';
@@ -33,7 +34,7 @@ const THREE_SENTENCES =
   "d'y aller.";
 
 /** Twice what beni-voice gives Gradium, so that a slow network does not fail the round trip. */
-const GRADIUM_LIMITS: GradiumLimits = {
+const GRADIUM_LIMITS: SpeechLimits = {
   firstSamplesLimitMs: 4_000,
   pieceGapLimitMs: 4_000,
   wholeLimitMs: null,
@@ -68,7 +69,7 @@ describe("Gradium's voice", () => {
           url: config.voices.gradiumUrl,
           apiKey: await fetchGradiumKey(),
           voices: config.voices.gradium,
-          ...GRADIUM_LIMITS,
+          limits: GRADIUM_LIMITS,
           signal: session.signal,
         });
         const transcriber = makeTranscriptionClient({
@@ -126,7 +127,7 @@ describe("Gradium's voice", () => {
               url: config.voices.gradiumUrl,
               apiKey: await fetchGradiumKey(),
               voices: config.voices.gradium,
-              ...GRADIUM_LIMITS,
+              limits: GRADIUM_LIMITS,
               signal: session.signal,
             }),
           ],

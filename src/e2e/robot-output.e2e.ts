@@ -6,8 +6,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { makeDaemonBody } from '../adapters/daemon-body.ts';
-import { type GradiumLimits, makeGradiumVoice } from '../adapters/gradium-voice.ts';
+import { makeGradiumVoice } from '../adapters/gradium-voice.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
+import type { SpeechLimits } from '../adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { startTtsEndpoint } from '../adapters/tts-endpoint.ts';
@@ -77,7 +78,7 @@ const RESUME_SHOWN_MS = 2_000;
 const TEST_OPERATOR = { by: 'beni-voice-e2e' };
 
 /** What beni-voice gives Gradium, so that the daemon, which waits 15 s, gets the audio in time. */
-const GRADIUM_LIMITS: GradiumLimits = {
+const GRADIUM_LIMITS: SpeechLimits = {
   firstSamplesLimitMs: 2_000,
   pieceGapLimitMs: 2_000,
   wholeLimitMs: 10_000,
@@ -194,7 +195,7 @@ describe('the robot output, against the mock daemon', () => {
         url: config.voices.gradiumUrl,
         apiKey: gradiumKey,
         voices: config.voices.gradium,
-        ...GRADIUM_LIMITS,
+        limits: GRADIUM_LIMITS,
         signal,
       }),
     );
