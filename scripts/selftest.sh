@@ -16,13 +16,18 @@
 #   - it starts the daemon, which listens on 127.0.0.1 only;
 #   - no key of the shell reaches the daemon;
 #   - it stops the daemon.
+# Checks on scripts/phonon.sh, which runs Phonon's server in Docker, once its setup is done:
+#   - it starts the server, which listens on 127.0.0.1 only;
+#   - no key of the shell reaches the server;
+#   - it stops the server.
 # Then the assistant's end-to-end tests (npm run e2e) run against this service, the robot ones
 # against the mock daemon: the sway guard, a French question said back through the daemon, the
 # daemon's request to beni-voice's TTS endpoint in its contract format, Gradium's audio played by
 # the daemon, and the red LEDs of the paused robot left alone. The answer ones call the language
 # model's real API: Beni's persona, a follow-up in one session, and the startup checks of the key
 # and the model. The Gradium ones call Gradium's real API: a French and an English sentence heard
-# back, and the command with Gradium first, without its key, and with Gradium refusing. The Twake
+# back, and the command with Gradium first, without its key, and with Gradium refusing. The Phonon
+# ones run against a server that the end-to-end setup starts with scripts/phonon.sh. The Twake
 # ones only read Twake Calendar, Mail and Chat, through their live MCP servers: each allowed tool
 # listed as read-only, the newest unread mail and the unread chat rooms left unread once read
 # directly, today's agenda, "Et demain ?" as a follow-up, the important unread mail, which stays
@@ -37,8 +42,10 @@ URL="http://127.0.0.1:${PORT}"
 DAEMON_PORT="${BENI_SELFTEST_DAEMON_PORT:-18770}"
 DAEMON_TTS_PORT="${BENI_SELFTEST_DAEMON_TTS_PORT:-18771}"
 DAEMON_BIN="${BENI_DAEMON_BIN:-$ROOT/../oh-my-beni/target/release/beni-daemon}"
+PHONON_PORT="${BENI_SELFTEST_PHONON_PORT:-18880}"
+PHONON_CONTAINER="beni-phonon-selftest"
 WORK="$(mktemp -d)"
-# A stand-in key, given to the daemon script, that must not reach the daemon.
+# A stand-in key, given to the daemon script and to Phonon's, that must reach neither server.
 KEY_CANARY="beni-voice-selftest-canary-$$"
 SERVICE_PID=""
 FAILURES=0
@@ -71,6 +78,9 @@ cleanup() {
   fi
   if [ -d "$WORK/robot-daemon" ]; then
     robot_daemon stop >/dev/null 2>&1 || true
+  fi
+  if [ -f "$WORK/phonon-script.log" ]; then
+    phonon stop >/dev/null 2>&1 || true
   fi
   rm -rf "$WORK"
 }
@@ -272,6 +282,43 @@ check_robot_daemon_script() {
   fi
 }
 
+# Runs scripts/phonon.sh with the self-test's port and container, without the presenter's voices,
+# and with the stand-in key as a Hugging Face token in its environment.
+phonon() {
+  BENI_PHONON_URL="http://127.0.0.1:$PHONON_PORT/v1" BENI_PHONON_CONTAINER="$PHONON_CONTAINER" \
+    BENI_PHONON_VOICE_DIR="" HF_TOKEN="$KEY_CANARY" "$ROOT/scripts/phonon.sh" "$@"
+}
+
+check_phonon_script() {
+  local addresses environment
+  if ! phonon start >"$WORK/phonon-script.log" 2>&1; then
+    fail "Phonon's server did not start; the script said:"
+    cat "$WORK/phonon-script.log"
+    return
+  fi
+  pass "the script starts Phonon's server on 127.0.0.1:$PHONON_PORT"
+  addresses="$(list_listening_addresses -iTCP:"$PHONON_PORT")"
+  if [ "$addresses" = "127.0.0.1:$PHONON_PORT" ]; then
+    pass "Phonon's server listens on 127.0.0.1 only"
+  else
+    fail "Phonon's server listens on: ${addresses:-nothing}"
+  fi
+  environment="$(docker inspect --format '{{json .Config.Env}}' "$PHONON_CONTAINER" 2>/dev/null || true)"
+  if [[ "$environment" != *PTTS_LANG=fr* ]]; then
+    fail "the environment of Phonon's server cannot be read"
+  elif [[ "$environment" == *"$KEY_CANARY"* || "$environment" == *HF_TOKEN* ]]; then
+    fail "a key of the shell reached Phonon's server"
+  else
+    pass "no key of the shell reaches Phonon's server"
+  fi
+  phonon stop >/dev/null 2>&1 || true
+  if docker ps -a --filter "name=^${PHONON_CONTAINER}\$" --format '{{.Names}}' | grep -q .; then
+    fail "the script did not stop Phonon's server"
+  else
+    pass "the script stops Phonon's server"
+  fi
+}
+
 check_assistant_end_to_end() {
   if (cd "$ROOT" && BENI_TRANSCRIPTION_URL="$URL" npm run --silent e2e); then
     pass "the assistant's end-to-end tests pass"
@@ -292,7 +339,7 @@ check_log_has_no_transcript() {
 }
 
 main() {
-  require uv curl jq say ffmpeg ffplay lsof npm mcp-twake-ai
+  require uv curl jq say ffmpeg ffplay lsof npm mcp-twake-ai docker
   make_question_audio
   start_transcription_service || exit 1
   check_listens_on_loopback_only
@@ -305,6 +352,7 @@ main() {
   check_latency_after_idle
   check_unusable_requests_are_rejected
   check_robot_daemon_script
+  check_phonon_script
   check_assistant_end_to_end
   check_log_has_no_transcript
   if [ "$FAILURES" -gt 0 ]; then
