@@ -30,6 +30,7 @@ import type {
   VoiceProvider,
 } from './ports.ts';
 import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO } from './speech.ts';
+import { computeTextLength } from './spoken-answer.ts';
 
 export interface ConversationPorts {
   readonly clock: Clock;
@@ -335,6 +336,7 @@ export class Conversation {
     this.#show({ type: 'timings', timings });
     // Log fields are flat: the tools called and the voice that spoke, with the time each stage took.
     const { tools } = timings;
+    const said = computeTextLength(thought.text);
     this.#ports.logger.info('turn', {
       outcome: thought.outcome,
       recordingMs: timings.recordingMs,
@@ -350,6 +352,10 @@ export class Conversation {
       voice: attempts.find(isHeard)?.voice ?? null,
       synthesisMs: computeTotalMs(attempts),
       firstAudioMs: timings.firstAudioMs,
+      answerCharacters: said.characters,
+      answerSentences: said.sentences,
+      leftOutCharacters: thought.leftOut?.characters ?? null,
+      leftOutSentences: thought.leftOut?.sentences ?? null,
     });
     this.#enter('idle');
   }

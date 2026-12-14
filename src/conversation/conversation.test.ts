@@ -904,6 +904,30 @@ describe('what Beni says of a long answer', () => {
     ]);
   });
 
+  it('is counted in the turn log, with what was left out, and none of its words', async () => {
+    // 142 characters in five sentences, of which Beni says 84 in three.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul. ' +
+            'Le troisième vient de Sophie. Le dernier vient de Thomas.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      answerCharacters: 84,
+      answerSentences: 3,
+      leftOutCharacters: 58,
+      leftOutSentences: 2,
+    });
+    expect(JSON.stringify(beni.logs)).not.toMatch(/Claire|Thomas|mails/);
+  });
+
   it('is what the terminal shows, and what the next question is asked in the light of', async () => {
     const beni = setUp({
       questions: ["Est-ce que j'ai des mails non lus ?", 'Et les autres ?'],
@@ -2177,10 +2201,39 @@ describe('logs', () => {
         voice: 'fake voice',
         synthesisMs: 310,
         firstAudioMs: 1380,
+        // "Il pleut sur Lyon." is said as it is.
+        answerCharacters: 18,
+        answerSentences: 1,
+        leftOutCharacters: null,
+        leftOutSentences: null,
       },
     });
     expect(JSON.stringify(beni.logs)).not.toContain('Paris');
     expect(JSON.stringify(beni.logs)).not.toContain('Lyon');
+  });
+
+  it('count what Beni left out of a first sentence that it cut short', async () => {
+    // 248 characters in two sentences, of which Beni says 156: the first 155, closed by a period.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter, avec ' +
+            'Claire, Paul, Sophie et Thomas, qui présenteront le budget de l’an prochain, le ' +
+            'calendrier des embauches et les résultats du trimestre. Pensez à relire le compte rendu.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      answerCharacters: 156,
+      answerSentences: 1,
+      leftOutCharacters: 92,
+      leftOutSentences: 1,
+    });
   });
 
   it('name the tools called, the refused ones too, and their time, never what they read', async () => {
@@ -2213,15 +2266,19 @@ describe('logs', () => {
       script: { transcription: { ok: false, error: 'HTTP 503' } },
       stage: 'transcription',
       outcome: 'not-understood',
+      // "Désolé, je n'ai pas compris. Pouvez-vous répéter ?"
+      said: { answerCharacters: 50, answerSentences: 2 },
     },
     {
       script: { chatReplies: [{ ok: false, error: 'HTTP 503' }] },
       stage: 'thinking',
       outcome: 'apologized',
+      // "Désolé, je ne peux pas vous répondre pour le moment."
+      said: { answerCharacters: 52, answerSentences: 1 },
     },
   ] as const)(
-    'carry the $stage problem and the $outcome turn',
-    async ({ script, stage, outcome }) => {
+    'carry the $stage problem and the $outcome turn, with the length of its message',
+    async ({ script, stage, outcome, said }) => {
       const beni = setUp(script);
 
       await askAQuestion(beni);
@@ -2231,8 +2288,12 @@ describe('logs', () => {
         event: 'problem',
         fields: { stage, message: 'HTTP 503' },
       });
-      const turn = beni.logs.find((record) => record.event === 'turn');
-      expect(turn?.fields.outcome).toBe(outcome);
+      expect(beni.logs.find((record) => record.event === 'turn')?.fields).toMatchObject({
+        outcome,
+        ...said,
+        leftOutCharacters: null,
+        leftOutSentences: null,
+      });
     },
   );
 });
