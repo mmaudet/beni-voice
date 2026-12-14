@@ -366,7 +366,7 @@ export class Conversation {
           leftOut: null,
         };
     // The answer waits for the end of the phrase, during which the presenter may quit too.
-    await acknowledging;
+    const acknowledgedAt = await acknowledging;
     if (this.#hasQuit()) {
       this.#logTheQuit();
       return;
@@ -389,6 +389,8 @@ export class Conversation {
       thinkingMs: thought.thinkingMs,
       tools: thought.toolUses,
       synthesis: attempts,
+      acknowledgementMs:
+        acknowledgedAt === null ? null : computeDurationMs(endOfQuestion, acknowledgedAt),
       firstAudioMs:
         spoken.firstAudioAt === null ? null : computeDurationMs(endOfQuestion, spoken.firstAudioAt),
     };
@@ -410,6 +412,7 @@ export class Conversation {
       toolsMs: computeTotalMs(tools),
       voice: attempts.find(isHeard)?.voice ?? null,
       synthesisMs: computeTotalMs(attempts),
+      acknowledgementMs: timings.acknowledgementMs,
       firstAudioMs: timings.firstAudioMs,
       answerCharacters: said.characters,
       answerSentences: said.sentences,

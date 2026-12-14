@@ -58,6 +58,9 @@ function renderTimings(timings: TurnTimings): string {
     `thinking ${formatSeconds(timings.thinkingMs)}`,
     ...(timings.tools.length === 0 ? [] : [`tools ${renderTools(timings.tools)}`]),
     `synthesis ${renderSynthesis(timings.synthesis)}`,
+    ...(timings.acknowledgementMs === null
+      ? []
+      : [`acknowledgement ${formatSeconds(timings.acknowledgementMs)}`]),
     `first audio ${formatSeconds(timings.firstAudioMs)}`,
   ].join(' · ');
 }

@@ -5,10 +5,14 @@ import { describe, expect, it } from 'vitest';
 import type { SynthesisAttempt, ToolUse } from '../conversation/ports.ts';
 import { makeTerminalDisplay } from './terminal-display.ts';
 
-/** The timings line of a turn whose voices were asked, and tools called, as given. */
+/**
+ * The timings line of a turn whose voices were asked, and tools called, as given, and in which
+ * Beni began the phrase it says while it reads Twake as given.
+ */
 function showTimings(
   synthesis: readonly SynthesisAttempt[],
   tools: readonly ToolUse[] = [],
+  acknowledgementMs: number | null = null,
 ): string {
   const output = new PassThrough();
   makeTerminalDisplay(output).show({
@@ -19,6 +23,7 @@ function showTimings(
       thinkingMs: 650,
       tools,
       synthesis,
+      acknowledgementMs,
       firstAudioMs: synthesis.some((attempt) => attempt.outcome !== 'failed') ? 11_420 : null,
     },
   });
@@ -84,6 +89,14 @@ describe('the timings line', () => {
     expect(line).toContain(
       '· thinking 0.65 s · tools twake-dav__get_todays_schedule 0.25 s, twake-dav__create_event ' +
         'refused, twake-dav__get_next_event failed 5.00 s · synthesis',
+    );
+  });
+
+  it('shows when Beni began the phrase it says while it reads Twake, before the answer', () => {
+    const line = showTimings([{ voice: 'gradium', durationMs: 2300, outcome: 'spoke' }], [], 1300);
+
+    expect(line).toContain(
+      '· synthesis gradium 2.30 s · acknowledgement 1.30 s · first audio 11.42 s',
     );
   });
 });

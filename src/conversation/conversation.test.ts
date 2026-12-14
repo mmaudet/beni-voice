@@ -1328,6 +1328,29 @@ describe('what Beni says while it reads Twake', () => {
 
     expect(beni.played).toEqual(['Je suis Beni.']);
     expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'answer']);
+    expect(timingsOf(beni)?.acknowledgementMs).toBeNull();
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      acknowledgementMs: null,
+    });
+  });
+
+  it("is timed from the end of the question, apart from the answer's first audio", async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      durations: { transcription: 300, thinking: 1000, tool: 200 },
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(timingsOf(beni)).toMatchObject({ acknowledgementMs: 1300, firstAudioMs: 2500 });
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      acknowledgementMs: 1300,
+      firstAudioMs: 2500,
+    });
   });
 
   it('holds an answer that comes while Beni says it until its end, and cuts nothing', async () => {
@@ -1376,6 +1399,7 @@ describe('what Beni says while it reads Twake', () => {
       event: 'acknowledgement_failed',
       fields: { reason: 'ffplay exited with code 1' },
     });
+    expect(timingsOf(beni)?.acknowledgementMs).toBeNull();
   });
 
   it('is logged when the speaker throws as it starts, which breaks its contract, and the answer still comes', async () => {
@@ -1625,6 +1649,7 @@ describe('stage timings', () => {
         thinkingMs: 650,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 1420,
       },
     });
@@ -1647,6 +1672,7 @@ describe('stage timings', () => {
         thinkingMs: 650,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 1421,
       },
     });
@@ -1716,6 +1742,7 @@ describe('a speaker that cannot play', () => {
         thinkingMs: 0,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: null,
       },
     });
@@ -1756,6 +1783,7 @@ describe('keeping the transcription service warm', () => {
         thinkingMs: 0,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 730,
       },
     });
@@ -1919,6 +1947,7 @@ describe('keeping the voices warm', () => {
         thinkingMs: 0,
         tools: [],
         synthesis: [{ voice: 'phonon', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 730,
       },
     });
@@ -2065,6 +2094,7 @@ describe('the robot output target', () => {
         thinkingMs: 650,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 1420,
       },
     });
@@ -2222,6 +2252,7 @@ describe('the voice chain', () => {
         { voice: 'gradium', durationMs: 10_000, outcome: 'failed' },
         { voice: 'say', durationMs: 300, outcome: 'spoke' },
       ],
+      acknowledgementMs: null,
       firstAudioMs: 10_300,
     });
   });
@@ -2464,6 +2495,7 @@ describe('the voice chain', () => {
         { voice: 'gradium', durationMs: 120, outcome: 'failed' },
         { voice: 'say', durationMs: 30, outcome: 'failed' },
       ],
+      acknowledgementMs: null,
       firstAudioMs: null,
     });
     expect(phasesOf(beni).at(-1)).toBe('idle');
@@ -2516,6 +2548,7 @@ describe('logs', () => {
         toolsMs: null,
         voice: 'fake voice',
         synthesisMs: 310,
+        acknowledgementMs: null,
         firstAudioMs: 1380,
         // "Il pleut sur Lyon." is said as it is.
         answerCharacters: 18,

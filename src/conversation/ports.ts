@@ -28,6 +28,12 @@ export interface TurnTimings {
   /** Each voice of the chain asked for the answer's audio, in order; empty when none was. */
   readonly synthesis: readonly SynthesisAttempt[];
   /**
+   * From the end of the recording to the moment the audio of the phrase that Beni says as the
+   * brain starts to read Twake is handed to the speaker or to the robot's daemon; null when Beni
+   * said none.
+   */
+  readonly acknowledgementMs: number | null;
+  /**
    * From the end of the recording to the moment the answer's first samples are handed to the
    * speaker, or its whole audio to the robot's daemon; null when nothing was played.
    */
