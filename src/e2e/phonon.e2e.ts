@@ -14,6 +14,7 @@ import {
   findLatePieces,
   recordVoiceTurn,
   runCommandTurn,
+  startFakeTranscription,
   THREE_SENTENCES,
 } from './support.ts';
 
@@ -157,6 +158,41 @@ describe('the beni-voice command with Phonon', () => {
     expect(beniVoice.stdout).not.toMatch(/· synthesis /);
     expect(beniVoice.stderr).toContain('"event":"turn_quit"');
     expect(beniVoice.stderr).not.toContain('"event":"voice_cut"');
+  });
+
+  // The command records the microphone, where nobody speaks: a fake transcription service hears
+  // the question. The model and Twake are real, so the answer tells what the agenda holds: only
+  // its line count, the timings and the logs are checked, and a failure leaves the terminal out.
+  it('says that it reads the agenda before the answer to a question about it', async () => {
+    const transcription = await startFakeTranscription(
+      "Qu'est-ce que j'ai à l'agenda aujourd'hui ?",
+    );
+    try {
+      const beniVoice = await runCommandTurn(
+        {
+          BENI_LANGUAGE: 'fr',
+          BENI_VOICES: 'phonon,say',
+          BENI_TRANSCRIPTION_URL: transcription.url,
+        },
+        { showsTwakeData: true },
+      );
+
+      const beniLines = beniVoice.stdout.split('\n').filter((line) => line.startsWith('Beni: '));
+      expect(beniLines.length).toBe(2);
+      expect(beniLines[0] === 'Beni: Je regarde votre agenda.').toBe(true);
+      expect(beniVoice.stdout.includes('Problem with')).toBe(false);
+      const timings = /· acknowledgement (\d+\.\d\d) s · first audio (\d+\.\d\d) s/.exec(
+        beniVoice.stdout,
+      );
+      expect(timings?.length).toBe(3);
+      expect(Number(timings?.[1])).toBeLessThan(Number(timings?.[2]));
+      expect(beniVoice.stderr).toContain(
+        '"event":"acknowledgements_ready","calendar":"phonon","mail":"phonon","chat":"phonon"',
+      );
+      expect(beniVoice.stderr).not.toContain('acknowledgement_failed');
+    } finally {
+      await transcription.close();
+    }
   });
 
   it('says that Phonon is off in an English session, and speaks with say', async () => {

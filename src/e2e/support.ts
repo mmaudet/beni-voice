@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, inject } from 'vitest';
 
+import { type FakeHttpServer, startFakeHttpServer } from '../adapters/fake-http-server.ts';
 import { makeJsonLogger } from '../adapters/json-logger.ts';
 import {
   fetchKeychainSecret,
@@ -130,6 +131,20 @@ export const CALENDAR_READING_BRAIN: Brain = {
   },
 };
 
+/**
+ * Starts a transcription service on a free port of 127.0.0.1 that hears the question in any
+ * audio, for the tests of the command, which records the microphone, where nobody speaks.
+ */
+export function startFakeTranscription(question: string): Promise<FakeHttpServer> {
+  return startFakeHttpServer({
+    routes: {
+      'GET /health': { status: 200, body: {} },
+      'POST /warm': { status: 200, body: {} },
+      'POST /v1/audio/transcriptions': { status: 200, body: { text: question } },
+    },
+  });
+}
+
 /** A private temporary folder for one test, which the test removes. */
 export function makeTestTempDir(): string {
   return mkdtempSync(join(tmpdir(), TEST_TEMP_DIR_PREFIX));
@@ -206,6 +221,14 @@ export function textsOf(
   return shown.flatMap((event) => (event.type === type ? [event.text] : []));
 }
 
+export interface BeniVoiceOptions {
+  /**
+   * Whether the terminal may show what Twake holds, as Beni's answers to questions about it do:
+   * a failure then leaves its output out, and shows only the logs, which hold metadata only.
+   */
+  readonly showsTwakeData?: boolean;
+}
+
 /**
  * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
  * on the Mac with say only, and uses the tests' services, unless env says otherwise, whatever the
@@ -214,11 +237,13 @@ export function textsOf(
 export class BeniVoiceProcess {
   readonly exited: Promise<number | null>;
   readonly #cli: ChildProcessWithoutNullStreams;
+  readonly #showsTwakeData: boolean;
   #stdout = '';
   #stderr = '';
   #hasExited = false;
 
-  constructor(env: Readonly<Record<string, string>> = {}) {
+  constructor(env: Readonly<Record<string, string>> = {}, options: BeniVoiceOptions = {}) {
+    this.#showsTwakeData = options.showsTwakeData ?? false;
     this.#cli = spawn(process.execPath, ['src/main.ts'], {
       cwd: ROOT,
       env: {
@@ -264,18 +289,25 @@ export class BeniVoiceProcess {
     this.#cli.kill('SIGINT');
   }
 
-  /** Waits until isDone holds, and fails at once if beni-voice stops first. */
-  async until(isDone: () => boolean): Promise<void> {
-    const deadline = Date.now() + 20_000;
+  /** Waits until isDone holds, at most limitMs, and fails at once if beni-voice stops first. */
+  async until(isDone: () => boolean, limitMs = 20_000): Promise<void> {
+    const deadline = Date.now() + limitMs;
     while (!isDone()) {
       if (this.#hasExited) {
-        throw new Error(`beni-voice stopped early; its output:\n${this.#stdout}${this.#stderr}`);
+        throw new Error(`beni-voice stopped early; its output:\n${this.#describeOutput()}`);
       }
       if (Date.now() > deadline) {
-        throw new Error(`timed out; output so far:\n${this.#stdout}${this.#stderr}`);
+        throw new Error(`timed out; output so far:\n${this.#describeOutput()}`);
       }
       await sleep(50);
     }
+  }
+
+  #describeOutput(): string {
+    const terminal = this.#showsTwakeData
+      ? '(the terminal is left out, as it may show what Twake holds)\n'
+      : this.#stdout;
+    return `${terminal}${this.#stderr}`;
   }
 
   /** The ffmpeg processes beni-voice runs, such as its microphone capture. */
@@ -379,19 +411,29 @@ export function findLatePieces(writes: readonly SpeakerWrite[]): SpeakerWrite[] 
 }
 
 /**
+ * How long a turn of the command may take: about Twake, the model's rounds of tool calls, then
+ * Beni's answer, which ffplay plays in real time, even to its silent driver.
+ */
+const COMMAND_TURN_LIMIT_MS = 40_000;
+
+/**
  * Runs the command through one turn from the microphone, then quits it with Ctrl-C. No ffplay
  * outlives the turn, not even one started for a voice that failed.
  */
 export async function runCommandTurn(
   env: Readonly<Record<string, string>>,
+  options: BeniVoiceOptions = {},
 ): Promise<BeniVoiceProcess> {
-  const beniVoice = new BeniVoiceProcess(env);
+  const beniVoice = new BeniVoiceProcess(env, options);
   await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
   beniVoice.pressEnter();
   await beniVoice.until(() => beniVoice.stdout.includes('Listening'));
   await sleep(1_500);
   beniVoice.pressEnter();
-  await beniVoice.until(() => occurrences(beniVoice.stdout, 'Press Enter to talk') === 2);
+  await beniVoice.until(
+    () => occurrences(beniVoice.stdout, 'Press Enter to talk') === 2,
+    COMMAND_TURN_LIMIT_MS,
+  );
   expect(beniVoice.findFfplayPids()).toEqual([]);
   beniVoice.interrupt();
   expect(await beniVoice.exited).toBe(0);
