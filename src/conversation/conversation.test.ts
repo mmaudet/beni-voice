@@ -718,6 +718,94 @@ describe('what Beni says of a long answer', () => {
     expect(beni.played).toEqual([said]);
   });
 
+  it('is the start of a first sentence over 200 characters, to its last comma, closed by a period', async () => {
+    // The first sentence has 215 characters, and its last comma before the 200th is the 156th.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter, avec ' +
+            'Claire, Paul, Sophie et Thomas, qui présenteront le budget de l’an prochain, le ' +
+            'calendrier des embauches et les résultats du trimestre. Pensez à relire le compte rendu.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter, avec Claire, ' +
+        'Paul, Sophie et Thomas, qui présenteront le budget de l’an prochain.',
+    ]);
+  });
+
+  it('is the start of a first sentence over 200 characters without a comma, to its last word, closed by an ellipsis', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Votre prochaine réunion commence à quatorze heures dans la salle Jupiter avec Claire ' +
+            'et Paul et Sophie et Thomas qui présenteront le budget de l’an prochain puis le ' +
+            'calendrier des embauches et enfin les résultats du trimestre.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Votre prochaine réunion commence à quatorze heures dans la salle Jupiter avec Claire et ' +
+        'Paul et Sophie et Thomas qui présenteront le budget de l’an prochain puis le calendrier ' +
+        'des embauches et enfin…',
+    ]);
+  });
+
+  it('cuts a first sentence over 200 characters at a spaced semicolon, never past the limit', async () => {
+    // The semicolon, with a space before it, is the 109th character, and the only comma the 213th.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez quatre rendez-vous aujourd’hui avec l’équipe produit et la direction ' +
+            'financière à propos du budget ; le prochain est le point équipe à quatorze heures ' +
+            'dans la salle Jupiter avec Claire et Paul et Sophie, pour finir.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez quatre rendez-vous aujourd’hui avec l’équipe produit et la direction ' +
+        'financière à propos du budget.',
+    ]);
+  });
+
+  it('cuts a first sentence over 200 characters at its last word, when its only comma comes too early', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Oui, vous avez douze mails non lus dans votre boîte de réception et les plus récents ' +
+            'viennent de Claire Martin et de Paul Durand et de Sophie Bernard et de Thomas Petit ' +
+            'qui vous écrivent tous à propos du budget de l’an prochain.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Oui, vous avez douze mails non lus dans votre boîte de réception et les plus récents ' +
+        'viennent de Claire Martin et de Paul Durand et de Sophie Bernard et de Thomas Petit ' +
+        'qui vous écrivent tous à…',
+    ]);
+  });
+
   it('is said on one line, even when the model breaks its lines', async () => {
     const beni = setUp({
       chatReplies: [
