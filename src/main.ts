@@ -36,6 +36,7 @@ import {
   startTwakeServers,
   TWAKE_SERVICES,
   type TwakeService,
+  type TwakeServers,
 } from './adapters/twake-servers.ts';
 import {
   fetchConfig,
@@ -43,6 +44,11 @@ import {
   type VoiceProviderName,
   type VoiceSettings,
 } from './config.ts';
+import {
+  ALLOWED_TOOLS,
+  findUnavailableTools,
+  type UnavailableTool,
+} from './conversation/allowed-tools.ts';
 import { makeChatBrain } from './conversation/chat-brain.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
@@ -217,6 +223,7 @@ async function main(): Promise<number> {
     return 1;
   }
 
+  warnAboutUnavailableTools(twake, logger);
   process.stdout.write(
     `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
       `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
@@ -317,6 +324,33 @@ function describeTwakeProblem(service: TwakeService, error: string): string {
     'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in to ' +
     `Twake with: ${describeTwakeLogin(service)}`
   );
+}
+
+/**
+ * Warns of each allowed tool that a server which started does not offer. Beni starts anyway, and
+ * the model is offered the other tools. As Phonon's warning is, the line is for the presenter, on
+ * stderr, and the log event carries the same. Warning cannot fail, so there is nothing to return.
+ */
+function warnAboutUnavailableTools(twake: TwakeServers, logger: Logger): void {
+  for (const [service, server] of twake.started) {
+    for (const unavailable of findUnavailableTools(ALLOWED_TOOLS, [server])) {
+      process.stderr.write(`${describeUnavailableTool(service, unavailable)}\n`);
+      logger.warn('tool_unavailable', {
+        server: unavailable.server,
+        tool: unavailable.tool,
+        reason: unavailable.reason,
+      });
+    }
+  }
+}
+
+/** What the presenter reads of an allowed tool that its server does not offer. */
+function describeUnavailableTool(service: TwakeService, unavailable: UnavailableTool): string {
+  const why =
+    unavailable.reason === 'missing'
+      ? `does not list ${unavailable.tool}`
+      : `lists ${unavailable.tool} without saying that it only reads`;
+  return `${service.displayName}'s server ${why}, so Beni will not use it.`;
 }
 
 /** The daemon was started with this port in its BENI_TTS_URL, so moving it means a restart. */

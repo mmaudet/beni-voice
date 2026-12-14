@@ -198,6 +198,8 @@ describe('the beni-voice command', () => {
     expect(capture).toHaveLength(1);
     expect(capture.filter(isRunning)).toEqual([]);
     expect(listSayTempDirs()).toEqual(tempDirsBefore);
+    // Its warning is a plain line on stderr, which logEventsOf could not read.
+    expect(beniVoice.stderr).not.toContain('tool_unavailable');
     expect(logEventsOf(beniVoice.stderr)).toContain('turn');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_failed');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_unavailable');
