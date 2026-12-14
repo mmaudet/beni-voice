@@ -1,6 +1,6 @@
 import { isRecord } from '../json.ts';
 import { hasWords } from '../text.ts';
-import { ALLOWED_TOOLS } from './allowed-tools.ts';
+import { ALLOWED_TOOLS, isOffered } from './allowed-tools.ts';
 import { computeDurationMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { PERSONAS } from './persona.ts';
@@ -158,7 +158,7 @@ function findOfferedTools(servers: readonly ToolServer[]): ReadonlyMap<string, O
         return [];
       }
       return server.tools
-        .filter((tool) => tool.readOnly && allowed.tools.includes(tool.name))
+        .filter((tool) => isOffered(allowed, tool))
         .map((tool): [string, OfferedTool] => [
           computeOfferedName(server.name, tool.name),
           { server, tool, service: allowed.service },
