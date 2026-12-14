@@ -208,8 +208,20 @@ interface FakeVoiceSurroundings {
   readonly quitAndForget: () => void;
   readonly pressTalkKeyAndForget: () => void;
   readonly isCancelled: () => boolean;
-  /** Records that the voice saw its request cancelled. */
-  readonly recordCancellation: () => void;
+}
+
+/** Gives the pieces, and records a cancellation of their request as long as it is pending. */
+function* recordingCancellation(
+  pieces: Generator<SpeechPiece>,
+  signal: AbortSignal | undefined,
+  record: () => void,
+): Generator<SpeechPiece> {
+  signal?.addEventListener('abort', record);
+  try {
+    yield* pieces;
+  } finally {
+    signal?.removeEventListener('abort', record);
+  }
 }
 
 /** A playback on the Mac's speaker, which ends once its gate opens, with how it ended. */
@@ -275,7 +287,6 @@ function* takeFakeSteps(
     if ('pressesTalkKey' in step) {
       surroundings.pressTalkKeyAndForget();
       if (surroundings.isCancelled()) {
-        surroundings.recordCancellation();
         yield { ok: false, error: 'This operation was aborted' };
         return;
       }
@@ -610,24 +621,24 @@ function setUp(script: Script = {}): Beni {
           beni.voicesAsked.push(voice.name);
           beni.synthesized.push({ text, language });
           clock.advance(voice.durationMs ?? script.durations?.synthesis ?? 0);
+          const pieces = speakAsAFakeVoice(voice, text, {
+            clock,
+            // shutdown marks the session ended at once, as Ctrl-C does before it aborts requests.
+            quitAndForget: () => {
+              conversation.shutdown().catch((error: unknown) => {
+                expect.unreachable(`shutdown cannot fail: ${String(error)}`);
+              });
+            },
+            pressTalkKeyAndForget: () => {
+              conversation.pushToTalk().catch((error: unknown) => {
+                expect.unreachable(`the talk key cannot fail: ${String(error)}`);
+              });
+            },
+            isCancelled: () => signal?.aborted === true,
+          });
           return ReadableStream.from(
-            speakAsAFakeVoice(voice, text, {
-              clock,
-              // shutdown marks the session ended at once, as Ctrl-C does before it aborts requests.
-              quitAndForget: () => {
-                conversation.shutdown().catch((error: unknown) => {
-                  expect.unreachable(`shutdown cannot fail: ${String(error)}`);
-                });
-              },
-              pressTalkKeyAndForget: () => {
-                conversation.pushToTalk().catch((error: unknown) => {
-                  expect.unreachable(`the talk key cannot fail: ${String(error)}`);
-                });
-              },
-              isCancelled: () => signal?.aborted === true,
-              recordCancellation: () => {
-                beni.cancelled.push(voice.name);
-              },
+            recordingCancellation(pieces, signal, () => {
+              beni.cancelled.push(voice.name);
             }),
           );
         };
@@ -2736,6 +2747,129 @@ describe('the robot output target', () => {
 
     expect(beni.timeline.slice(-2)).toEqual(['lightLeds blue', 'turnLedsOff']);
     expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+});
+
+/**
+ * The steps of a voice that sends so many pieces of 0.3 s of audio, one every 2 s from 0.1 s after
+ * the request, as a stuck server that still streams.
+ */
+function makeSlowSteps(pieces: number): FakeStep[] {
+  return Array.from({ length: pieces }, (_, index) => ({
+    atMs: 100 + index * 2_000,
+    audioMs: 300,
+  }));
+}
+
+/** Why a voice before the last of the chain is cut, once the robot's first 10 s are over. */
+const SHARE_TAKEN = 'took more than the 10 s that the robot gives the voices before the last';
+
+describe("the robot's voices, within the daemon's 15 s", () => {
+  it('cut a first voice that takes more than its share, skip the next, and leave the last one the time to speak', async () => {
+    const beni = setUp({
+      output: 'robot',
+      voices: [
+        { name: 'phonon', steps: makeSlowSteps(7) },
+        { name: 'gradium' },
+        { name: 'say', durationMs: 1_500 },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.voicesAsked).toEqual(['phonon', 'say']);
+    expect(beni.cancelled).toEqual(['phonon']);
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'phonon', durationMs: 10_100, outcome: 'failed' },
+      { voice: 'say', durationMs: 1_500, outcome: 'spoke' },
+    ]);
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'synthesis', message: `phonon: ${SHARE_TAKEN}` },
+    ]);
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'voice_skipped',
+      fields: { voice: 'gradium' },
+    });
+  });
+
+  it('cut a voice before the last at the end of the first 10 s, however late it was asked', async () => {
+    const beni = setUp({
+      output: 'robot',
+      voices: [
+        { name: 'phonon', durationMs: 3_000, error: 'Phonon did not answer' },
+        { name: 'gradium', steps: makeSlowSteps(5) },
+        { name: 'say', durationMs: 1_500 },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.cancelled).toEqual(['gradium']);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'phonon', durationMs: 3_000, outcome: 'failed' },
+      { voice: 'gradium', durationMs: 8_100, outcome: 'failed' },
+      { voice: 'say', durationMs: 1_500, outcome: 'spoke' },
+    ]);
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'synthesis', message: 'phonon: Phonon did not answer' },
+      { type: 'problem', stage: 'synthesis', message: `gradium: ${SHARE_TAKEN}` },
+    ]);
+  });
+
+  it("hand the daemon the last voice's audio within 14 s, even after the voice before overran its share", async () => {
+    const beni = setUp({
+      output: 'robot',
+      voices: [
+        {
+          name: 'gradium',
+          steps: [1_900, 3_900, 5_900, 7_900, 9_900, 11_900].map((atMs) => ({
+            atMs,
+            audioMs: 300,
+          })),
+        },
+        { name: 'say', durationMs: 2_000 },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(13_900);
+  });
+
+  it('give a chain of one voice the whole budget', async () => {
+    const beni = setUp({
+      output: 'robot',
+      voices: [{ name: 'phonon', steps: makeSlowSteps(7) }],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.cancelled).toEqual([]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'phonon', durationMs: 12_100, outcome: 'spoke' },
+    ]);
+  });
+
+  it('cut the last voice too at the end of the budget, as the daemon would give up', async () => {
+    const beni = setUp({
+      output: 'robot',
+      voices: [{ name: 'phonon', steps: makeSlowSteps(9) }],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.cancelled).toEqual(['phonon']);
+    expect(beni.played).toEqual([]);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'phonon', durationMs: 14_100, outcome: 'failed' },
+    ]);
+    expect(problemsOf(beni).map((event) => event.type === 'problem' && event.message)).toContain(
+      "phonon: took more than the robot's 14 s",
+    );
   });
 });
 

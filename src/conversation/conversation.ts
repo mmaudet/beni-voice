@@ -32,7 +32,7 @@ import type {
   TurnTimings,
   VoiceProvider,
 } from './ports.ts';
-import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO } from './speech.ts';
+import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
 
 export interface ConversationPorts {
@@ -97,6 +97,30 @@ const NOTHING_SPOKEN: Spoken = { attempts: [], firstAudioAt: null };
  * Gradium's stream, which can run up to 0.1 s behind real time.
  */
 const PLAYBACK_START_MS = 250;
+
+/**
+ * How long the voices have to give the robot's daemon the audio of what it says. The daemon waits
+ * 15 s in all, then says nothing (oh-my-beni audio.rs, synthesize_http_tts); the second left is
+ * for its request and the WAV to travel between them.
+ */
+const ROBOT_SPEECH_BUDGET_MS = 14_000;
+
+/**
+ * What the last voice of the chain keeps of that budget: about 2 s for say to render 200
+ * characters, which took 1.1 to 2.0 s on the Mac, and the 2 s gap between two pieces that
+ * beni-voice gives Phonon and Gradium, by which the voice before it may overrun its share, as the
+ * time is checked as each piece comes.
+ */
+const LAST_VOICE_RESERVE_MS = 4_000;
+
+/** Why a voice is cut once the part of the robot's budget that it may take is over. */
+function describeOverrun(isLast: boolean): string {
+  const budget = String(ROBOT_SPEECH_BUDGET_MS / 1000);
+  const share = String((ROBOT_SPEECH_BUDGET_MS - LAST_VOICE_RESERVE_MS) / 1000);
+  return isLast
+    ? `took more than the robot's ${budget} s`
+    : `took more than the ${share} s that the robot gives the voices before the last`;
+}
 
 /**
  * How a voice's audio ended on the Mac: whole, and still playing; failed, before Beni spoke with
@@ -953,14 +977,30 @@ export class Conversation {
     }
   }
 
-  /** Tries each voice of the chain in order, until one speaks the text; shows why others failed. */
+  /**
+   * Tries each voice of the chain in order, until one speaks the text, within the robot's budget:
+   * the voices before the last share it but for the last one's reserve, and one that has no time
+   * left is skipped. Shows why the others failed.
+   */
   async #synthesize(text: string): Promise<Synthesized> {
+    const { clock, voices } = this.#ports;
+    const deadline = clock.now() + ROBOT_SPEECH_BUDGET_MS;
     const attempts: SynthesisAttempt[] = [];
-    for (const voice of this.#ports.voices) {
-      const started = this.#ports.clock.now();
-      const { signal } = this.#turn.cancellation;
-      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language, signal));
-      const durationMs = computeDurationMs(started, this.#ports.clock.now());
+    for (const [index, voice] of voices.entries()) {
+      const isLast = index === voices.length - 1;
+      const shareEndsAt = isLast ? deadline : deadline - LAST_VOICE_RESERVE_MS;
+      const started = clock.now();
+      if (started >= shareEndsAt) {
+        this.#ports.logger.warn('voice_skipped', { voice: voice.name });
+        continue;
+      }
+      const overrun = new AbortController();
+      const signal = AbortSignal.any([this.#turn.cancellation.signal, overrun.signal]);
+      const pieces = askForSpeech(voice, text, this.#settings.language, signal);
+      const speech = await gatherSpeech(
+        takeUntil(pieces, clock, shareEndsAt, overrun, describeOverrun(isLast)),
+      );
+      const durationMs = computeDurationMs(started, clock.now());
       attempts.push({ voice: voice.name, durationMs, outcome: speech.ok ? 'spoke' : 'failed' });
       if (speech.ok) {
         return { wav: speech.wav, attempts };

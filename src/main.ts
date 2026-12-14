@@ -59,12 +59,16 @@ const LLM_TIMEOUT_MS = 8_000;
  * voice speaks.
  */
 const VOICE_FIRST_SAMPLES_LIMIT_MS = 2_000;
-/** Gradium then sends its audio about twice as fast as Beni speaks it, and Phonon faster still. */
+/**
+ * Gradium then sends its audio about twice as fast as Beni speaks it, and Phonon faster still. For
+ * the robot, the conversation keeps this gap in the reserve of the last voice of the chain.
+ */
 const VOICE_PIECE_GAP_LIMIT_MS = 2_000;
 /**
  * For the robot only. Gradium renders three short sentences, Beni's longest answer, in about 6 s,
- * and Phonon in about 2 s. The robot's daemon waits 15 s for the whole audio of an answer, which
- * leaves say the time to speak instead.
+ * and Phonon in about 2 s. The voices of the chain also share one budget under the 15 s that the
+ * robot's daemon waits for the whole audio of an answer, which leaves the last one the time to
+ * speak (see the conversation's ROBOT_SPEECH_BUDGET_MS).
  */
 const VOICE_ROBOT_LIMIT_MS = 10_000;
 /** How long the exit waits for the turn under way to end as a quit. */
