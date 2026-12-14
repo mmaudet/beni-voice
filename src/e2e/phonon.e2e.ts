@@ -12,6 +12,7 @@ import {
   fetchTestConfig,
   findFreePort,
   findLatePieces,
+  occurrences,
   recordVoiceTurn,
   runCommandTurn,
   startFakeTranscription,
@@ -157,6 +158,31 @@ describe('the beni-voice command with Phonon', () => {
     expect(beniVoice.stdout).not.toContain('Problem with');
     expect(beniVoice.stdout).not.toMatch(/· synthesis /);
     expect(beniVoice.stderr).toContain('"event":"turn_quit"');
+    expect(beniVoice.stderr).not.toContain('"event":"voice_cut"');
+  });
+
+  it('stops a turn with Enter while Beni speaks, leaving no ffplay, and listens at the next press', async () => {
+    const beniVoice = new BeniVoiceProcess({ BENI_LANGUAGE: 'fr', BENI_VOICES: 'phonon,say' });
+    await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
+    beniVoice.pressEnter();
+    await beniVoice.until(() => beniVoice.stdout.includes('Listening'));
+    await sleep(1_500);
+    beniVoice.pressEnter();
+    await beniVoice.until(() => beniVoice.stdout.includes('Speaking'));
+
+    beniVoice.pressEnter();
+    await beniVoice.until(() => occurrences(beniVoice.stdout, 'Press Enter to talk') === 2);
+    const ffplayLeft = beniVoice.findFfplayPids();
+    beniVoice.pressEnter();
+    await beniVoice.until(() => occurrences(beniVoice.stdout, 'Listening') === 2);
+    beniVoice.interrupt();
+
+    expect(await beniVoice.exited).toBe(0);
+    expect(ffplayLeft).toEqual([]);
+    expect(beniVoice.stdout).toContain('Stopped.');
+    expect(beniVoice.stdout).not.toContain('Problem with');
+    expect(beniVoice.stdout).not.toMatch(/· synthesis /);
+    expect(beniVoice.stderr).toContain('"event":"turn_stopped","during":"speaking"');
     expect(beniVoice.stderr).not.toContain('"event":"voice_cut"');
   });
 
