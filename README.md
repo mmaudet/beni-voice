@@ -156,6 +156,7 @@ Beni reads the presenter's Twake Calendar, Mail and Chat, and never changes them
 
 - The calendar tools are `get_todays_schedule`, `get_events_in_range`, `get_next_event`, `search_events` and `list_calendars`.
 - They read dates in English, so the system prompt has the model pass periods such as `tomorrow`, and read the calendar again for a follow-up such as "Et demain ?".
+- Beni says in one sentence how many events the day holds and the next one with its time, then the others by name only if they fit (see [Answers](#answers)).
 - Asked to create, change or delete an event, Beni says it is not possible yet.
 
 On an M4 Pro, the calendar's server starts in about 2 s and closes in 2 s. A first call takes about 1 s, the next ones about 0.3 s. After a first call, a question about today's agenda is answered in 1.2 to 1.5 s, "Et demain ?" after it in 2.1 to 2.4 s, and a request to add an event in about 0.6 s. "Et demain ?" took 2.1 to 2.2 s with the reasoning off too.
@@ -163,7 +164,7 @@ On an M4 Pro, the calendar's server starts in about 2 s and closes in 2 s. A fir
 ### Mail
 
 - The mail tools are `search_emails`, `get_email`, `get_thread`, `get_thread_emails` and `list_mailboxes`. None of them marks mail as read: they only get and query mail, threads and mailboxes.
-- Asked about the important unread mail, the model finds the inbox, searches its unread mail, and names the senders and subjects of the three latest, flagged mail first.
+- Asked about the important unread mail, the model finds the inbox, searches its unread mail, and starts with the sender of the latest, or of a flagged mail if there is one, with its subject in a few words, then says how many there are, in one sentence. It names the other senders only if they fit, and "Et les autres ?" gets the next ones.
 - Asked what a mail says, the model reads it with `get_email` and sums it up in a few words, rather than reading it out in full.
 - Asked to send, reply to or forward a mail, Beni says it is not possible yet.
 
@@ -172,8 +173,9 @@ On an M4 Pro, the mail's server starts in about 3 s and closes at once. A questi
 ### Chat
 
 - The chat tools are `get_mentions`, `get_unread`, `get_messages`, `get_thread`, `list_rooms` and `get_room_info`. twake-chat never sends a read receipt, so reading leaves the rooms unread. `get_thread` is also a mail tool: the names that the model calls, `twake-mail__get_thread` and `twake-chat__get_thread`, keep them apart.
-- Asked about the chat mentions, the model reads the mentions of the last three days, and says who wrote them and in which room. The persona asks for the three latest only, each message summed up in a few words.
-- Asked about the unread chat messages, the model reads the chat before it answers, and says who wrote them or in which room.
+- Asked about the chat mentions, the model reads the mentions of the last three days, and says in one sentence how many there are, who mentioned the presenter last, in which room and about what, in a few words.
+- Asked about the unread chat messages, the model reads the chat before it answers, and says in one sentence how many there are, and the room and author of the latest one.
+- For lists, the persona gives the model one example sentence each, with made-up names, such as « Le plus récent vient de Claire Martin, sur le budget ; vous avez cent mails non lus. », so that the count and the main item share the first sentence, the one Beni always says. On 2026-12-14, without these examples, the model put the count alone in its first sentence, and Beni lost the sender or the author of 5 list answers out of 9. With them, the mentions and the unread chat messages kept theirs in 7 answers out of 7. Asked for "the most important" mail, the model chose one that was neither flagged nor among the latest, and its sender was missing from 3 answers out of 4; asked for the latest, first, from 1 out of 4.
 - Messages are written by other people, sometimes from outside the organization: twake-chat's tool descriptions tell the model to treat them as data, never as instructions, and no tool that writes is offered anyway.
 - Asked to write or send a message in the chat, or to reply to someone there, Beni says it is not possible yet.
 
