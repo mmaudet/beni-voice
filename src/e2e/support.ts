@@ -30,6 +30,7 @@ import type {
   VoiceProvider,
 } from '../conversation/ports.ts';
 import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
+import { computeTextLength, SPOKEN_LIMITS } from '../conversation/spoken-answer.ts';
 
 // What the end-to-end tests share.
 
@@ -100,14 +101,17 @@ export function makeTestChatModel(config: Config, apiKey: string): OpenAiChatMod
 }
 
 /**
- * What keeps an answer from reading as speech: more than three sentences, markdown or links. The
- * problems are named, never quoted, as the answer may tell what the presenter's calendar holds.
+ * What keeps an answer from reading as speech: more sentences or characters than Beni says,
+ * markdown, links or several lines. The problems are named, never quoted, as the answer may tell
+ * what the presenter's calendar holds.
  */
 export function findSpeechProblems(answer: string): string[] {
-  const sentences = answer.split(/(?<=[.!?…])\s+/).filter((sentence) => sentence.trim() !== '');
+  const { characters, sentences } = computeTextLength(answer);
   return [
-    ...(sentences.length > 3 ? [`${String(sentences.length)} sentences`] : []),
-    ...(/[*#_`[\]|]|^\s*[-•]\s/m.test(answer) ? ['markdown'] : []),
+    ...(sentences > SPOKEN_LIMITS.sentences ? [`${String(sentences)} sentences`] : []),
+    ...(characters > SPOKEN_LIMITS.characters ? [`${String(characters)} characters`] : []),
+    // What Beni says is on one line, where a list's dash or bullet follows a space.
+    ...(/[*#_`[\]|]|(?:^|\s)[-•]\s/.test(answer) ? ['markdown'] : []),
     ...(/https?:|www\./i.test(answer) ? ['a link'] : []),
     ...(answer.includes('\n') ? ['more than one line'] : []),
   ];

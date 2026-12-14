@@ -14,10 +14,12 @@ import type {
 import { describeError, describeTimeout } from '../errors.ts';
 
 /**
- * Beni answers in one to three short sentences: the cap only stops an answer that runs away. The
- * reasoning counts against the cap too, so a call that reasons has room for it.
+ * Beni says at most 200 characters, which should take about 60 tokens in French: the cap of a
+ * call without reasoning, as after the tools, stops an answer that runs away at about twice that,
+ * and Beni leaves out the sentence it stops in. The reasoning counts against the cap too, so a
+ * call that reasons has room for it.
  */
-const MAX_COMPLETION_TOKENS: Readonly<Record<ReasoningEffort, number>> = { none: 300, low: 2000 };
+const MAX_COMPLETION_TOKENS: Readonly<Record<ReasoningEffort, number>> = { none: 120, low: 2000 };
 
 /** At the API's default, Qwen sometimes invented an agenda it had not read, or said answers twice. */
 const TEMPERATURE = 0.2;
