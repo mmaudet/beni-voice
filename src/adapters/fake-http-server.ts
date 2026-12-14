@@ -12,7 +12,7 @@ import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 export interface RecordedRequest {
   /** The method and path, such as "POST /api/safety". */
   readonly route: string;
-  /** The JSON body, or null when the request has none. */
+  /** The JSON body, or null when the request has none, or another kind, such as a form. */
   readonly body: unknown;
 }
 
@@ -84,7 +84,7 @@ export async function startFakeHttpServer(firstAnswer: FakeServerAnswer): Promis
     request.on('end', () => {
       const text = Buffer.concat(chunks).toString();
       const route = `${request.method ?? ''} ${request.url ?? ''}`;
-      requests.push({ route, body: text === '' ? null : (JSON.parse(text) as unknown) });
+      requests.push({ route, body: parseJsonBody(text) });
       const chosen = isFakeRoutes(answer) ? (answer.routes[route] ?? NOT_FOUND) : answer;
       sendAnswerAndForget(response, chosen, nextAnswerRelease);
       nextAnswerRelease = null;
@@ -119,6 +119,18 @@ export async function startFakeHttpServer(firstAnswer: FakeServerAnswer): Promis
 
 function isFakeRoutes(answer: FakeServerAnswer): answer is FakeRoutes {
   return typeof answer === 'object' && 'routes' in answer;
+}
+
+/** A request's JSON body, or null when it has none, or another kind, such as a form. */
+function parseJsonBody(text: string): unknown {
+  if (text === '') {
+    return null;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 /**

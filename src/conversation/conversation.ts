@@ -6,15 +6,18 @@ import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
   Answer,
+  BodyCommandResult,
   Brain,
   Clock,
   Display,
   Exchange,
+  FirstReadListener,
   LedState,
   Logger,
   OutputTarget,
   Phase,
   PlayingAudio,
+  ReadService,
   Recorder,
   Recording,
   RobotBody,
@@ -140,6 +143,20 @@ interface RobotUtterance {
   rendered: Spoken | null;
 }
 
+/** How the robot said a text, with what renderSpeech timed of the audio the daemon fetched. */
+interface RobotSaying {
+  readonly said: BodyCommandResult;
+  readonly rendered: Spoken | null;
+}
+
+/** Why the robot may not speak once the presenter has quit, which nothing reports. */
+const PRESENTER_HAS_QUIT: BodyCommandResult = { ok: false, error: 'the presenter quit' };
+
+/** When Beni began to say the phrase it says while the brain reads Twake, or why it could not. */
+type Acknowledged =
+  | { readonly ok: true; readonly startedAt: number }
+  | { readonly ok: false; readonly error: string };
+
 export class Conversation {
   readonly #ports: ConversationPorts;
   readonly #settings: ConversationSettings;
@@ -156,6 +173,8 @@ export class Conversation {
   #ledChanges: Promise<void> = Promise.resolve();
   /** The session's answered questions, in memory only, which the brain answers in the light of. */
   readonly #history: Exchange[] = [];
+  /** The audio of each phrase that Beni says as the brain starts to read Twake, by its text. */
+  readonly #acknowledgementAudio = new Map<string, Uint8Array>();
 
   constructor(ports: ConversationPorts, settings: ConversationSettings) {
     this.#ports = ports;
@@ -204,11 +223,49 @@ export class Conversation {
   }
 
   /**
+   * Renders the phrases that Beni says as the brain starts to read Twake, in the session language,
+   * one after the other, so that a server on the Mac renders each in time. Their audio is kept for
+   * the session, so that Beni says them at once. A phrase that no voice could render is not said,
+   * which the logs tell, as no turn is under way to show it: there is nothing to return.
+   */
+  async renderAcknowledgements(): Promise<void> {
+    const renderedWith = {
+      calendar: await this.#renderAcknowledgement('calendar'),
+      mail: await this.#renderAcknowledgement('mail'),
+      chat: await this.#renderAcknowledgement('chat'),
+    } satisfies Record<ReadService, string | null>;
+    this.#ports.logger.info('acknowledgements_ready', renderedWith);
+  }
+
+  /**
+   * Renders the phrase of the service with the first voice of the chain that can, and returns the
+   * name of that voice, or null when none could.
+   */
+  async #renderAcknowledgement(service: ReadService): Promise<string | null> {
+    const { language } = this.#settings;
+    const text = this.#acknowledgementOf(service);
+    const reasons: string[] = [];
+    for (const voice of this.#ports.voices) {
+      const speech = await gatherSpeech(askForSpeech(voice, text, language));
+      if (speech.ok) {
+        this.#acknowledgementAudio.set(text, speech.wav);
+        return voice.name;
+      }
+      reasons.push(`${voice.name}: ${speech.error}`);
+    }
+    this.#ports.logger.warn('acknowledgement_unrendered', { service, reasons: reasons.join('; ') });
+    return null;
+  }
+
+  /**
    * Renders text to WAV with the voice chain, for the robot's daemon: beni-voice's TTS endpoint
-   * passes the daemon's requests here. The first one during an utterance times its audio.
+   * passes the daemon's requests here. A phrase rendered at startup comes from memory. The first
+   * request during an utterance times its audio.
    */
   async renderSpeech(text: string): Promise<Synthesis> {
-    const { wav, attempts } = await this.#synthesize(text);
+    const kept = this.#acknowledgementAudio.get(text);
+    const { wav, attempts } =
+      kept === undefined ? await this.#synthesize(text) : { wav: kept, attempts: [] };
     const utterance = this.#robotUtterance;
     if (utterance !== null && utterance.rendered === null) {
       utterance.rendered = {
@@ -299,8 +356,11 @@ export class Conversation {
       return;
     }
     this.#show({ type: 'heard', text: heard.text });
+    let acknowledging: Promise<number | null> = Promise.resolve(null);
     const thought: Thought = hasWords(heard.text)
-      ? await this.#think(heard.text)
+      ? await this.#think(heard.text, (service) => {
+          acknowledging = this.#acknowledge(service);
+        })
       : {
           text: SPOKEN_MESSAGES[this.#settings.language].notUnderstood,
           outcome: 'not-understood',
@@ -308,6 +368,8 @@ export class Conversation {
           toolUses: [],
           leftOut: null,
         };
+    // The answer waits for the end of the phrase, during which the presenter may quit too.
+    const acknowledgedAt = await acknowledging;
     if (this.#hasQuit()) {
       this.#logTheQuit();
       return;
@@ -330,6 +392,8 @@ export class Conversation {
       thinkingMs: thought.thinkingMs,
       tools: thought.toolUses,
       synthesis: attempts,
+      acknowledgementMs:
+        acknowledgedAt === null ? null : computeDurationMs(endOfQuestion, acknowledgedAt),
       firstAudioMs:
         spoken.firstAudioAt === null ? null : computeDurationMs(endOfQuestion, spoken.firstAudioAt),
     };
@@ -351,6 +415,7 @@ export class Conversation {
       toolsMs: computeTotalMs(tools),
       voice: attempts.find(isHeard)?.voice ?? null,
       synthesisMs: computeTotalMs(attempts),
+      acknowledgementMs: timings.acknowledgementMs,
       firstAudioMs: timings.firstAudioMs,
       answerCharacters: said.characters,
       answerSentences: said.sentences,
@@ -374,10 +439,10 @@ export class Conversation {
    * Asks the brain; when it cannot answer, Beni apologizes and the turn goes on. A question left
    * unanswered stays out of the history, so the brain never sees one.
    */
-  async #think(question: string): Promise<Thought> {
+  async #think(question: string, onFirstRead: FirstReadListener): Promise<Thought> {
     this.#enter('thinking');
     const started = this.#ports.clock.now();
-    const answer = await this.#askTheBrain(question);
+    const answer = await this.#askTheBrain(question, onFirstRead);
     const thinkingMs = computeDurationMs(started, this.#ports.clock.now());
     const { toolUses } = answer;
     if (!answer.ok) {
@@ -401,12 +466,89 @@ export class Conversation {
   }
 
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
-  async #askTheBrain(question: string): Promise<Answer> {
+  async #askTheBrain(question: string, onFirstRead: FirstReadListener): Promise<Answer> {
     try {
-      return await this.#ports.brain.answer(question, this.#history);
+      return await this.#ports.brain.answer(question, this.#history, onFirstRead);
     } catch (error: unknown) {
       return { ok: false, error: describeError(error), toolUses: [] };
     }
+  }
+
+  /** The phrase that Beni says as the brain starts to read the service, in the session language. */
+  #acknowledgementOf(service: ReadService): string {
+    return SPOKEN_MESSAGES[this.#settings.language].acknowledgements[service];
+  }
+
+  /**
+   * Says the phrase of the service that the brain starts to read, from the audio rendered at
+   * startup, while the brain goes on. Resolves once Beni has said it, to when its audio began, or
+   * to null when Beni did not say it. The phrase only fills the wait, so a failure is only logged:
+   * the turn awaits this only once the brain has answered, so it never rejects.
+   */
+  async #acknowledge(service: ReadService): Promise<number | null> {
+    const text = this.#acknowledgementOf(service);
+    const wav = this.#acknowledgementAudio.get(text);
+    if (wav === undefined) {
+      return null;
+    }
+    const said = await this.#sayTheAcknowledgement(text, wav);
+    if (!said.ok) {
+      // Once the presenter has quit, what fails is the quit's doing.
+      if (!this.#hasQuit()) {
+        this.#ports.logger.warn('acknowledgement_failed', { reason: said.error });
+      }
+      return null;
+    }
+    this.#ports.logger.info('acknowledgement', { service });
+    return said.startedAt;
+  }
+
+  /** A port that throws breaks its contract: the phrase then fails like any other way. */
+  async #sayTheAcknowledgement(text: string, wav: Uint8Array): Promise<Acknowledged> {
+    const { output } = this.#ports;
+    try {
+      return output.kind === 'mac'
+        ? await this.#acknowledgeOnTheMac(text, wav, output.speaker)
+        : await this.#acknowledgeThroughTheRobot(text, output.body);
+    } catch (error: unknown) {
+      return { ok: false, error: describeError(error) };
+    }
+  }
+
+  async #acknowledgeOnTheMac(
+    text: string,
+    wav: Uint8Array,
+    speaker: Speaker,
+  ): Promise<Acknowledged> {
+    this.#show({ type: 'acknowledgement', text });
+    const playing = speaker.start();
+    playing.write(wav);
+    const startedAt = this.#ports.clock.now();
+    const playback = await playing.finish();
+    return playback.ok ? { ok: true, startedAt } : playback;
+  }
+
+  /**
+   * Has the robot say the phrase as it says an answer, then shows on its LEDs that Beni still
+   * thinks. The daemon fetches the audio rendered at startup through renderSpeech.
+   */
+  async #acknowledgeThroughTheRobot(text: string, body: RobotBody): Promise<Acknowledged> {
+    const ready = await this.#readyTheRobotToSpeak(body);
+    if (!ready.ok) {
+      return ready;
+    }
+    this.#show({ type: 'acknowledgement', text });
+    const { said, rendered } = await this.#haveTheRobotSay(text, body);
+    if (!this.#hasQuit()) {
+      this.#showOnTheLedsAndForget(body, 'amber');
+    }
+    if (!said.ok) {
+      return { ok: false, error: `the robot did not speak: ${said.error}` };
+    }
+    const startedAt = rendered?.firstAudioAt ?? null;
+    return startedAt === null
+      ? { ok: false, error: 'the daemon did not fetch the audio from beni-voice' }
+      : { ok: true, startedAt };
   }
 
   /** Returns what Beni heard, empty when the question could not be transcribed. */
@@ -549,27 +691,17 @@ export class Conversation {
    * The daemon fetches the audio through renderSpeech, which times it.
    */
   async #speakThroughTheRobot(text: string, body: RobotBody): Promise<Spoken> {
-    // The LED changes still in flight go first, so the daemon gets the turn's requests in order.
-    await this.#ledChanges;
-    // After a quit, the robot gets no request but the LEDs off of the exit.
-    if (this.#hasQuit() || !(await this.#ensureBodyStill(body)) || this.#hasQuit()) {
+    const ready = await this.#readyTheRobotToSpeak(body);
+    if (!ready.ok) {
+      this.#reportProblem('robot', `Beni stays silent, as ${ready.error}`);
       return NOTHING_SPOKEN;
     }
-    // The daemon animates the LEDs while the robot speaks only once they are released.
-    this.#showOnTheLedsAndForget(body, 'released');
-    await this.#ledChanges;
-    if (this.#hasQuit()) {
-      return NOTHING_SPOKEN;
-    }
-    const utterance: RobotUtterance = { rendered: null };
-    this.#robotUtterance = utterance;
-    const said = await body.say(text);
-    this.#robotUtterance = null;
+    const { said, rendered } = await this.#haveTheRobotSay(text, body);
     if (!said.ok) {
       this.#reportProblem('robot', `the robot did not speak: ${said.error}`);
-      return { attempts: utterance.rendered?.attempts ?? [], firstAudioAt: null };
+      return { attempts: rendered?.attempts ?? [], firstAudioAt: null };
     }
-    if (utterance.rendered === null) {
+    if (rendered === null) {
       this.#reportProblem(
         'robot',
         'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
@@ -578,27 +710,61 @@ export class Conversation {
       );
       return NOTHING_SPOKEN;
     }
-    return utterance.rendered;
+    return rendered;
+  }
+
+  /**
+   * Readies the robot to speak: the LED changes still in flight go first, so the daemon gets the
+   * turn's requests in order; then the daemon must read back that the body will not sway, and the
+   * LEDs are released to its animation while the robot speaks. Returns why the robot may not
+   * speak. After a quit, the robot gets no request but the LEDs off of the exit.
+   */
+  async #readyTheRobotToSpeak(body: RobotBody): Promise<BodyCommandResult> {
+    await this.#ledChanges;
+    if (this.#hasQuit()) {
+      return PRESENTER_HAS_QUIT;
+    }
+    const still = await this.#ensureBodyStill(body);
+    if (!still.ok) {
+      return still;
+    }
+    if (this.#hasQuit()) {
+      return PRESENTER_HAS_QUIT;
+    }
+    this.#showOnTheLedsAndForget(body, 'released');
+    await this.#ledChanges;
+    return this.#hasQuit() ? PRESENTER_HAS_QUIT : { ok: true };
+  }
+
+  /** Has the robot say the text, while renderSpeech times the audio that the daemon fetches. */
+  async #haveTheRobotSay(text: string, body: RobotBody): Promise<RobotSaying> {
+    const utterance: RobotUtterance = { rendered: null };
+    this.#robotUtterance = utterance;
+    const said = await body.say(text);
+    this.#robotUtterance = null;
+    return { said, rendered: utterance.rendered };
   }
 
   /**
    * Asks the daemon to keep the body still while Beni speaks, then reads the setting back. Only a
-   * read-back of false lets Beni speak, whatever the daemon answered to the request.
+   * read-back of false lets Beni speak, whatever the daemon answered to the request; otherwise,
+   * returns why the body may sway.
    */
-  async #ensureBodyStill(body: RobotBody): Promise<boolean> {
+  async #ensureBodyStill(body: RobotBody): Promise<BodyCommandResult> {
     const request = await body.disableSpeechSway();
     if (!request.ok) {
       this.#ports.logger.warn('speech_sway_request_failed', { message: request.error });
     }
     const sway = await body.fetchSpeechSway();
     if (sway.ok && !sway.enabled) {
-      return true;
+      return { ok: true };
     }
-    const why = sway.ok
-      ? 'the robot still sways its body when it speaks'
-      : `the speech sway could not be read back: ${sway.error}`;
-    this.#reportProblem('robot', `Beni stays silent, as ${why}`);
-    return false;
+    return {
+      ok: false,
+      error: sway.ok
+        ? 'the robot still sways its body when it speaks'
+        : `the speech sway could not be read back: ${sway.error}`,
+    };
   }
 
   /**

@@ -18,6 +18,7 @@ import type { Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import {
   BeniVoiceProcess,
+  CALENDAR_READING_BRAIN,
   type CapturedLogs,
   ECHO_BRAIN,
   fetchGradiumKey,
@@ -57,6 +58,24 @@ const TURN_ROUTES = [
   'GET /api/state',
   'POST /api/led/preset',
   'GET /api/state',
+  'POST /api/led/preset',
+];
+
+/**
+ * The daemon routes of a turn in which the brain reads the calendar, but the reads of the body's
+ * state: Beni says the phrase as it says an answer, the LEDs go back to amber, then the answer.
+ */
+const READING_TURN_ROUTES = [
+  'POST /api/led/pixels',
+  'POST /api/led/pixels',
+  'POST /api/safety',
+  'POST /api/led/preset',
+  'POST /api/voice/say',
+  'POST /api/led/pixels',
+  'POST /api/safety',
+  'POST /api/led/preset',
+  'POST /api/voice/say',
+  'POST /api/led/preset',
   'POST /api/led/preset',
 ];
 
@@ -186,19 +205,59 @@ describe('the robot output, against the mock daemon', () => {
     }
   });
 
+  it('says that it reads the agenda before the answer, with the audio rendered at startup', async () => {
+    clearRecordedRequests();
+
+    const { shown, logs } = await runRobotTurn({ readsTheCalendar: true });
+
+    const [answer] = textsOf(shown, 'answer');
+    expect(textsOf(shown, 'acknowledgement')).toEqual(['Je regarde votre agenda.']);
+    expect(problemsOf(shown)).toEqual([]);
+    expect(withoutStateReads(daemonProxy.requests.map(({ route }) => route))).toEqual(
+      READING_TURN_ROUTES,
+    );
+    const sayRequests = daemonProxy.requests.filter(({ route }) => route === 'POST /api/voice/say');
+    expect(sayRequests.map(({ body }) => body)).toEqual([
+      { text: 'Je regarde votre agenda.', provider: 'http' },
+      { text: answer, provider: 'http' },
+    ]);
+    // Blue while listening, amber while thinking, then amber again after the phrase.
+    const [listening, thinking, afterThePhrase] = daemonProxy.requests
+      .filter(({ route }) => route === 'POST /api/led/pixels')
+      .map(({ body }) => body);
+    expect(afterThePhrase).toEqual(thinking);
+    expect(afterThePhrase).not.toEqual(listening);
+    expect(ttsProxy.requests.map(({ body }) => isRecord(body) && body.input)).toEqual([
+      'Je regarde votre agenda.',
+      answer,
+    ]);
+    const timings = shown.find((event) => event.type === 'timings');
+    const { acknowledgementMs, firstAudioMs } =
+      timings?.type === 'timings'
+        ? timings.timings
+        : { acknowledgementMs: null, firstAudioMs: null };
+    expect(acknowledgementMs).toBeGreaterThan(0);
+    expect(acknowledgementMs).toBeLessThan(firstAudioMs ?? 0);
+    expect(logs).toContain(
+      '"event":"acknowledgements_ready","calendar":"say","mail":"say","chat":"say"',
+    );
+    expect(logs).not.toContain('acknowledgement_failed');
+  });
+
   it("plays Gradium's audio, whose WAV header leaves the sizes open", async () => {
     const gradiumKey = await fetchGradiumKey();
     clearRecordedRequests();
 
-    const { shown } = await runRobotTurn((signal) =>
-      makeGradiumVoice({
-        url: config.voices.gradiumUrl,
-        apiKey: gradiumKey,
-        voices: config.voices.gradium,
-        limits: GRADIUM_LIMITS,
-        signal,
-      }),
-    );
+    const { shown } = await runRobotTurn({
+      makeVoice: (signal) =>
+        makeGradiumVoice({
+          url: config.voices.gradiumUrl,
+          apiKey: gradiumKey,
+          voices: config.voices.gradium,
+          limits: GRADIUM_LIMITS,
+          signal,
+        }),
+    });
 
     expect(problemsOf(shown)).toEqual([]);
     expect(ttsProxy.requests).toHaveLength(1);
@@ -244,17 +303,19 @@ describe('the robot output, against the mock daemon', () => {
     let isIdleShown = false;
 
     const turn = await runWhilePaused(() =>
-      runRobotTurn(undefined, async (logs) => {
-        // The turn's last LED change may still be on its way once the turn has ended.
-        isTurnSkipped = await waitUntil(
-          () => occurrences(logs.text, '"event":"leds_skipped"') === LED_CHANGES_BEFORE_EXIT,
-          LED_CHANGE_MS,
-        );
-        await postToDaemon('/api/resume', TEST_OPERATOR);
-        isIdleShown = await waitUntil(
-          async () => (await fetchDigest()).led_preset === 'off',
-          RESUME_SHOWN_MS,
-        );
+      runRobotTurn({
+        beforeExit: async (logs) => {
+          // The turn's last LED change may still be on its way once the turn has ended.
+          isTurnSkipped = await waitUntil(
+            () => occurrences(logs.text, '"event":"leds_skipped"') === LED_CHANGES_BEFORE_EXIT,
+            LED_CHANGE_MS,
+          );
+          await postToDaemon('/api/resume', TEST_OPERATOR);
+          isIdleShown = await waitUntil(
+            async () => (await fetchDigest()).led_preset === 'off',
+            RESUME_SHOWN_MS,
+          );
+        },
       }),
     );
 
@@ -353,22 +414,31 @@ describe('the Mac output', () => {
   });
 });
 
+interface RobotTurnOptions {
+  /** The voice that speaks; say by default. */
+  readonly makeVoice?: (signal: AbortSignal) => VoiceProvider;
+  /**
+   * Whether the brain reads the calendar, for which Beni says the phrase that it renders at
+   * startup; by default, the brain says the question back without reading Twake.
+   */
+  readonly readsTheCalendar?: boolean;
+  /** What the test does once the turn has ended, before Beni exits, given the turn's logs. */
+  readonly beforeExit?: (logs: CapturedLogs) => Promise<void>;
+}
+
 /**
  * One turn with the presenter's question, through every real adapter but the microphone, then
- * the exit. Beni answers with say, unless given another voice.
+ * the exit.
  */
-async function runRobotTurn(
-  makeAnswerVoice?: (signal: AbortSignal) => VoiceProvider,
-  /** What the test does once the turn has ended, before Beni exits, given the turn's logs. */
-  beforeExit?: (logs: CapturedLogs) => Promise<void>,
-): Promise<RobotTurn> {
+async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> {
   const session = new AbortController();
   const tempDir = makeTestTempDir();
   const logs = makeCapturedLogs();
   try {
     const say = makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal });
     const said = await fetchSaidQuestion(say, QUESTION, 'fr');
-    const voice = makeAnswerVoice?.(session.signal) ?? say;
+    const voice = options.makeVoice?.(session.signal) ?? say;
+    const readsTheCalendar = options.readsTheCalendar ?? false;
     const shown: TurnEvent[] = [];
     const conversation = new Conversation(
       {
@@ -378,7 +448,7 @@ async function runRobotTurn(
           url: config.transcriptionUrl,
           signal: session.signal,
         }),
-        brain: ECHO_BRAIN,
+        brain: readsTheCalendar ? CALENDAR_READING_BRAIN : ECHO_BRAIN,
         voices: [voice],
         output: {
           kind: 'robot',
@@ -406,9 +476,12 @@ async function runRobotTurn(
       throw new Error(`the TTS endpoint did not start: ${tts.error}`);
     }
     try {
+      if (readsTheCalendar) {
+        await conversation.renderAcknowledgements();
+      }
       await conversation.pushToTalk();
       await conversation.pushToTalk();
-      await beforeExit?.(logs);
+      await options.beforeExit?.(logs);
       // Exits as beni-voice does, which waits for the LED changes still in flight.
       await conversation.shutdown();
     } finally {

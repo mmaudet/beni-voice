@@ -41,6 +41,7 @@ function renderEvent(event: TurnEvent): string {
       return event.phase === 'idle' ? `\n${PHASE_LINES.idle}` : PHASE_LINES[event.phase];
     case 'heard':
       return `You:  ${event.text === '' ? '(nothing understood)' : event.text}`;
+    case 'acknowledgement':
     case 'answer':
       return `Beni: ${event.text}`;
     case 'timings':
@@ -57,6 +58,9 @@ function renderTimings(timings: TurnTimings): string {
     `thinking ${formatSeconds(timings.thinkingMs)}`,
     ...(timings.tools.length === 0 ? [] : [`tools ${renderTools(timings.tools)}`]),
     `synthesis ${renderSynthesis(timings.synthesis)}`,
+    ...(timings.acknowledgementMs === null
+      ? []
+      : [`acknowledgement ${formatSeconds(timings.acknowledgementMs)}`]),
     `first audio ${formatSeconds(timings.firstAudioMs)}`,
   ].join(' · ');
 }

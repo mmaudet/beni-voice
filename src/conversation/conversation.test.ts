@@ -73,6 +73,8 @@ interface Script {
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
+  /** What each playback on the Mac's speaker does, in turn; past them, one just plays. */
+  readonly playbacks?: readonly FakePlayback[];
   /** Where Beni speaks; on the robot, its body is a fake of the daemon. */
   readonly output?: 'mac' | 'robot';
   readonly robot?: RobotScript;
@@ -170,6 +172,8 @@ interface FakeVoice {
   readonly name: string;
   /** Why the voice cannot speak; an Error makes it throw, as no adapter should. */
   readonly error?: string | Error;
+  /** The texts it fails to speak, though it speaks others. */
+  readonly unspeakable?: readonly string[];
   /** How long it takes, in clock milliseconds; durations.synthesis by default. */
   readonly durationMs?: number;
   /** How many pieces it gives its audio in, in order; one by default. */
@@ -193,6 +197,17 @@ type FakeStep =
   /** The presenter quits, as with Ctrl-C, which aborts the request: the voice fails with quitError. */
   | { readonly atMs: number; readonly quitError: string };
 
+/** A playback on the Mac's speaker, which ends once its gate opens, with how it ended. */
+interface FakePlayback {
+  readonly gate?: Promise<unknown>;
+  /** Why it failed. */
+  readonly error?: string;
+  /** The presenter quits as it plays, as with Ctrl-C, which kills the player: it fails with this. */
+  readonly quitError?: string;
+  /** The speaker throws this as the playback starts, as no adapter should. */
+  readonly startError?: Error;
+}
+
 /** A fake voice's audio is its text as 16-bit mono samples, at 100 a second: 5 ms a byte. */
 const FAKE_SAMPLE_RATE = 100;
 const FAKE_MS_PER_BYTE = 5;
@@ -209,6 +224,10 @@ function* speakAsAFakeVoice(
   }
   if (voice.error !== undefined) {
     yield { ok: false, error: voice.error };
+    return;
+  }
+  if (voice.unspeakable?.includes(text) === true) {
+    yield { ok: false, error: 'it cannot speak this text' };
     return;
   }
   if (voice.steps !== undefined) {
@@ -274,6 +293,11 @@ interface RobotScript {
   readonly sayError?: string;
   /** false for a daemon that speaks without fetching the audio from beni-voice. */
   readonly fetchesAudio?: boolean;
+  /**
+   * The presenter quits while the robot says this text, as with Ctrl-C, which aborts the request
+   * to speak.
+   */
+  readonly quitWhileSaying?: string;
 }
 
 interface LogRecord {
@@ -335,9 +359,14 @@ function setUp(script: Script = {}): Beni {
     shown: [],
     logs: [],
   };
+  const playbacks = [...(script.playbacks ?? [])];
   const speaker: Speaker = {
     start: (): PlayingAudio => {
       const received: Uint8Array[] = [];
+      const playback = playbacks.shift() ?? {};
+      if (playback.startError !== undefined) {
+        throw playback.startError;
+      }
       beni.speaker.push({ startedAtMs: clock.now() });
       return {
         write: (piece: Uint8Array): void => {
@@ -353,14 +382,17 @@ function setUp(script: Script = {}): Beni {
             beni.speaker.push({ audioMs, atMs });
           }
         },
-        finish: (): Promise<Playback> => {
+        finish: async (): Promise<Playback> => {
           beni.speaker.push('finished');
           beni.played.push(hearText(Buffer.concat(received)));
           clock.advance(script.durations?.playback ?? 0);
-          if (script.playbackError !== undefined) {
-            return Promise.resolve({ ok: false, error: script.playbackError });
+          await playback.gate;
+          if (playback.quitError !== undefined) {
+            await conversation.shutdown();
+            return { ok: false, error: playback.quitError };
           }
-          return Promise.resolve({ ok: true });
+          const error = playback.error ?? script.playbackError;
+          return error === undefined ? { ok: true } : { ok: false, error };
         },
         stop: (): Promise<void> => {
           beni.speaker.push({ stoppedAtMs: clock.now() });
@@ -399,6 +431,10 @@ function setUp(script: Script = {}): Beni {
       beni.said.push(text);
       if (robot.sayError !== undefined) {
         return { ok: false, error: robot.sayError };
+      }
+      if (robot.quitWhileSaying === text) {
+        await conversation.shutdown();
+        return { ok: false, error: 'This operation was aborted' };
       }
       if (robot.fetchesAudio === false) {
         return { ok: true };
@@ -1167,6 +1203,440 @@ describe('the tools of the Twake services', () => {
   });
 });
 
+/** What the display showed of the turns, but their phases and timings. */
+function linesOf(beni: Beni): TurnEvent[] {
+  return beni.shown.filter((event) => event.type !== 'phase' && event.type !== 'timings');
+}
+
+describe('what Beni says while it reads Twake', () => {
+  it('is the phrase of the service, said as the model calls its first tool, before the answer', async () => {
+    const beni = setUp({
+      questions: ["Qu'est-ce que j'ai à l'agenda aujourd'hui ?"],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Vous avez le point équipe à dix heures.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Je regarde votre agenda.',
+      'Vous avez le point équipe à dix heures.',
+    ]);
+    expect(linesOf(beni)).toEqual([
+      { type: 'heard', text: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" },
+      { type: 'acknowledgement', text: 'Je regarde votre agenda.' },
+      { type: 'answer', text: 'Vous avez le point équipe à dix heures.' },
+    ]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'acknowledgement',
+      fields: { service: 'calendar' },
+    });
+  });
+
+  it('stays out of the history and of the limits of what Beni says of the answer', async () => {
+    const answer =
+      "Vous avez trois rendez-vous aujourd'hui. Le premier est le point équipe à dix heures, " +
+      "en salle Jupiter. Le dernier est la revue de sprint à seize heures, avec toute l'équipe " +
+      'du produit.';
+    const beni = setUp({
+      questions: ["Qu'est-ce que j'ai à l'agenda aujourd'hui ?", 'Et demain ?'],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: answer },
+        { ok: true, text: 'Demain, votre agenda est libre.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.played.slice(0, 2)).toEqual(['Je regarde votre agenda.', answer]);
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      answerCharacters: 185,
+      answerSentences: 3,
+      leftOutCharacters: null,
+    });
+    expect(beni.chatRequests[2]).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" },
+      { role: 'assistant', content: answer, toolCalls: [] },
+      { role: 'user', content: 'Et demain ?' },
+    ]);
+  });
+
+  it.each([
+    ['twake-mail__search_emails', 'fr', 'Je regarde vos mails.'],
+    ['twake-chat__get_unread', 'fr', 'Je regarde le chat.'],
+    ['twake-dav__get_next_event', 'en', 'Let me check your calendar.'],
+    ['twake-mail__get_email', 'en', 'Let me check your mail.'],
+    ['twake-chat__get_mentions', 'en', 'Let me check the chat.'],
+  ] as const)('names the service of %s, in a session in %s', async (tool, language, phrase) => {
+    const beni = setUp({
+      language,
+      chatReplies: [callingTool(tool), { ok: true, text: 'Voilà.' }],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([phrase, 'Voilà.']);
+  });
+
+  it("is said once a turn, for the first tool's service, however many tools the model calls", async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text: '',
+          toolCalls: [
+            { id: 'call-1', name: 'twake-mail__list_mailboxes', arguments: '{}' },
+            { id: 'call-2', name: 'twake-dav__get_next_event', arguments: '{}' },
+          ],
+        },
+        callingTool('twake-chat__get_unread'),
+        { ok: true, text: 'Rien de neuf.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Je regarde vos mails.', 'Rien de neuf.']);
+  });
+
+  it('is said at the first call that the brain runs, never at one that it refuses', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__create_event', { title: 'Point' }),
+        {
+          ok: true,
+          text: '',
+          toolCalls: [{ id: 'call-2', name: 'twake-mail__get_email', arguments: '{"id":' }],
+        },
+        callingTool('twake-chat__get_mentions'),
+        { ok: true, text: 'Personne ne vous a mentionné.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Je regarde le chat.', 'Personne ne vous a mentionné.']);
+  });
+
+  it('is not said when the model answers without reading Twake', async () => {
+    const beni = setUp({ chatReplies: [{ ok: true, text: 'Je suis Beni.' }] });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Je suis Beni.']);
+    expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'answer']);
+    expect(timingsOf(beni)?.acknowledgementMs).toBeNull();
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      acknowledgementMs: null,
+    });
+  });
+
+  it("is timed from the end of the question, apart from the answer's first audio", async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      durations: { transcription: 300, thinking: 1000, tool: 200 },
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(timingsOf(beni)).toMatchObject({ acknowledgementMs: 1300, firstAudioMs: 2500 });
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      acknowledgementMs: 1300,
+      firstAudioMs: 2500,
+    });
+  });
+
+  it('holds an answer that comes while Beni says it until its end, and cuts nothing', async () => {
+    const phrase = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      playbacks: [{ gate: phrase.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await beni.conversation.pushToTalk();
+
+    const turn = beni.conversation.pushToTalk();
+    await settle();
+    const answeredMeanwhile = beni.chatRequests.length === 2;
+    const startsMeanwhile = beni.speaker.filter(isSpeakerStart).length;
+    phrase.resolve(undefined);
+    await turn;
+
+    expect(answeredMeanwhile).toBe(true);
+    expect(startsMeanwhile).toBe(1);
+    expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+    expect(
+      beni.speaker.filter((event) => typeof event === 'object' && 'stoppedAtMs' in event),
+    ).toEqual([]);
+  });
+
+  it('is logged when it cannot play, with no problem shown, and the answer still comes', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      playbacks: [{ error: 'ffplay exited with code 1' }],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'acknowledgement_failed',
+      fields: { reason: 'ffplay exited with code 1' },
+    });
+    expect(timingsOf(beni)?.acknowledgementMs).toBeNull();
+  });
+
+  it('is logged when the speaker throws as it starts, which breaks its contract, and the answer still comes', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      playbacks: [{ startError: new Error('spawn ffplay EAGAIN') }],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Votre agenda est libre.']);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'acknowledgement_failed',
+      fields: { reason: 'spawn ffplay EAGAIN' },
+    });
+  });
+
+  it('ends the turn as a quit when the presenter quits while Beni says it', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      playbacks: [{ quitError: 'ffplay was stopped' }],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Je regarde votre agenda.']);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(timingsOf(beni)).toBeNull();
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_quit',
+      fields: { during: 'thinking' },
+    });
+    expect(beni.logs.map((log) => log.event)).not.toContain('acknowledgement_failed');
+  });
+
+  it('is rendered at startup with the first voice that can, showing nothing, then said from memory', async () => {
+    const beni = setUp({
+      voices: [{ name: 'phonon', error: 'Phonon did not answer' }, { name: 'say' }],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+    });
+
+    await beni.conversation.renderAcknowledgements();
+    const askedAtStartup = [...beni.voicesAsked];
+    const shownAtStartup = [...beni.shown];
+    await askAQuestion(beni);
+
+    expect(askedAtStartup.toSorted()).toEqual(['phonon', 'phonon', 'phonon', 'say', 'say', 'say']);
+    expect(shownAtStartup).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'acknowledgements_ready',
+      fields: { calendar: 'say', mail: 'say', chat: 'say' },
+    });
+    expect(beni.voicesAsked.slice(askedAtStartup.length)).toEqual(['phonon', 'say']);
+    expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+  });
+
+  it('is not said when no voice could render it at startup, which the startup logs', async () => {
+    const beni = setUp({
+      voices: [{ name: 'phonon', unspeakable: ['Je regarde le chat.'] }],
+      chatReplies: [callingTool('twake-chat__get_unread'), { ok: true, text: 'Rien de neuf.' }],
+    });
+
+    await beni.conversation.renderAcknowledgements();
+    await askAQuestion(beni);
+
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'acknowledgements_ready',
+      fields: { calendar: 'phonon', mail: 'phonon', chat: null },
+    });
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'acknowledgement_unrendered',
+      fields: { service: 'chat', reasons: 'phonon: it cannot speak this text' },
+    });
+    expect(beni.played).toEqual(['Rien de neuf.']);
+    expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'answer']);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it("is said through the robot with an answer's steps and the audio rendered at startup, then the LEDs show Beni thinking again", async () => {
+    const beni = setUp({
+      output: 'robot',
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+    const askedAtStartup = beni.voicesAsked.length;
+
+    await askAQuestion(beni);
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'lightLeds amber',
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(beni.said).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+    expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+    expect(beni.voicesAsked.slice(askedAtStartup)).toEqual(['fake voice']);
+    expect(linesOf(beni).map((event) => event.type)).toEqual([
+      'heard',
+      'acknowledgement',
+      'answer',
+    ]);
+    expect(timingsOf(beni)?.acknowledgementMs).toBe(0);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'acknowledgement',
+      fields: { service: 'calendar' },
+    });
+  });
+
+  it.each([
+    {
+      robot: { sayError: 'Robot is PAUSED; resume required before speaking' },
+      reason: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
+      answerProblem: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
+    },
+    {
+      robot: { swayReadBack: true },
+      reason: 'the robot still sways its body when it speaks',
+      answerProblem: 'Beni stays silent, as the robot still sways its body when it speaks',
+    },
+    {
+      robot: { fetchesAudio: false },
+      reason: 'the daemon did not fetch the audio from beni-voice',
+      answerProblem:
+        'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
+        'something else. Start the daemon with scripts/robot-daemon.sh, which points its TTS ' +
+        'at beni-voice.',
+    },
+  ] as const)(
+    "is logged when the robot cannot say it, showing only the answer's problem: $reason",
+    async ({ robot, reason, answerProblem }) => {
+      const beni = setUp({
+        output: 'robot',
+        robot,
+        chatReplies: [
+          callingTool('twake-dav__get_todays_schedule'),
+          { ok: true, text: 'Votre agenda est libre.' },
+        ],
+      });
+      await beni.conversation.renderAcknowledgements();
+
+      await askAQuestion(beni);
+
+      expect(beni.logs).toContainEqual({
+        level: 'warn',
+        event: 'acknowledgement_failed',
+        fields: { reason },
+      });
+      expect(problemsOf(beni)).toEqual([
+        { type: 'problem', stage: 'robot', message: answerProblem },
+      ]);
+      expect(timingsOf(beni)?.acknowledgementMs).toBeNull();
+    },
+  );
+
+  it('leaves the LEDs off when the presenter quits while the robot says it', async () => {
+    const beni = setUp({
+      output: 'robot',
+      robot: { quitWhileSaying: 'Je regarde votre agenda.' },
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'turnLedsOff',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_quit',
+      fields: { during: 'thinking' },
+    });
+    expect(beni.logs.map((log) => log.event)).not.toContain('acknowledgement_failed');
+  });
+});
+
+/** Lets each fake go on as far as it can, as they all settle without waiting for time. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+function isSpeakerStart(event: SpeakerEvent): boolean {
+  return typeof event === 'object' && 'startedAtMs' in event;
+}
+
 describe('a chat model that fails', () => {
   it('has Beni apologize and shows why, and the question stays out of the session', async () => {
     const beni = setUp({
@@ -1309,6 +1779,7 @@ describe('stage timings', () => {
         thinkingMs: 650,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 1420,
       },
     });
@@ -1331,6 +1802,7 @@ describe('stage timings', () => {
         thinkingMs: 650,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 1421,
       },
     });
@@ -1400,6 +1872,7 @@ describe('a speaker that cannot play', () => {
         thinkingMs: 0,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: null,
       },
     });
@@ -1440,6 +1913,7 @@ describe('keeping the transcription service warm', () => {
         thinkingMs: 0,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 730,
       },
     });
@@ -1603,6 +2077,7 @@ describe('keeping the voices warm', () => {
         thinkingMs: 0,
         tools: [],
         synthesis: [{ voice: 'phonon', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 730,
       },
     });
@@ -1749,6 +2224,7 @@ describe('the robot output target', () => {
         thinkingMs: 650,
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
         firstAudioMs: 1420,
       },
     });
@@ -1906,6 +2382,7 @@ describe('the voice chain', () => {
         { voice: 'gradium', durationMs: 10_000, outcome: 'failed' },
         { voice: 'say', durationMs: 300, outcome: 'spoke' },
       ],
+      acknowledgementMs: null,
       firstAudioMs: 10_300,
     });
   });
@@ -2148,6 +2625,7 @@ describe('the voice chain', () => {
         { voice: 'gradium', durationMs: 120, outcome: 'failed' },
         { voice: 'say', durationMs: 30, outcome: 'failed' },
       ],
+      acknowledgementMs: null,
       firstAudioMs: null,
     });
     expect(phasesOf(beni).at(-1)).toBe('idle');
@@ -2200,6 +2678,7 @@ describe('logs', () => {
         toolsMs: null,
         voice: 'fake voice',
         synthesisMs: 310,
+        acknowledgementMs: null,
         firstAudioMs: 1380,
         // "Il pleut sur Lyon." is said as it is.
         answerCharacters: 18,

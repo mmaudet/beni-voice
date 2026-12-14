@@ -28,6 +28,12 @@ export interface TurnTimings {
   /** Each voice of the chain asked for the answer's audio, in order; empty when none was. */
   readonly synthesis: readonly SynthesisAttempt[];
   /**
+   * From the end of the recording to the moment the audio of the phrase that Beni says as the
+   * brain starts to read Twake is handed to the speaker or to the robot's daemon; null when Beni
+   * said none.
+   */
+  readonly acknowledgementMs: number | null;
+  /**
    * From the end of the recording to the moment the answer's first samples are handed to the
    * speaker, or its whole audio to the robot's daemon; null when nothing was played.
    */
@@ -37,6 +43,8 @@ export interface TurnTimings {
 export type TurnEvent =
   | { readonly type: 'phase'; readonly phase: Phase }
   | { readonly type: 'heard'; readonly text: string }
+  /** The phrase that Beni says as the brain starts to read Twake, before the answer. */
+  | { readonly type: 'acknowledgement'; readonly text: string }
   | { readonly type: 'answer'; readonly text: string }
   | { readonly type: 'timings'; readonly timings: TurnTimings }
   | { readonly type: 'problem'; readonly stage: Stage; readonly message: string };
@@ -145,6 +153,9 @@ export interface ToolServer {
   callTool(name: string, args: Readonly<Record<string, unknown>>): Promise<ToolResult>;
 }
 
+/** A Twake service whose data the brain reads with the tools of its server. */
+export type ReadService = 'calendar' | 'mail' | 'chat';
+
 /** A tool that the brain called during a turn. */
 export interface ToolUse {
   /** The tool's name, as the model called it. */
@@ -179,10 +190,23 @@ export interface Exchange {
   readonly answer: string;
 }
 
+/**
+ * Told as the brain is about to run the first call of an allowed tool in a turn, with the service
+ * that the tool reads. Telling cannot fail the brain's answer, so there is nothing to return.
+ */
+export type FirstReadListener = (service: ReadService) => void;
+
 /** What answers the presenter's questions, text in and text out, in the session's language. */
 export interface Brain {
-  /** Answers a question, in the light of the session's earlier exchanges, oldest first. */
-  answer(question: string, history: readonly Exchange[]): Promise<Answer>;
+  /**
+   * Answers a question, in the light of the session's earlier exchanges, oldest first. It tells
+   * onFirstRead, if given, before the first call that it runs, never for a call that it refuses.
+   */
+  answer(
+    question: string,
+    history: readonly Exchange[],
+    onFirstRead?: FirstReadListener,
+  ): Promise<Answer>;
 }
 
 /** A voice's whole WAV, or why it could not give it. */
