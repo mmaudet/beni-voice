@@ -109,6 +109,10 @@ export function makeChatBrain(
         }
         messages.push({ role: 'assistant', content: reply.text, toolCalls: reply.toolCalls });
         for (const call of reply.toolCalls) {
+          // A call already sent runs to its end, but none follows once the answer is cancelled.
+          if (options.signal?.aborted === true) {
+            return { ok: false, error: 'the answer was cancelled', toolUses };
+          }
           const plan = computeCallPlan(offered, call);
           if (plan.runs && !hasRead) {
             hasRead = true;

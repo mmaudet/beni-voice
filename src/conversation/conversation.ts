@@ -155,12 +155,19 @@ const CUT_SHORT_REASON = 'the turn was cut short';
 
 const CUT_SHORT: BodyCommandResult = { ok: false, error: CUT_SHORT_REASON };
 
+/** A result that tells whether its work went well, as the work of a turn cut short does not. */
+interface OkResult {
+  readonly ok: boolean;
+}
+
 /**
  * A turn of the conversation. Its cancellation aborts its requests to the model and the voices,
  * as a stop or a quit does.
  */
 interface Turn {
   readonly cancellation: AbortController;
+  /** Settles once the presenter stops the turn with the talk key. */
+  readonly whenStopped: PromiseWithResolvers<undefined>;
   /** The phase the presenter stopped the turn in, or null while it goes on. */
   stoppedDuring: Phase | null;
   /** What the Mac's speaker plays for the turn, which a stop silences at once. */
@@ -170,9 +177,19 @@ interface Turn {
 function makeTurn(): Turn {
   return {
     cancellation: new AbortController(),
+    whenStopped: Promise.withResolvers<undefined>(),
     stoppedDuring: null,
     playing: null,
   };
+}
+
+/** Gives the result once the promise has settled. */
+async function giveOnceSettled<T extends OkResult>(
+  promise: Promise<undefined>,
+  result: T,
+): Promise<T> {
+  await promise;
+  return result;
 }
 
 /** When Beni began to say the phrase it says while the brain reads Twake, or why it could not. */
@@ -247,6 +264,15 @@ export class Conversation {
       this.#stopPlayingAndForget(turn.playing);
     }
     turn.cancellation.abort();
+    turn.whenStopped.resolve(undefined);
+  }
+
+  /**
+   * The work's result, or the given one as soon as the presenter stops the turn: the work, such
+   * as a tool call already sent or a transcription, then goes on unheeded.
+   */
+  #unlessStopped<T extends OkResult>(work: Promise<T>, resultIfStopped: T): Promise<T> {
+    return Promise.race([work, giveOnceSettled(this.#turn.whenStopped.promise, resultIfStopped)]);
   }
 
   /** The turn could do nothing with a failure to stop, so it is only logged. */
@@ -543,9 +569,14 @@ export class Conversation {
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
   async #askTheBrain(question: string, onFirstRead: FirstReadListener): Promise<Answer> {
     try {
-      return await this.#ports.brain.answer(question, this.#history, {
+      const answering = this.#ports.brain.answer(question, this.#history, {
         onFirstRead,
         signal: this.#turn.cancellation.signal,
+      });
+      return await this.#unlessStopped(answering, {
+        ok: false,
+        error: CUT_SHORT_REASON,
+        toolUses: [],
       });
     } catch (error: unknown) {
       return { ok: false, error: describeError(error), toolUses: [] };
@@ -643,9 +674,9 @@ export class Conversation {
       return { text: '', transcriptionMs: null };
     }
     const started = this.#ports.clock.now();
-    const transcription = await this.#ports.transcriber.transcribe(
-      audio.wav,
-      this.#settings.language,
+    const transcription = await this.#unlessStopped(
+      this.#ports.transcriber.transcribe(audio.wav, this.#settings.language),
+      { ok: false, error: CUT_SHORT_REASON },
     );
     const transcriptionMs = computeDurationMs(started, this.#ports.clock.now());
     if (!transcription.ok) {

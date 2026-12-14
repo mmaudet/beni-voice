@@ -58,6 +58,8 @@ interface Script {
   readonly questions?: readonly string[];
   /** The transcription waits for this promise, to hold a turn in the transcribing phase. */
   readonly transcriptionGate?: Promise<unknown>;
+  /** Each tool call waits for this promise, then records that it ran to its end. */
+  readonly toolGate?: Promise<unknown>;
   /**
    * The chat model's replies, in turn; an Error makes it throw, as no adapter should, and 'held'
    * keeps the request pending until it is cancelled. Without one, it says the last question back.
@@ -359,6 +361,8 @@ interface Beni {
   readonly logs: LogRecord[];
   /** The requests that were cancelled while they were pending, in order. */
   readonly cancelled: string[];
+  /** The tool calls held by the tool gate that ran to their end, in order. */
+  readonly toolsDone: string[];
 }
 
 function setUp(script: Script = {}): Beni {
@@ -382,6 +386,7 @@ function setUp(script: Script = {}): Beni {
     shown: [],
     logs: [],
     cancelled: [],
+    toolsDone: [],
   };
   const playbacks = [...(script.playbacks ?? [])];
   const speaker: Speaker = {
@@ -488,6 +493,10 @@ function setUp(script: Script = {}): Beni {
   const chatReplies = [...(script.chatReplies ?? [])];
   const chatModel: ChatModel = {
     complete: (messages, tools, reasoningEffort, signal): Promise<ChatReply> => {
+      // Like the API's client, which sends nothing once its request is cancelled.
+      if (signal?.aborted === true) {
+        return Promise.resolve({ ok: false, error: 'the request was cancelled' });
+      }
       beni.chatRequests.push(messages);
       beni.toolsOffered.push(tools.map((tool) => tool.name));
       beni.reasoningEfforts.push(reasoningEffort);
@@ -511,11 +520,15 @@ function setUp(script: Script = {}): Beni {
   const makeToolServer = (server: string, tools: readonly ToolDescription[]): ToolServer => ({
     name: server,
     tools,
-    callTool: (tool, args): Promise<ToolResult> => {
+    callTool: async (tool, args): Promise<ToolResult> => {
       beni.toolCalls.push({ server, tool, args });
       clock.advance(script.durations?.tool ?? 0);
-      return Promise.resolve(
-        script.toolResults?.[computeOfferedName(server, tool)] ?? { ok: true, content: 'Nothing.' },
+      if (script.toolGate !== undefined) {
+        await script.toolGate;
+        beni.toolsDone.push(tool);
+      }
+      return (
+        script.toolResults?.[computeOfferedName(server, tool)] ?? { ok: true, content: 'Nothing.' }
       );
     },
   });
@@ -2184,6 +2197,55 @@ describe('stopping a turn with the talk key', () => {
       level: 'info',
       event: 'turn_stopped',
       fields: { during: 'thinking' },
+    });
+  });
+
+  it('ends the turn at once during a tool call, which runs to its end unheeded, and sends no other', async () => {
+    const tool = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text: '',
+          toolCalls: [
+            { id: 'call-1', name: 'twake-dav__get_todays_schedule', arguments: '{}' },
+            { id: 'call-2', name: 'twake-mail__list_mailboxes', arguments: '{}' },
+          ],
+        },
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      toolGate: tool.promise,
+    });
+
+    await askThenStop(beni);
+    const endedBeforeTheTool = phasesOf(beni).at(-1) === 'idle';
+    tool.resolve(undefined);
+    await settle();
+
+    expect(endedBeforeTheTool).toBe(true);
+    expect(beni.toolsDone).toEqual(['get_todays_schedule']);
+    expect(beni.toolCalls.map(({ tool: name }) => name)).toEqual(['get_todays_schedule']);
+    expect(beni.chatRequests).toHaveLength(1);
+    expect(beni.voicesAsked).toEqual([]);
+    expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'stopped']);
+  });
+
+  it('ends the turn at once during the transcription, whose result goes unheeded', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({ transcriptionGate: transcription.promise });
+
+    await askThenStop(beni);
+    const endedBeforeTheTranscription = phasesOf(beni).at(-1) === 'idle';
+    transcription.resolve(undefined);
+    await settle();
+
+    expect(endedBeforeTheTranscription).toBe(true);
+    expect(beni.chatRequests).toEqual([]);
+    expect(linesOf(beni)).toEqual([{ type: 'stopped' }]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'transcribing' },
     });
   });
 
