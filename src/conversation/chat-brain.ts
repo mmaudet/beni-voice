@@ -11,6 +11,7 @@ import type {
   ChatModel,
   ChatTool,
   Clock,
+  ReadService,
   ToolCall,
   ToolDescription,
   ToolServer,
@@ -24,10 +25,11 @@ export interface BrainTools {
   readonly maxRounds: number;
 }
 
-/** An allowed tool, with the server that runs it. */
+/** An allowed tool, with the server that runs it and the Twake service whose data it reads. */
 interface OfferedTool {
   readonly server: ToolServer;
   readonly tool: ToolDescription;
+  readonly service: ReadService;
 }
 
 /**
@@ -37,6 +39,15 @@ interface OfferedTool {
 type CallReport =
   | { readonly outcome: 'succeeded' | 'refused'; readonly content: string }
   | { readonly outcome: 'failed'; readonly error: string };
+
+/** What the brain does with a call: run it, with its arguments, or refuse it, with a report. */
+type CallPlan =
+  | {
+      readonly runs: true;
+      readonly target: OfferedTool;
+      readonly args: Readonly<Record<string, unknown>>;
+    }
+  | { readonly runs: false; readonly report: CallReport };
 
 /**
  * A brain that answers with a chat model, in Beni's persona and the session's language. The model
@@ -56,7 +67,7 @@ export function makeChatBrain(
     parameters: tool.inputSchema,
   }));
   return {
-    answer: async (question, history): Promise<Answer> => {
+    answer: async (question, history, onFirstRead): Promise<Answer> => {
       // The history keeps the answers only: what the tools read stays in its own turn.
       const messages: ChatMessage[] = [
         persona,
@@ -67,6 +78,7 @@ export function makeChatBrain(
         { role: 'user', content: question },
       ];
       const toolUses: ToolUse[] = [];
+      let hasRead = false;
       for (let round = 1; ; round += 1) {
         const mayCallTools = round <= tools.maxRounds;
         // Without reasoning, the model often answers a question about Twake from memory instead of
@@ -96,8 +108,13 @@ export function makeChatBrain(
         }
         messages.push({ role: 'assistant', content: reply.text, toolCalls: reply.toolCalls });
         for (const call of reply.toolCalls) {
+          const plan = computeCallPlan(offered, call);
+          if (plan.runs && !hasRead) {
+            hasRead = true;
+            onFirstRead?.(plan.target.service);
+          }
           const started = clock.now();
-          const report = await runCall(offered, call);
+          const report = plan.runs ? await runCall(plan.target, plan.args) : plan.report;
           toolUses.push({
             tool: call.name,
             durationMs: computeDurationMs(started, clock.now()),
@@ -116,14 +133,18 @@ export function makeChatBrain(
 /** The allowed tools that their server says only read, by the name the model calls them. */
 function findOfferedTools(servers: readonly ToolServer[]): ReadonlyMap<string, OfferedTool> {
   return new Map(
-    servers.flatMap((server) =>
-      server.tools
-        .filter((tool) => tool.readOnly && (ALLOWED_TOOLS[server.name] ?? []).includes(tool.name))
+    servers.flatMap((server) => {
+      const allowed = ALLOWED_TOOLS[server.name];
+      if (allowed === undefined) {
+        return [];
+      }
+      return server.tools
+        .filter((tool) => tool.readOnly && allowed.tools.includes(tool.name))
         .map((tool): [string, OfferedTool] => [
           computeOfferedName(server.name, tool.name),
-          { server, tool },
-        ]),
-    ),
+          { server, tool, service: allowed.service },
+        ]);
+    }),
   );
 }
 
@@ -132,25 +153,32 @@ export function computeOfferedName(serverName: string, toolName: string): string
   return `${serverName}__${toolName}`;
 }
 
-/** Runs a call of the model, but only of a tool offered to it, with arguments that parse. */
-async function runCall(
-  offered: ReadonlyMap<string, OfferedTool>,
-  call: ToolCall,
-): Promise<CallReport> {
+/** A call of the model runs only when it is of a tool offered to it, with arguments that parse. */
+function computeCallPlan(offered: ReadonlyMap<string, OfferedTool>, call: ToolCall): CallPlan {
   const target = offered.get(call.name);
   if (target === undefined) {
-    return {
-      outcome: 'refused',
-      content: `Error: ${call.name} is not one of the tools offered to you, so it was not run.`,
-    };
+    return makeRefusal(`${call.name} is not one of the tools offered to you`);
   }
   const args = parseArguments(call.arguments);
   if (args === null) {
-    return {
-      outcome: 'refused',
-      content: `Error: the arguments of ${call.name} are not a JSON object, so it was not run.`,
-    };
+    return makeRefusal(`the arguments of ${call.name} are not a JSON object`);
   }
+  return { runs: true, target, args };
+}
+
+/** A call that is not run, with the reason the model reads back. */
+function makeRefusal(reason: string): CallPlan {
+  return {
+    runs: false,
+    report: { outcome: 'refused', content: `Error: ${reason}, so it was not run.` },
+  };
+}
+
+/** Runs an offered tool, and returns its result as text. */
+async function runCall(
+  target: OfferedTool,
+  args: Readonly<Record<string, unknown>>,
+): Promise<CallReport> {
   const result = await target.server.callTool(target.tool.name, args);
   return result.ok
     ? { outcome: 'succeeded', content: result.content }

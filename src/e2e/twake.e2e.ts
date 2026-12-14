@@ -240,7 +240,7 @@ describe('Beni with the Twake services and the real language model', () => {
 });
 
 function findAllowedTools(service: TwakeService): readonly string[] {
-  return ALLOWED_TOOLS[service.serverName] ?? [];
+  return ALLOWED_TOOLS[service.serverName]?.tools ?? [];
 }
 
 /** Whether the brain answered after reading the service with this tool. */
