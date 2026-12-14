@@ -55,39 +55,43 @@ interface LedChange {
 type StateReading =
   { readonly ok: true; readonly state: unknown } | { readonly ok: false; readonly error: string };
 
+/** A request to the daemon: a GET, or a POST of a JSON payload, or of nothing when it is null. */
+type DaemonRequest =
+  { readonly method: 'GET' } | { readonly method: 'POST'; readonly payload: object | null };
+
 /** The body's mode as the daemon names it, such as READY or PAUSED, or why it could not be read. */
 type ModeReading =
   { readonly ok: true; readonly mode: string } | { readonly ok: false; readonly error: string };
 
 /**
  * The robot's body through the oh-my-beni daemon's HTTP API. It calls only /api/safety,
- * /api/state, /api/led/pixels, /api/led/preset and /api/voice/say.
+ * /api/state, /api/led/pixels, /api/led/preset, /api/voice/say and /api/voice/cancel.
  */
 export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
-  /** Sends the payload as JSON, or makes a GET without one. */
   const fetchAnswer = (
     path: string,
-    payload: object | null,
+    request: DaemonRequest,
     timeoutMs: number,
   ): Promise<ServiceAnswer> =>
     fetchServiceAnswer(
       makeServiceUrl(options.url, path),
-      payload === null
-        ? { method: 'GET' }
+      request.method === 'GET' || request.payload === null
+        ? { method: request.method }
         : {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: JSON.stringify(request.payload),
           },
       { signal: options.signal, timeoutMs, service: `the robot's daemon at ${options.url}` },
     );
 
+  /** Posts the payload as JSON, or nothing when it is null. */
   const command = async (
     path: string,
-    payload: object,
+    payload: object | null,
     timeoutMs = COMMAND_TIMEOUT_MS,
   ): Promise<BodyCommandResult> => {
-    const answer = await fetchAnswer(path, payload, timeoutMs);
+    const answer = await fetchAnswer(path, { method: 'POST', payload }, timeoutMs);
     if (!answer.ok) {
       return answer;
     }
@@ -98,7 +102,7 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
   };
 
   const fetchState = async (): Promise<StateReading> => {
-    const answer = await fetchAnswer('api/state', null, COMMAND_TIMEOUT_MS);
+    const answer = await fetchAnswer('api/state', { method: 'GET' }, COMMAND_TIMEOUT_MS);
     if (!answer.ok) {
       return answer;
     }
@@ -240,6 +244,9 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
       changeLedsUnlessStopped({ leds: 'off', path: 'api/led/preset', payload: { preset: 'off' } }),
     // An explicit provider: without one, the daemon would fall back to its own cloud voices.
     say: (text: string) => command('api/voice/say', { text, provider: 'http' }, SAY_TIMEOUT_MS),
+    // The daemon then answers the request to speak that it cut short (oh-my-beni http_api.rs,
+    // post_voice_cancel), shows its barge-in cue and its idle_breath preset.
+    cancelSpeech: () => command('api/voice/cancel', null),
   };
 }
 

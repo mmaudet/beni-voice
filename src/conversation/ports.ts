@@ -297,6 +297,8 @@ export interface RobotBody {
    * beni-voice's TTS endpoint, which passes the request to Conversation.renderSpeech.
    */
   say(text: string): Promise<BodyCommandResult>;
+  /** Silences Beni at once, whatever the robot is saying. */
+  cancelSpeech(): Promise<BodyCommandResult>;
 }
 
 /** Where Beni speaks: on the Mac's speaker, or through the robot's body. */

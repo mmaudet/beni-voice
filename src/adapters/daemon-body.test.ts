@@ -96,6 +96,11 @@ describe('the robot body, through the oh-my-beni daemon', () => {
         body: { text: 'Bonjour, je suis Beni.', provider: 'http' },
       },
     },
+    {
+      command: 'cancelSpeech',
+      run: (body: RobotBody) => body.cancelSpeech(),
+      request: { route: 'POST /api/voice/cancel', body: null },
+    },
   ])('sends $command as one request to its route', async ({ run, request }) => {
     const daemon = await startFakeHttpServer({ status: 200, body: { ok: true } });
 

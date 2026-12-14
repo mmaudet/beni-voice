@@ -428,6 +428,7 @@ function setUp(script: Script = {}): Beni {
     lightLeds: (color: string) => ledCommand(`lightLeds ${color}`),
     releaseLeds: () => ledCommand('releaseLeds'),
     turnLedsOff: () => ledCommand('turnLedsOff'),
+    cancelSpeech: () => command('cancelSpeech'),
     // Like the daemon, refuses a paused robot at once, or else fetches the audio and plays it.
     say: async (text: string): Promise<BodyCommandResult> => {
       beni.timeline.push('say');
