@@ -103,6 +103,19 @@ describe('an MCP tool server', () => {
     });
   });
 
+  it("gives a call its own time to answer, in place of the server's", async () => {
+    const server = await startTheFake({ callTimeoutMs: 200 });
+
+    expect(await server.callTool('answers_late', {}, { timeoutMs: 2_000 })).toEqual({
+      ok: true,
+      content: 'Answered late.',
+    });
+    expect(await server.callTool('never_answers', {}, { timeoutMs: 300 })).toEqual({
+      ok: false,
+      error: 'it did not answer within 0.3 s',
+    });
+  });
+
   it('fails a call when the server stops', async () => {
     const server = await startTheFake();
 

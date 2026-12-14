@@ -149,6 +149,12 @@ export interface ToolDescription {
 export type ToolResult =
   { readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string };
 
+/** What the caller of a tool asks of the call, besides its arguments. */
+export interface ToolCallOptions {
+  /** How long the call may take, in place of the time that its server gives a call. */
+  readonly timeoutMs?: number;
+}
+
 /** A server of tools, such as Twake Calendar's MCP server. */
 export interface ToolServer {
   /** Its name, such as twake-dav, which prefixes the names of its tools for the model. */
@@ -156,7 +162,11 @@ export interface ToolServer {
   /** The tools it offered when it started. */
   readonly tools: readonly ToolDescription[];
   /** Runs one of its tools, and returns the result as text. */
-  callTool(name: string, args: Readonly<Record<string, unknown>>): Promise<ToolResult>;
+  callTool(
+    name: string,
+    args: Readonly<Record<string, unknown>>,
+    options?: ToolCallOptions,
+  ): Promise<ToolResult>;
 }
 
 /** A Twake service whose data the brain reads with the tools of its server. */

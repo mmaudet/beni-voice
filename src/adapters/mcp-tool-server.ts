@@ -14,7 +14,7 @@ export interface McpServerSettings {
   readonly startTimeoutMs: number;
   /** How many times to try starting it: one that reaches the network as it starts may fail once. */
   readonly startAttempts: number;
-  /** How long a call of one of its tools may take. */
+  /** How long a call of one of its tools may take, unless the call asks for another time. */
   readonly callTimeoutMs: number;
 }
 
@@ -77,11 +77,12 @@ async function startOnce(settings: McpServerSettings): Promise<ToolServerStart> 
           // A tool that does not say it only reads may write.
           readOnly: tool.annotations?.readOnlyHint === true,
         })),
-        callTool: async (name, toolArgs): Promise<ToolResult> => {
+        callTool: async (name, toolArgs, options = {}): Promise<ToolResult> => {
+          const timeoutMs = options.timeoutMs ?? callTimeoutMs;
           try {
             const result = await client.callTool(
               { name, arguments: { ...toolArgs } },
-              { timeout: callTimeoutMs },
+              { timeout: timeoutMs },
             );
             const text = result.content
               .flatMap((block) => (block.type === 'text' ? [block.text] : []))
@@ -89,7 +90,7 @@ async function startOnce(settings: McpServerSettings): Promise<ToolServerStart> 
             // A tool reports what the model can fix, such as a date it could not read, as a result.
             return { ok: true, content: result.isError === true ? `Error: ${text}` : text };
           } catch (error: unknown) {
-            return { ok: false, error: describeFailure(error, callTimeoutMs) };
+            return { ok: false, error: describeFailure(error, timeoutMs) };
           }
         },
         close: () => client.close(),
