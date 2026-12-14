@@ -101,10 +101,18 @@ interface Script {
   };
 }
 
-/** A reply of the chat model, which calls no tool unless it says so. */
+/**
+ * A reply of the chat model, which calls no tool unless it says so. Its call takes durationMs of
+ * the clock to come, durations.thinking by default.
+ */
 type FakeReply =
-  | { readonly ok: true; readonly text: string; readonly toolCalls?: readonly ToolCall[] }
-  | { readonly ok: false; readonly error: string };
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly toolCalls?: readonly ToolCall[];
+      readonly durationMs?: number;
+    }
+  | { readonly ok: false; readonly error: string; readonly durationMs?: number };
 
 /** Twake Calendar's tools as its server lists them, writes included. */
 const CALENDAR_CATALOGUE: readonly ToolDescription[] = [
@@ -552,8 +560,10 @@ function setUp(script: Script = {}): Beni {
       beni.chatRequests.push(messages);
       beni.toolsOffered.push(tools.map((tool) => tool.name));
       beni.reasoningEfforts.push(reasoningEffort);
-      clock.advance(script.durations?.thinking ?? 0);
       const reply = chatReplies.shift() ?? { ok: true, text: messages.at(-1)?.content ?? '' };
+      const ownDurationMs =
+        reply instanceof Error || reply === 'held' ? undefined : reply.durationMs;
+      clock.advance(ownDurationMs ?? script.durations?.thinking ?? 0);
       if (reply instanceof Error) {
         return Promise.reject(reply);
       }
@@ -2022,6 +2032,7 @@ describe('stage timings', () => {
         recordingMs: 2500,
         transcriptionMs: 420,
         thinkingMs: 650,
+        modelCalls: [{ durationMs: 650 }],
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         acknowledgementMs: null,
@@ -2045,6 +2056,7 @@ describe('stage timings', () => {
         recordingMs: 2501,
         transcriptionMs: 420,
         thinkingMs: 650,
+        modelCalls: [{ durationMs: 650 }],
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         acknowledgementMs: null,
@@ -2093,6 +2105,45 @@ describe('stage timings', () => {
       { tool: 'twake-dav__get_next_event', durationMs: 5000, outcome: 'failed' },
     ]);
   });
+
+  it('time each call to the model, in order, besides the thinking, which includes the tools', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ...callingTool('twake-dav__get_todays_schedule'), durationMs: 620 },
+        { ok: true, text: 'Rien de prévu.', durationMs: 1100 },
+      ],
+      durations: { tool: 300 },
+    });
+
+    await askAQuestion(beni);
+
+    expect(timingsOf(beni)).toMatchObject({
+      thinkingMs: 2020,
+      modelCalls: [{ durationMs: 620 }, { durationMs: 1100 }],
+    });
+  });
+
+  it('count a call to the model that fails, with its time until it failed', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ...callingTool('twake-dav__get_todays_schedule'), durationMs: 620 },
+        { ok: false, error: 'the model did not answer within 8 s', durationMs: 8000 },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(timingsOf(beni)?.modelCalls).toEqual([{ durationMs: 620 }, { durationMs: 8000 }]);
+  });
+
+  it('time no call to the model when Beni did not understand the question', async () => {
+    const beni = setUp({ transcription: { ok: true, text: '' } });
+
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests).toEqual([]);
+    expect(timingsOf(beni)?.modelCalls).toEqual([]);
+  });
 });
 
 describe('a speaker that cannot play', () => {
@@ -2115,6 +2166,7 @@ describe('a speaker that cannot play', () => {
         recordingMs: 0,
         transcriptionMs: 420,
         thinkingMs: 0,
+        modelCalls: [{ durationMs: 0 }],
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         acknowledgementMs: null,
@@ -2156,6 +2208,7 @@ describe('keeping the transcription service warm', () => {
         recordingMs: 0,
         transcriptionMs: 420,
         thinkingMs: 0,
+        modelCalls: [{ durationMs: 0 }],
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         acknowledgementMs: null,
@@ -2663,6 +2716,7 @@ describe('keeping the voices warm', () => {
         recordingMs: 0,
         transcriptionMs: 420,
         thinkingMs: 0,
+        modelCalls: [{ durationMs: 0 }],
         tools: [],
         synthesis: [{ voice: 'phonon', durationMs: 310, outcome: 'spoke' }],
         acknowledgementMs: null,
@@ -2745,6 +2799,7 @@ describe("keeping Twake Chat's mentions warm", () => {
         recordingMs: 0,
         transcriptionMs: 420,
         thinkingMs: 0,
+        modelCalls: [{ durationMs: 0 }],
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         acknowledgementMs: null,
@@ -2930,6 +2985,7 @@ describe('the robot output target', () => {
         recordingMs: 2500,
         transcriptionMs: 420,
         thinkingMs: 650,
+        modelCalls: [{ durationMs: 650 }],
         tools: [],
         synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
         acknowledgementMs: null,
@@ -3208,6 +3264,7 @@ describe('the voice chain', () => {
       recordingMs: 0,
       transcriptionMs: 0,
       thinkingMs: 0,
+      modelCalls: [{ durationMs: 0 }],
       tools: [],
       synthesis: [
         { voice: 'gradium', durationMs: 10_000, outcome: 'failed' },
@@ -3451,6 +3508,7 @@ describe('the voice chain', () => {
       recordingMs: 0,
       transcriptionMs: 0,
       thinkingMs: 0,
+      modelCalls: [{ durationMs: 0 }],
       tools: [],
       synthesis: [
         { voice: 'gradium', durationMs: 120, outcome: 'failed' },
@@ -3505,6 +3563,7 @@ describe('logs', () => {
         recordingMs: 0,
         transcriptionMs: 420,
         thinkingMs: 650,
+        modelMs: '650',
         tools: null,
         toolsMs: null,
         voice: 'fake voice',
@@ -3569,6 +3628,48 @@ describe('logs', () => {
       toolsMs: 600,
     });
     expect(JSON.stringify(beni.logs)).not.toMatch(/Dupont|Martin|tomorrow/);
+  });
+
+  it('give the time of each call to the model, in order, as one string', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ...callingTool('twake-dav__get_todays_schedule'), durationMs: 620 },
+        { ok: true, text: 'Rien de prévu.', durationMs: 1100 },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      modelMs: '620, 1100',
+    });
+  });
+
+  it('carry no time of the model when Beni did not understand the question, as it made no call', async () => {
+    const beni = setUp({ transcription: { ok: true, text: '' } });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      outcome: 'not-understood',
+      modelMs: null,
+    });
+  });
+
+  it('count a call to the model that failed, with its time until it failed', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ...callingTool('twake-dav__get_todays_schedule'), durationMs: 620 },
+        { ok: false, error: 'the model did not answer within 8 s', durationMs: 8000 },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      outcome: 'apologized',
+      modelMs: '620, 8000',
+    });
   });
 
   it.each([

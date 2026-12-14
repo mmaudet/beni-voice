@@ -23,6 +23,11 @@ export interface TurnTimings {
   readonly transcriptionMs: number | null;
   /** How long the brain took to answer; null when Beni did not understand the question. */
   readonly thinkingMs: number | null;
+  /**
+   * Each call that the brain made to the language model while it thought, in order; empty when
+   * Beni did not understand the question.
+   */
+  readonly modelCalls: readonly ModelCall[];
   /** Each tool that the brain called while it thought, in order. */
   readonly tools: readonly ToolUse[];
   /** Each voice of the chain asked for the answer's audio, in order; empty when none was. */
@@ -172,6 +177,12 @@ export interface ToolServer {
 /** A Twake service whose data the brain reads with the tools of its server. */
 export type ReadService = 'calendar' | 'mail' | 'chat';
 
+/** A call that the brain made to the language model during a turn. */
+export interface ModelCall {
+  /** From the request to the model's reply, or to its failure. */
+  readonly durationMs: number;
+}
+
 /** A tool that the brain called during a turn. */
 export interface ToolUse {
   /** The tool's name, as the model called it. */
@@ -188,8 +199,9 @@ export interface TextLength {
 }
 
 /**
- * The brain's answer, which is what Beni says, or why it has none, with the tools it called on
- * the way. An answer longer than Beni says tells how much of the model's text was left out.
+ * The brain's answer, which is what Beni says, or why it has none, with the calls it made to the
+ * language model and the tools it called on the way. An answer longer than Beni says tells how
+ * much of the model's text was left out.
  */
 export type Answer =
   | {
@@ -197,8 +209,14 @@ export type Answer =
       readonly text: string;
       readonly leftOut: TextLength | null;
       readonly toolUses: readonly ToolUse[];
+      readonly modelCalls: readonly ModelCall[];
     }
-  | { readonly ok: false; readonly error: string; readonly toolUses: readonly ToolUse[] };
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly toolUses: readonly ToolUse[];
+      readonly modelCalls: readonly ModelCall[];
+    };
 
 /** A question of the session, and Beni's answer to it. */
 export interface Exchange {

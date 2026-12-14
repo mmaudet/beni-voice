@@ -11,6 +11,7 @@ import type {
   ChatModel,
   ChatTool,
   Clock,
+  ModelCall,
   ReadService,
   ToolCall,
   ToolCallOptions,
@@ -92,12 +93,15 @@ export function makeChatBrain(
         { role: 'user', content: question },
       ];
       const toolUses: ToolUse[] = [];
+      const modelCalls: ModelCall[] = [];
+      const fail = (error: string): Answer => ({ ok: false, error, toolUses, modelCalls });
       let hasRead = false;
       for (let round = 1; ; round += 1) {
         const mayCallTools = round <= tools.maxRounds;
         // Without reasoning, the model often answers a question about Twake from memory instead of
         // reading Twake; once it has read what it asked for, it answers as well without any.
         const reasoningEffort = round === 1 ? 'low' : 'none';
+        const askedAt = clock.now();
         // A copy, as the next rounds add to the messages.
         const reply = await model.complete(
           [...messages],
@@ -105,27 +109,24 @@ export function makeChatBrain(
           reasoningEffort,
           options.signal,
         );
+        modelCalls.push({ durationMs: computeDurationMs(askedAt, clock.now()) });
         if (!reply.ok) {
-          return { ok: false, error: reply.error, toolUses };
+          return fail(reply.error);
         }
         if (reply.toolCalls.length === 0) {
           const spoken = computeSpokenAnswer(reply.text);
           return hasWords(spoken.text)
-            ? { ok: true, text: spoken.text, leftOut: spoken.leftOut, toolUses }
-            : { ok: false, error: 'the model answered without words', toolUses };
+            ? { ok: true, text: spoken.text, leftOut: spoken.leftOut, toolUses, modelCalls }
+            : fail('the model answered without words');
         }
         if (!mayCallTools) {
-          return {
-            ok: false,
-            error: 'the model called a tool after its last round of tool calls',
-            toolUses,
-          };
+          return fail('the model called a tool after its last round of tool calls');
         }
         messages.push({ role: 'assistant', content: reply.text, toolCalls: reply.toolCalls });
         for (const call of reply.toolCalls) {
           // A call already sent runs to its end, but none follows once the answer is cancelled.
           if (options.signal?.aborted === true) {
-            return { ok: false, error: 'the answer was cancelled', toolUses };
+            return fail('the answer was cancelled');
           }
           const plan = computeCallPlan(offered, call);
           if (plan.runs && !hasRead) {
@@ -140,7 +141,7 @@ export function makeChatBrain(
             outcome: report.outcome,
           });
           if (report.outcome === 'failed') {
-            return { ok: false, error: report.error, toolUses };
+            return fail(report.error);
           }
           messages.push({ role: 'tool', toolCallId: call.id, content: report.content });
         }

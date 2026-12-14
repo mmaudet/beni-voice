@@ -1,5 +1,6 @@
 import type {
   Display,
+  ModelCall,
   Phase,
   Stage,
   SynthesisAttempt,
@@ -58,6 +59,7 @@ function renderTimings(timings: TurnTimings): string {
     `recording ${formatSeconds(timings.recordingMs)}`,
     `transcription ${formatSeconds(timings.transcriptionMs)}`,
     `thinking ${formatSeconds(timings.thinkingMs)}`,
+    ...(timings.modelCalls.length === 0 ? [] : [`model ${renderModelCalls(timings.modelCalls)}`]),
     ...(timings.tools.length === 0 ? [] : [`tools ${renderTools(timings.tools)}`]),
     `synthesis ${renderSynthesis(timings.synthesis)}`,
     ...(timings.acknowledgementMs === null
@@ -65,6 +67,11 @@ function renderTimings(timings: TurnTimings): string {
       : [`acknowledgement ${formatSeconds(timings.acknowledgementMs)}`]),
     `first audio ${formatSeconds(timings.firstAudioMs)}`,
   ].join(' · ');
+}
+
+/** The time of each call to the language model, in order, such as "0.62 s, 1.10 s". */
+function renderModelCalls(calls: readonly ModelCall[]): string {
+  return calls.map(({ durationMs }) => formatSeconds(durationMs)).join(', ');
 }
 
 /** Each tool called, in order, such as "twake-dav__create_event refused", which ran nothing. */

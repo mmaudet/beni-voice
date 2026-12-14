@@ -53,9 +53,12 @@ const PRIMER_WORD = /^\s*bonjour\b/i;
 /** A second of silence, as the microphone records it: 16-bit mono samples at 16 kHz. */
 const SECOND_OF_SILENCE = encodeWav(new Uint8Array(2 * 16_000), 16_000);
 
-/** Beni thinks only when it understood the question, which it may not with the room's sound. */
+/**
+ * Beni thinks, and calls the language model, only when it understood the question, which it may
+ * not with the room's sound: the time of each call then follows the thinking.
+ */
 const TIMINGS_LINE =
-  /recording \d+\.\d\d s · transcription \d+\.\d\d s · thinking (\d+\.\d\d s|n\/a) · synthesis say \d+\.\d\d s · first audio \d+\.\d\d s/;
+  /recording \d+\.\d\d s · transcription \d+\.\d\d s · thinking (\d+\.\d\d s · model \d+\.\d\d s(, \d+\.\d\d s)*|n\/a) · synthesis say \d+\.\d\d s · first audio \d+\.\d\d s/;
 
 let config: Config;
 
