@@ -1,7 +1,7 @@
 import { isPlayableWav } from '../audio/wav.ts';
 import { describeError } from '../errors.ts';
 import type { SessionLanguage } from './language.ts';
-import type { SpeechPiece, Synthesis, VoiceProvider } from './ports.ts';
+import type { Clock, SpeechPiece, Synthesis, VoiceProvider } from './ports.ts';
 
 /** Why a voice that ended without a single sample could not speak. */
 export const NO_AUDIO = 'gave no audio';
@@ -21,6 +21,28 @@ export async function* askForSpeech(
     yield* voice.synthesize(text, language, signal);
   } catch (error: unknown) {
     yield { ok: false, error: describeError(error) };
+  }
+}
+
+/**
+ * Passes a voice's pieces on until one comes after the given time: then the voice's request is
+ * cancelled, and the pieces end with the failure. A voice that gives its audio in one piece, as say
+ * does, is only checked once it has rendered it.
+ */
+export async function* takeUntil(
+  pieces: AsyncIterable<SpeechPiece>,
+  clock: Clock,
+  endsAt: number,
+  cancellation: AbortController,
+  failure: string,
+): AsyncGenerator<SpeechPiece> {
+  for await (const piece of pieces) {
+    if (piece.ok && clock.now() > endsAt) {
+      cancellation.abort();
+      yield { ok: false, error: failure };
+      return;
+    }
+    yield piece;
   }
 }
 
