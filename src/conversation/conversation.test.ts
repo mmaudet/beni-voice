@@ -1228,6 +1228,56 @@ describe('what Beni says while it reads Twake', () => {
     });
   });
 
+  it('stays out of the history and of the limits of what Beni says of the answer', async () => {
+    const answer =
+      "Vous avez trois rendez-vous aujourd'hui. Le premier est le point équipe à dix heures, " +
+      "en salle Jupiter. Le dernier est la revue de sprint à seize heures, avec toute l'équipe " +
+      'du produit.';
+    const beni = setUp({
+      questions: ["Qu'est-ce que j'ai à l'agenda aujourd'hui ?", 'Et demain ?'],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: answer },
+        { ok: true, text: 'Demain, votre agenda est libre.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.played.slice(0, 2)).toEqual(['Je regarde votre agenda.', answer]);
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      answerCharacters: 185,
+      answerSentences: 3,
+      leftOutCharacters: null,
+    });
+    expect(beni.chatRequests[2]).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" },
+      { role: 'assistant', content: answer, toolCalls: [] },
+      { role: 'user', content: 'Et demain ?' },
+    ]);
+  });
+
+  it.each([
+    ['twake-mail__search_emails', 'fr', 'Je regarde vos mails.'],
+    ['twake-chat__get_unread', 'fr', 'Je regarde le chat.'],
+    ['twake-dav__get_next_event', 'en', 'Let me check your calendar.'],
+    ['twake-mail__get_email', 'en', 'Let me check your mail.'],
+    ['twake-chat__get_mentions', 'en', 'Let me check the chat.'],
+  ] as const)('names the service of %s, in a session in %s', async (tool, language, phrase) => {
+    const beni = setUp({
+      language,
+      chatReplies: [callingTool(tool), { ok: true, text: 'Voilà.' }],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([phrase, 'Voilà.']);
+  });
+
   it("is said once a turn, for the first tool's service, however many tools the model calls", async () => {
     const beni = setUp({
       chatReplies: [
@@ -1278,6 +1328,33 @@ describe('what Beni says while it reads Twake', () => {
 
     expect(beni.played).toEqual(['Je suis Beni.']);
     expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'answer']);
+  });
+
+  it('holds an answer that comes while Beni says it until its end, and cuts nothing', async () => {
+    const phrase = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      playbacks: [{ gate: phrase.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await beni.conversation.pushToTalk();
+
+    const turn = beni.conversation.pushToTalk();
+    await settle();
+    const answeredMeanwhile = beni.chatRequests.length === 2;
+    const startsMeanwhile = beni.speaker.filter(isSpeakerStart).length;
+    phrase.resolve(undefined);
+    await turn;
+
+    expect(answeredMeanwhile).toBe(true);
+    expect(startsMeanwhile).toBe(1);
+    expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+    expect(
+      beni.speaker.filter((event) => typeof event === 'object' && 'stoppedAtMs' in event),
+    ).toEqual([]);
   });
 
   it('is logged when it cannot play, with no problem shown, and the answer still comes', async () => {
@@ -1394,6 +1471,17 @@ describe('what Beni says while it reads Twake', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 });
+
+/** Lets each fake go on as far as it can, as they all settle without waiting for time. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+function isSpeakerStart(event: SpeakerEvent): boolean {
+  return typeof event === 'object' && 'startedAtMs' in event;
+}
 
 describe('a chat model that fails', () => {
   it('has Beni apologize and shows why, and the question stays out of the session', async () => {
