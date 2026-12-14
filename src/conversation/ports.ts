@@ -224,6 +224,11 @@ export interface AnswerOptions {
 export interface Brain {
   /** Answers a question, in the light of the session's earlier exchanges, oldest first. */
   answer(question: string, history: readonly Exchange[], options?: AnswerOptions): Promise<Answer>;
+  /**
+   * Reads what its tools would read slowly after a pause, and drops it, so that the next answer
+   * that needs it comes in time. A brain with nothing to warm has none.
+   */
+  keepWarm?(): Promise<Warmth>;
 }
 
 /** A voice's whole WAV, or why it could not give it. */
@@ -253,7 +258,7 @@ export interface VoiceProvider {
   keepWarm?(): Promise<Warmth>;
 }
 
-/** Whether a voice's service is warm for the next answer, or why it could not be warmed. */
+/** Whether a service is warm for the next answer, or why it could not be warmed. */
 export type Warmth = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 export type Playback = { readonly ok: true } | { readonly ok: false; readonly error: string };

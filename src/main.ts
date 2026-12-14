@@ -193,7 +193,8 @@ async function main(): Promise<number> {
   const closeServers = async (): Promise<void> => {
     await Promise.all([ttsEndpoint?.close(), ...twakeServers.map((server) => server.close())]);
   };
-  // The phrases render while the checks run, so that they add as little as they can to the startup.
+  // The phrases render, and the brain reads what is slow to read cold, while the checks run, so
+  // that they add as little as they can to the startup.
   const [startupProblems] = await Promise.all([
     findStartupProblems({
       config,
@@ -203,6 +204,7 @@ async function main(): Promise<number> {
       signal: session.signal,
     }),
     conversation.renderAcknowledgements(),
+    conversation.keepTheBrainWarm(),
   ]);
   const problems = [
     ...[...twake.failures].map(([service, error]) => describeTwakeProblem(service, error)),
