@@ -189,16 +189,21 @@ async function main(): Promise<number> {
   const closeServers = async (): Promise<void> => {
     await Promise.all([ttsEndpoint?.close(), ...twakeServers.map((server) => server.close())]);
   };
-  const problems = [
-    ...[...twake.failures].map(([service, error]) => describeTwakeProblem(service, error)),
-    ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
-    ...(await findStartupProblems({
+  // The phrases render while the checks run, so that they add as little as they can to the startup.
+  const [startupProblems] = await Promise.all([
+    findStartupProblems({
       config,
       recorder,
       output,
       languageModel: chatModel,
       signal: session.signal,
-    })),
+    }),
+    conversation.renderAcknowledgements(),
+  ]);
+  const problems = [
+    ...[...twake.failures].map(([service, error]) => describeTwakeProblem(service, error)),
+    ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
+    ...startupProblems,
   ];
   if (problems.length > 0) {
     await closeServers();

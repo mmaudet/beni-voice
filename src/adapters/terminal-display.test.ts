@@ -25,6 +25,16 @@ function showTimings(
   return String(output.read());
 }
 
+describe('the lines of what Beni says', () => {
+  it('shows the phrase that Beni says while it reads Twake on its own line, as Beni', () => {
+    const output = new PassThrough();
+
+    makeTerminalDisplay(output).show({ type: 'acknowledgement', text: 'Je regarde votre agenda.' });
+
+    expect(String(output.read())).toBe('Beni: Je regarde votre agenda.\n');
+  });
+});
+
 describe('the timings line', () => {
   it('times each stage, with the voice that spoke', () => {
     expect(showTimings([{ voice: 'gradium', durationMs: 2300, outcome: 'spoke' }])).toBe(

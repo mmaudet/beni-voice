@@ -164,7 +164,14 @@ describe('the beni-voice command with Gradium', () => {
       );
       expect(beniVoice.stdout).toMatch(/· synthesis gradium failed \d+\.\d\d s, say \d+\.\d\d s ·/);
       expect(beniVoice.stdout).not.toContain('Problem with playback');
-      expect(gradium.headers.map((headers) => headers['x-api-key'])).toEqual(['fake-gradium-key']);
+      // At startup, Gradium is asked for the three phrases that Beni says while it reads Twake,
+      // which say renders once it refuses, then for the answer.
+      expect(gradium.headers.map((headers) => headers['x-api-key'])).toEqual(
+        Array(4).fill('fake-gradium-key'),
+      );
+      expect(beniVoice.stderr).toContain(
+        '"event":"acknowledgements_ready","calendar":"say","mail":"say","chat":"say"',
+      );
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

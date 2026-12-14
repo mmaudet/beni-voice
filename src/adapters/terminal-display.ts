@@ -41,6 +41,7 @@ function renderEvent(event: TurnEvent): string {
       return event.phase === 'idle' ? `\n${PHASE_LINES.idle}` : PHASE_LINES[event.phase];
     case 'heard':
       return `You:  ${event.text === '' ? '(nothing understood)' : event.text}`;
+    case 'acknowledgement':
     case 'answer':
       return `Beni: ${event.text}`;
     case 'timings':

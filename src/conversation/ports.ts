@@ -37,6 +37,8 @@ export interface TurnTimings {
 export type TurnEvent =
   | { readonly type: 'phase'; readonly phase: Phase }
   | { readonly type: 'heard'; readonly text: string }
+  /** The phrase that Beni says as the brain starts to read Twake, before the answer. */
+  | { readonly type: 'acknowledgement'; readonly text: string }
   | { readonly type: 'answer'; readonly text: string }
   | { readonly type: 'timings'; readonly timings: TurnTimings }
   | { readonly type: 'problem'; readonly stage: Stage; readonly message: string };

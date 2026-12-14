@@ -11,11 +11,13 @@ import type {
   Clock,
   Display,
   Exchange,
+  FirstReadListener,
   LedState,
   Logger,
   OutputTarget,
   Phase,
   PlayingAudio,
+  ReadService,
   Recorder,
   Recording,
   RobotBody,
@@ -150,6 +152,11 @@ interface RobotSaying {
 /** Why the robot may not speak once the presenter has quit, which nothing reports. */
 const PRESENTER_HAS_QUIT: BodyCommandResult = { ok: false, error: 'the presenter quit' };
 
+/** When Beni began to say the phrase it says while the brain reads Twake, or why it could not. */
+type Acknowledged =
+  | { readonly ok: true; readonly startedAt: number }
+  | { readonly ok: false; readonly error: string };
+
 export class Conversation {
   readonly #ports: ConversationPorts;
   readonly #settings: ConversationSettings;
@@ -166,6 +173,8 @@ export class Conversation {
   #ledChanges: Promise<void> = Promise.resolve();
   /** The session's answered questions, in memory only, which the brain answers in the light of. */
   readonly #history: Exchange[] = [];
+  /** The audio of each phrase that Beni says as the brain starts to read Twake, by its text. */
+  readonly #acknowledgementAudio = new Map<string, Uint8Array>();
 
   constructor(ports: ConversationPorts, settings: ConversationSettings) {
     this.#ports = ports;
@@ -211,6 +220,41 @@ export class Conversation {
    */
   waitUntilTheTurnEnds(): Promise<void> {
     return this.#turnUnderWay.catch(() => undefined);
+  }
+
+  /**
+   * Renders the phrases that Beni says as the brain starts to read Twake, in the session language,
+   * one after the other, so that a server on the Mac renders each in time. Their audio is kept for
+   * the session, so that Beni says them at once. A phrase that no voice could render is not said,
+   * which the logs tell, as no turn is under way to show it: there is nothing to return.
+   */
+  async renderAcknowledgements(): Promise<void> {
+    const renderedWith = {
+      calendar: await this.#renderAcknowledgement('calendar'),
+      mail: await this.#renderAcknowledgement('mail'),
+      chat: await this.#renderAcknowledgement('chat'),
+    } satisfies Record<ReadService, string | null>;
+    this.#ports.logger.info('acknowledgements_ready', renderedWith);
+  }
+
+  /**
+   * Renders the phrase of the service with the first voice of the chain that can, and returns the
+   * name of that voice, or null when none could.
+   */
+  async #renderAcknowledgement(service: ReadService): Promise<string | null> {
+    const { language } = this.#settings;
+    const text = this.#acknowledgementOf(service);
+    const reasons: string[] = [];
+    for (const voice of this.#ports.voices) {
+      const speech = await gatherSpeech(askForSpeech(voice, text, language));
+      if (speech.ok) {
+        this.#acknowledgementAudio.set(text, speech.wav);
+        return voice.name;
+      }
+      reasons.push(`${voice.name}: ${speech.error}`);
+    }
+    this.#ports.logger.warn('acknowledgement_unrendered', { service, reasons: reasons.join('; ') });
+    return null;
   }
 
   /**
@@ -309,8 +353,11 @@ export class Conversation {
       return;
     }
     this.#show({ type: 'heard', text: heard.text });
+    let acknowledging: Promise<number | null> = Promise.resolve(null);
     const thought: Thought = hasWords(heard.text)
-      ? await this.#think(heard.text)
+      ? await this.#think(heard.text, (service) => {
+          acknowledging = this.#acknowledge(service);
+        })
       : {
           text: SPOKEN_MESSAGES[this.#settings.language].notUnderstood,
           outcome: 'not-understood',
@@ -318,6 +365,8 @@ export class Conversation {
           toolUses: [],
           leftOut: null,
         };
+    // The answer waits for the end of the phrase, during which the presenter may quit too.
+    await acknowledging;
     if (this.#hasQuit()) {
       this.#logTheQuit();
       return;
@@ -384,10 +433,10 @@ export class Conversation {
    * Asks the brain; when it cannot answer, Beni apologizes and the turn goes on. A question left
    * unanswered stays out of the history, so the brain never sees one.
    */
-  async #think(question: string): Promise<Thought> {
+  async #think(question: string, onFirstRead: FirstReadListener): Promise<Thought> {
     this.#enter('thinking');
     const started = this.#ports.clock.now();
-    const answer = await this.#askTheBrain(question);
+    const answer = await this.#askTheBrain(question, onFirstRead);
     const thinkingMs = computeDurationMs(started, this.#ports.clock.now());
     const { toolUses } = answer;
     if (!answer.ok) {
@@ -411,12 +460,68 @@ export class Conversation {
   }
 
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
-  async #askTheBrain(question: string): Promise<Answer> {
+  async #askTheBrain(question: string, onFirstRead: FirstReadListener): Promise<Answer> {
     try {
-      return await this.#ports.brain.answer(question, this.#history);
+      return await this.#ports.brain.answer(question, this.#history, onFirstRead);
     } catch (error: unknown) {
       return { ok: false, error: describeError(error), toolUses: [] };
     }
+  }
+
+  /** The phrase that Beni says as the brain starts to read the service, in the session language. */
+  #acknowledgementOf(service: ReadService): string {
+    return SPOKEN_MESSAGES[this.#settings.language].acknowledgements[service];
+  }
+
+  /**
+   * Says the phrase of the service that the brain starts to read, from the audio rendered at
+   * startup, while the brain goes on. Resolves once Beni has said it, to when its audio began, or
+   * to null when Beni did not say it. The phrase only fills the wait, so a failure is only logged:
+   * the turn awaits this only once the brain has answered, so it never rejects.
+   */
+  async #acknowledge(service: ReadService): Promise<number | null> {
+    const text = this.#acknowledgementOf(service);
+    const wav = this.#acknowledgementAudio.get(text);
+    const { output } = this.#ports;
+    if (wav === undefined || output.kind !== 'mac') {
+      return null;
+    }
+    const said = await this.#sayTheAcknowledgement(text, wav, output.speaker);
+    if (!said.ok) {
+      // Once the presenter has quit, what fails is the quit's doing.
+      if (!this.#hasQuit()) {
+        this.#ports.logger.warn('acknowledgement_failed', { reason: said.error });
+      }
+      return null;
+    }
+    this.#ports.logger.info('acknowledgement', { service });
+    return said.startedAt;
+  }
+
+  /** A port that throws breaks its contract: the phrase then fails like any other way. */
+  async #sayTheAcknowledgement(
+    text: string,
+    wav: Uint8Array,
+    speaker: Speaker,
+  ): Promise<Acknowledged> {
+    try {
+      return await this.#acknowledgeOnTheMac(text, wav, speaker);
+    } catch (error: unknown) {
+      return { ok: false, error: describeError(error) };
+    }
+  }
+
+  async #acknowledgeOnTheMac(
+    text: string,
+    wav: Uint8Array,
+    speaker: Speaker,
+  ): Promise<Acknowledged> {
+    this.#show({ type: 'acknowledgement', text });
+    const playing = speaker.start();
+    playing.write(wav);
+    const startedAt = this.#ports.clock.now();
+    const playback = await playing.finish();
+    return playback.ok ? { ok: true, startedAt } : playback;
   }
 
   /** Returns what Beni heard, empty when the question could not be transcribed. */
