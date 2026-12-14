@@ -321,6 +321,11 @@ interface RobotScript {
    * to speak.
    */
   readonly quitWhileSaying?: string;
+  /**
+   * The presenter presses the talk key while the robot says this text, whose request to speak
+   * the daemon then never answers.
+   */
+  readonly stopWhileSaying?: string;
 }
 
 interface LogRecord {
@@ -463,7 +468,13 @@ function setUp(script: Script = {}): Beni {
     lightLeds: (color: string) => ledCommand(`lightLeds ${color}`),
     releaseLeds: () => ledCommand('releaseLeds'),
     turnLedsOff: () => ledCommand('turnLedsOff'),
-    cancelSpeech: () => command('cancelSpeech'),
+    // Like the daemon, which answers once the speech has stopped.
+    cancelSpeech: async (): Promise<BodyCommandResult> => {
+      beni.timeline.push('cancelSpeech');
+      await settle();
+      beni.timeline.push('speech cancelled');
+      return { ok: true };
+    },
     // Like the daemon, refuses a paused robot at once, or else fetches the audio and plays it.
     say: async (text: string): Promise<BodyCommandResult> => {
       beni.timeline.push('say');
@@ -474,6 +485,10 @@ function setUp(script: Script = {}): Beni {
       if (robot.quitWhileSaying === text) {
         await conversation.shutdown();
         return { ok: false, error: 'This operation was aborted' };
+      }
+      if (robot.stopWhileSaying === text) {
+        await conversation.pushToTalk();
+        return new Promise(() => undefined);
       }
       if (robot.fetchesAudio === false) {
         return { ok: true };
@@ -2303,6 +2318,132 @@ describe('stopping a turn with the talk key', () => {
       level: 'info',
       event: 'turn_stopped',
       fields: { during: 'thinking' },
+    });
+  });
+
+  it("cancels the robot's speech, then turns its LEDs off, without waiting for the daemon's answer", async () => {
+    const beni = setUp({
+      output: 'robot',
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
+      chatReplies: [
+        { ok: true, text: 'Il était une fois un robot.' },
+        { ok: true, text: 'Il parla.' },
+      ],
+      robot: { stopWhileSaying: 'Il était une fois un robot.' },
+    });
+
+    await askAQuestion(beni);
+    const stoppedTurn = speakingTimelineOf(beni);
+    await askAQuestion(beni);
+
+    expect(stoppedTurn).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).map((event) => event.type)).toEqual([
+      'heard',
+      'answer',
+      'stopped',
+      'heard',
+      'answer',
+    ]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'speaking' },
+    });
+    // The next press listened, and the brain read the stopped answer back.
+    expect(beni.said).toEqual(['Il était une fois un robot.', 'Il parla.']);
+    expect(beni.chatRequests.at(-1)).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: 'Raconte-moi une histoire.' },
+      { role: 'assistant', content: 'Il était une fois un robot.', toolCalls: [] },
+      { role: 'user', content: 'Et ensuite ?' },
+    ]);
+  });
+
+  it("cancels the robot's phrase, and leaves its LEDs off rather than amber", async () => {
+    const beni = setUp({
+      output: 'robot',
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      robot: { stopWhileSaying: 'Je regarde votre agenda.' },
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(beni.said).toEqual(['Je regarde votre agenda.']);
+    expect(beni.logs.map((log) => log.event)).not.toContain('acknowledgement_failed');
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'thinking' },
+    });
+  });
+
+  it('asks the robot to cancel nothing while Beni only thinks, and turns its LEDs off', async () => {
+    const beni = setUp({ output: 'robot', chatReplies: ['held'] });
+
+    await askThenStop(beni);
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'thinking' },
+    });
+  });
+
+  it('asks the robot to cancel nothing during the transcription, and turns its LEDs off', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({ output: 'robot', transcriptionGate: transcription.promise });
+
+    await askThenStop(beni);
+    transcription.resolve(undefined);
+    await settle();
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase transcribing'))).toEqual([
+      'phase transcribing',
+      'lightLeds amber',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni)).toEqual([{ type: 'stopped' }]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'transcribing' },
     });
   });
 

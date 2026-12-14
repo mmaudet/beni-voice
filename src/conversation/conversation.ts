@@ -172,6 +172,11 @@ interface Turn {
   stoppedDuring: Phase | null;
   /** What the Mac's speaker plays for the turn, which a stop silences at once. */
   playing: PlayingAudio | null;
+  /**
+   * The robot's speech that a stop cancelled, which the turn's end waits for, so that the daemon
+   * gets the LEDs off after it.
+   */
+  speechCancel: Promise<void> | null;
 }
 
 function makeTurn(): Turn {
@@ -180,6 +185,7 @@ function makeTurn(): Turn {
     whenStopped: Promise.withResolvers<undefined>(),
     stoppedDuring: null,
     playing: null,
+    speechCancel: null,
   };
 }
 
@@ -263,8 +269,27 @@ export class Conversation {
     if (turn.playing !== null) {
       this.#stopPlayingAndForget(turn.playing);
     }
+    const { output } = this.#ports;
+    if (output.kind === 'robot' && this.#robotUtterance !== null) {
+      turn.speechCancel = this.#cancelTheRobotSpeech(output.body);
+    }
     turn.cancellation.abort();
     turn.whenStopped.resolve(undefined);
+  }
+
+  /**
+   * The turn ends anyway, so a failure to cancel is only logged, and the turn's end, which waits
+   * for it, never sees a rejection, even from a body that throws.
+   */
+  async #cancelTheRobotSpeech(body: RobotBody): Promise<void> {
+    try {
+      const cancelled = await body.cancelSpeech();
+      if (!cancelled.ok) {
+        this.#ports.logger.warn('speech_cancel_failed', { message: cancelled.error });
+      }
+    } catch (error: unknown) {
+      this.#ports.logger.warn('speech_cancel_failed', { message: describeError(error) });
+    }
   }
 
   /**
@@ -440,7 +465,7 @@ export class Conversation {
     // A quit aborts the request under way, and a stop leaves it unheeded: what failed is not
     // shown, as it was no answer.
     if (this.#isCutShort()) {
-      this.#endTheTurnEarly();
+      await this.#endTheTurnEarly();
       return;
     }
     this.#show({ type: 'heard', text: heard.text });
@@ -459,7 +484,7 @@ export class Conversation {
     // The answer waits for the end of the phrase, during which the presenter may quit or stop too.
     const acknowledgedAt = await acknowledging;
     if (this.#isCutShort()) {
-      this.#endTheTurnEarly();
+      await this.#endTheTurnEarly();
       return;
     }
     this.#show({ type: 'answer', text: thought.text });
@@ -475,7 +500,7 @@ export class Conversation {
         ? await this.#speakOnTheMac(thought.text, output.speaker)
         : await this.#speakThroughTheRobot(thought.text, output.body);
     if (this.#isCutShort()) {
-      this.#endTheTurnEarly();
+      await this.#endTheTurnEarly();
       return;
     }
     const { attempts } = spoken;
@@ -528,14 +553,16 @@ export class Conversation {
 
   /**
    * A turn cut short shows no timings. A quit logs it in place of a turn; a stop also shows it,
-   * and goes back to idle, where the next press of the talk key starts listening.
+   * and goes back to idle, where the next press of the talk key starts listening, once the
+   * robot's speech it cancelled has stopped.
    */
-  #endTheTurnEarly(): void {
-    const { stoppedDuring } = this.#turn;
+  async #endTheTurnEarly(): Promise<void> {
+    const { stoppedDuring, speechCancel } = this.#turn;
     if (this.#closed || stoppedDuring === null) {
       this.#ports.logger.info('turn_quit', { during: this.#quitDuring ?? this.#phase });
       return;
     }
+    await speechCancel;
     this.#show({ type: 'stopped' });
     this.#ports.logger.info('turn_stopped', { during: stoppedDuring });
     this.#enter('idle');
@@ -868,11 +895,14 @@ export class Conversation {
     return this.#isCutShort() ? CUT_SHORT : { ok: true };
   }
 
-  /** Has the robot say the text, while renderSpeech times the audio that the daemon fetches. */
+  /**
+   * Has the robot say the text, while renderSpeech times the audio that the daemon fetches. A
+   * stop cancels the speech: the daemon's answer to the request to speak then goes unheeded.
+   */
   async #haveTheRobotSay(text: string, body: RobotBody): Promise<RobotSaying> {
     const utterance: RobotUtterance = { rendered: null };
     this.#robotUtterance = utterance;
-    const said = await body.say(text);
+    const said = await this.#unlessStopped(body.say(text), CUT_SHORT);
     this.#robotUtterance = null;
     return { said, rendered: utterance.rendered };
   }
