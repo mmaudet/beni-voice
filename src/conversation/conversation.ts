@@ -6,6 +6,7 @@ import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
 import type {
   Answer,
+  BodyCommandResult,
   Brain,
   Clock,
   Display,
@@ -139,6 +140,15 @@ const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
 interface RobotUtterance {
   rendered: Spoken | null;
 }
+
+/** How the robot said a text, with what renderSpeech timed of the audio the daemon fetched. */
+interface RobotSaying {
+  readonly said: BodyCommandResult;
+  readonly rendered: Spoken | null;
+}
+
+/** Why the robot may not speak once the presenter has quit, which nothing reports. */
+const PRESENTER_HAS_QUIT: BodyCommandResult = { ok: false, error: 'the presenter quit' };
 
 export class Conversation {
   readonly #ports: ConversationPorts;
@@ -549,27 +559,17 @@ export class Conversation {
    * The daemon fetches the audio through renderSpeech, which times it.
    */
   async #speakThroughTheRobot(text: string, body: RobotBody): Promise<Spoken> {
-    // The LED changes still in flight go first, so the daemon gets the turn's requests in order.
-    await this.#ledChanges;
-    // After a quit, the robot gets no request but the LEDs off of the exit.
-    if (this.#hasQuit() || !(await this.#ensureBodyStill(body)) || this.#hasQuit()) {
+    const ready = await this.#readyTheRobotToSpeak(body);
+    if (!ready.ok) {
+      this.#reportProblem('robot', `Beni stays silent, as ${ready.error}`);
       return NOTHING_SPOKEN;
     }
-    // The daemon animates the LEDs while the robot speaks only once they are released.
-    this.#showOnTheLedsAndForget(body, 'released');
-    await this.#ledChanges;
-    if (this.#hasQuit()) {
-      return NOTHING_SPOKEN;
-    }
-    const utterance: RobotUtterance = { rendered: null };
-    this.#robotUtterance = utterance;
-    const said = await body.say(text);
-    this.#robotUtterance = null;
+    const { said, rendered } = await this.#haveTheRobotSay(text, body);
     if (!said.ok) {
       this.#reportProblem('robot', `the robot did not speak: ${said.error}`);
-      return { attempts: utterance.rendered?.attempts ?? [], firstAudioAt: null };
+      return { attempts: rendered?.attempts ?? [], firstAudioAt: null };
     }
-    if (utterance.rendered === null) {
+    if (rendered === null) {
       this.#reportProblem(
         'robot',
         'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
@@ -578,27 +578,61 @@ export class Conversation {
       );
       return NOTHING_SPOKEN;
     }
-    return utterance.rendered;
+    return rendered;
+  }
+
+  /**
+   * Readies the robot to speak: the LED changes still in flight go first, so the daemon gets the
+   * turn's requests in order; then the daemon must read back that the body will not sway, and the
+   * LEDs are released to its animation while the robot speaks. Returns why the robot may not
+   * speak. After a quit, the robot gets no request but the LEDs off of the exit.
+   */
+  async #readyTheRobotToSpeak(body: RobotBody): Promise<BodyCommandResult> {
+    await this.#ledChanges;
+    if (this.#hasQuit()) {
+      return PRESENTER_HAS_QUIT;
+    }
+    const still = await this.#ensureBodyStill(body);
+    if (!still.ok) {
+      return still;
+    }
+    if (this.#hasQuit()) {
+      return PRESENTER_HAS_QUIT;
+    }
+    this.#showOnTheLedsAndForget(body, 'released');
+    await this.#ledChanges;
+    return this.#hasQuit() ? PRESENTER_HAS_QUIT : { ok: true };
+  }
+
+  /** Has the robot say the text, while renderSpeech times the audio that the daemon fetches. */
+  async #haveTheRobotSay(text: string, body: RobotBody): Promise<RobotSaying> {
+    const utterance: RobotUtterance = { rendered: null };
+    this.#robotUtterance = utterance;
+    const said = await body.say(text);
+    this.#robotUtterance = null;
+    return { said, rendered: utterance.rendered };
   }
 
   /**
    * Asks the daemon to keep the body still while Beni speaks, then reads the setting back. Only a
-   * read-back of false lets Beni speak, whatever the daemon answered to the request.
+   * read-back of false lets Beni speak, whatever the daemon answered to the request; otherwise,
+   * returns why the body may sway.
    */
-  async #ensureBodyStill(body: RobotBody): Promise<boolean> {
+  async #ensureBodyStill(body: RobotBody): Promise<BodyCommandResult> {
     const request = await body.disableSpeechSway();
     if (!request.ok) {
       this.#ports.logger.warn('speech_sway_request_failed', { message: request.error });
     }
     const sway = await body.fetchSpeechSway();
     if (sway.ok && !sway.enabled) {
-      return true;
+      return { ok: true };
     }
-    const why = sway.ok
-      ? 'the robot still sways its body when it speaks'
-      : `the speech sway could not be read back: ${sway.error}`;
-    this.#reportProblem('robot', `Beni stays silent, as ${why}`);
-    return false;
+    return {
+      ok: false,
+      error: sway.ok
+        ? 'the robot still sways its body when it speaks'
+        : `the speech sway could not be read back: ${sway.error}`,
+    };
   }
 
   /**
