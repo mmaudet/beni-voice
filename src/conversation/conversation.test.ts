@@ -61,6 +61,14 @@ interface Script {
   /** Each tool call waits for this promise, then records that it ran to its end. */
   readonly toolGate?: Promise<unknown>;
   /**
+   * What a tool server returns to a call that the brain makes to keep warm: a result, at once or
+   * once its promise settles; an Error, which it throws, as no adapter should; or 'no answer',
+   * which leaves it pending forever. By default it finds nothing, at once.
+   */
+  readonly brainKeepWarm?: ToolResult | Promise<ToolResult> | Error | 'no answer';
+  /** Twake Chat's tools as its server lists them; CHAT_CATALOGUE by default. */
+  readonly chatTools?: readonly ToolDescription[];
+  /**
    * The chat model's replies, in turn; an Error makes it throw, as no adapter should, and 'held'
    * keeps the request pending until it is cancelled. Without one, it says the last question back.
    */
@@ -345,6 +353,13 @@ interface LogRecord {
   readonly fields: LogFields;
 }
 
+/** A call that a tool server ran. */
+interface ToolCallRecord {
+  readonly server: string;
+  readonly tool: string;
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
 interface Beni {
   readonly conversation: Conversation;
   readonly clock: FakeClock;
@@ -353,6 +368,14 @@ interface Beni {
   readonly keepWarmRequests: string[][];
   /** For each keep-warm request to a voice, the voice and the microphone events before it. */
   readonly voiceKeepWarmRequests: { voice: string; microphone: string[] }[];
+  /**
+   * For each call that the brain makes to keep warm, which gives it its own time to answer, the
+   * call and the microphone events before it.
+   */
+  readonly brainKeepWarmRequests: (ToolCallRecord & {
+    timeoutMs: number;
+    microphone: string[];
+  })[];
   readonly transcribed: { wav: Uint8Array; language: SessionLanguage }[];
   /** The messages of each request to the chat model. */
   readonly chatRequests: (readonly ChatMessage[])[];
@@ -360,8 +383,8 @@ interface Beni {
   readonly toolsOffered: string[][];
   /** How much the chat model was asked to reason, request by request. */
   readonly reasoningEfforts: ReasoningEffort[];
-  /** The calls that the tool servers ran. */
-  readonly toolCalls: { server: string; tool: string; args: Readonly<Record<string, unknown>> }[];
+  /** The calls of the model that the tool servers ran. */
+  readonly toolCalls: ToolCallRecord[];
   readonly synthesized: { text: string; language: SessionLanguage }[];
   /** The voices of the chain asked for audio, in order. */
   readonly voicesAsked: string[];
@@ -388,6 +411,7 @@ function setUp(script: Script = {}): Beni {
     microphone: [],
     keepWarmRequests: [],
     voiceKeepWarmRequests: [],
+    brainKeepWarmRequests: [],
     transcribed: [],
     chatRequests: [],
     toolsOffered: [],
@@ -546,7 +570,24 @@ function setUp(script: Script = {}): Beni {
   const makeToolServer = (server: string, tools: readonly ToolDescription[]): ToolServer => ({
     name: server,
     tools,
-    callTool: async (tool, args): Promise<ToolResult> => {
+    callTool: async (tool, args, options): Promise<ToolResult> => {
+      // Only a call that keeps the brain warm asks for its own time: the model's calls never do.
+      if (options?.timeoutMs !== undefined) {
+        const { timeoutMs } = options;
+        beni.brainKeepWarmRequests.push({
+          server,
+          tool,
+          args,
+          timeoutMs,
+          microphone: [...beni.microphone],
+        });
+        if (script.brainKeepWarm instanceof Error) {
+          throw script.brainKeepWarm;
+        }
+        return script.brainKeepWarm === 'no answer'
+          ? new Promise(() => undefined)
+          : (script.brainKeepWarm ?? { ok: true, content: 'Nothing.' });
+      }
       beni.toolCalls.push({ server, tool, args });
       clock.advance(script.durations?.tool ?? 0);
       if (script.toolGate !== undefined) {
@@ -561,7 +602,7 @@ function setUp(script: Script = {}): Beni {
   const servers = [
     makeToolServer('twake-dav', CALENDAR_CATALOGUE),
     makeToolServer('twake-mail', MAIL_CATALOGUE),
-    makeToolServer('twake-chat', CHAT_CATALOGUE),
+    makeToolServer('twake-chat', script.chatTools ?? CHAT_CATALOGUE),
   ];
   const conversation = new Conversation(
     {
@@ -2544,6 +2585,126 @@ describe('keeping the voices warm', () => {
       level: 'warn',
       event: 'voice_keep_warm_failed',
       fields: { voice: 'phonon', message: 'Phonon refused the request: HTTP 503' },
+    });
+    expect(beni.played).toEqual(['Bonjour Beni']);
+  });
+});
+
+describe("keeping Twake Chat's mentions warm", () => {
+  const KEEP_WARM_CALL = {
+    server: 'twake-chat',
+    tool: 'get_mentions',
+    args: {},
+    timeoutMs: 15_000,
+  };
+
+  it('is asked of Twake Chat each time the microphone opens, with 15 s to answer', async () => {
+    const beni = setUp();
+
+    await askAQuestion(beni);
+    await beni.conversation.pushToTalk();
+
+    expect(beni.brainKeepWarmRequests).toEqual([
+      { ...KEEP_WARM_CALL, microphone: ['start'] },
+      { ...KEEP_WARM_CALL, microphone: ['start', 'stop', 'start'] },
+    ]);
+    expect(beni.toolCalls).toEqual([]);
+  });
+
+  it('is not asked for when the microphone cannot start', async () => {
+    const beni = setUp({ microphoneError: 'the microphone sent no audio' });
+
+    await beni.conversation.pushToTalk();
+
+    expect(beni.brainKeepWarmRequests).toEqual([]);
+  });
+
+  it('is not asked of Twake Chat once its server no longer says that get_mentions only reads', async () => {
+    const beni = setUp({
+      chatTools: CHAT_CATALOGUE.map((tool) =>
+        tool.name === 'get_mentions' ? { ...tool, readOnly: false } : tool,
+      ),
+    });
+
+    await beni.conversation.pushToTalk();
+
+    expect(beni.brainKeepWarmRequests).toEqual([]);
+  });
+
+  it('delays nothing when Twake Chat does not answer', async () => {
+    const beni = setUp({
+      brainKeepWarm: 'no answer',
+      durations: { transcription: 420, synthesis: 310 },
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(beni.shown).toContainEqual({
+      type: 'timings',
+      timings: {
+        recordingMs: 0,
+        transcriptionMs: 420,
+        thinkingMs: 0,
+        tools: [],
+        synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+        acknowledgementMs: null,
+        firstAudioMs: 730,
+      },
+    });
+  });
+
+  it('is asked for at startup too, where a failure is only logged', async () => {
+    const beni = setUp({ brainKeepWarm: { ok: false, error: 'it did not answer within 15 s' } });
+
+    await beni.conversation.keepTheBrainWarm();
+
+    expect(beni.brainKeepWarmRequests).toEqual([{ ...KEEP_WARM_CALL, microphone: [] }]);
+    expect(beni.logs).toEqual([
+      {
+        level: 'warn',
+        event: 'brain_keep_warm_failed',
+        fields: { message: 'twake-chat get_mentions: it did not answer within 15 s' },
+      },
+    ]);
+  });
+
+  it('does not stop the startup when the brain throws, as no brain should', async () => {
+    const beni = setUp({ brainKeepWarm: new Error('the server went away') });
+
+    await beni.conversation.keepTheBrainWarm();
+
+    expect(beni.logs).toEqual([
+      {
+        level: 'warn',
+        event: 'brain_keep_warm_failed',
+        fields: { message: 'the server went away' },
+      },
+    ]);
+  });
+
+  it('is no failure when the quit cuts it', async () => {
+    const keepWarm = Promise.withResolvers<ToolResult>();
+    const beni = setUp({ brainKeepWarm: keepWarm.promise });
+
+    await beni.conversation.pushToTalk();
+    await beni.conversation.shutdown();
+    keepWarm.resolve({ ok: false, error: 'Connection closed' });
+    await settle();
+
+    expect(beni.brainKeepWarmRequests).toHaveLength(1);
+    expect(beni.logs.filter(({ event }) => event === 'brain_keep_warm_failed')).toEqual([]);
+  });
+
+  it('is logged when it fails, and the turn goes on', async () => {
+    const beni = setUp({ brainKeepWarm: { ok: false, error: 'it did not answer within 15 s' } });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'brain_keep_warm_failed',
+      fields: { message: 'twake-chat get_mentions: it did not answer within 15 s' },
     });
     expect(beni.played).toEqual(['Bonjour Beni']);
   });

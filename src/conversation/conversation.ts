@@ -413,6 +413,19 @@ export class Conversation {
       : { ok: true, wav };
   }
 
+  /**
+   * Has the brain read what it would read slowly after a pause, such as Twake Chat's mentions:
+   * the startup waits for it, and each listening start asks again without waiting. Beni answers
+   * as well without it, only later, so the outcome is only logged, and nothing is thrown.
+   */
+  async keepTheBrainWarm(): Promise<void> {
+    try {
+      await this.#keepTheBrainWarm();
+    } catch (error: unknown) {
+      this.#logBrainKeepWarmFailure(describeError(error));
+    }
+  }
+
   async #startListening(): Promise<void> {
     this.#enter('opening');
     const started = await this.#ports.recorder.start();
@@ -429,7 +442,33 @@ export class Conversation {
     this.#listeningSince = this.#ports.clock.now();
     this.#keepTranscriptionWarmAndForget();
     this.#keepVoicesWarmAndForget();
+    this.#keepTheBrainWarmAndForget();
     this.#enter('listening');
+  }
+
+  /** A brain that stays cold only costs latency, so the turn never waits for it. */
+  #keepTheBrainWarmAndForget(): void {
+    this.#keepTheBrainWarm().catch((error: unknown) => {
+      this.#logBrainKeepWarmFailure(describeError(error));
+    });
+  }
+
+  async #keepTheBrainWarm(): Promise<void> {
+    const { brain } = this.#ports;
+    if (brain.keepWarm === undefined) {
+      return;
+    }
+    const warmth = await brain.keepWarm();
+    if (!warmth.ok) {
+      this.#logBrainKeepWarmFailure(warmth.error);
+    }
+  }
+
+  /** A warm-up that the quit cuts, as it closes the tool servers, is no failure. */
+  #logBrainKeepWarmFailure(message: string): void {
+    if (!this.#closed) {
+      this.#ports.logger.warn('brain_keep_warm_failed', { message });
+    }
   }
 
   /**

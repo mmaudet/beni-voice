@@ -13,11 +13,22 @@ import type {
   Clock,
   ReadService,
   ToolCall,
+  ToolCallOptions,
   ToolDescription,
   ToolServer,
   ToolUse,
+  Warmth,
 } from './ports.ts';
 import { computeSpokenAnswer } from './spoken-answer.ts';
+
+/**
+ * The name of the tool that the brain keeps warm: Twake Chat's get_mentions answers slowly while
+ * the agent's shared chat server is cold, and a cheaper call, such as list_rooms, leaves it cold.
+ */
+const WARMED_TOOL_NAME = computeOfferedName('twake-chat', 'get_mentions');
+
+/** The coldest call measured took 10.4 s, more than the model's calls get. */
+const KEEP_WARM_TIMEOUT_MS = 15_000;
 
 /** The servers whose tools the model may call, and how many rounds of calls a turn may take. */
 export interface BrainTools {
@@ -51,7 +62,8 @@ type CallPlan =
 
 /**
  * A brain that answers with a chat model, in Beni's persona and the session's language. The model
- * may call the allowed tools for a few rounds; then it must answer with what it has read.
+ * may call the allowed tools for a few rounds; then it must answer with what it has read. When
+ * Twake Chat's get_mentions is offered, the brain keeps it warm.
  */
 export function makeChatBrain(
   model: ChatModel,
@@ -66,7 +78,9 @@ export function makeChatBrain(
     description: tool.description,
     parameters: tool.inputSchema,
   }));
+  const warmedTool = offered.get(WARMED_TOOL_NAME);
   return {
+    ...(warmedTool === undefined ? {} : { keepWarm: () => keepToolWarm(warmedTool) }),
     answer: async (question, history, options = {}): Promise<Answer> => {
       // The history keeps the answers only: what the tools read stays in its own turn.
       const messages: ChatMessage[] = [
@@ -183,11 +197,18 @@ function makeRefusal(reason: string): CallPlan {
 async function runCall(
   target: OfferedTool,
   args: Readonly<Record<string, unknown>>,
+  options?: ToolCallOptions,
 ): Promise<CallReport> {
-  const result = await target.server.callTool(target.tool.name, args);
+  const result = await target.server.callTool(target.tool.name, args, options);
   return result.ok
     ? { outcome: 'succeeded', content: result.content }
     : { outcome: 'failed', error: `${target.server.name} ${target.tool.name}: ${result.error}` };
+}
+
+/** Runs an offered tool with no arguments, as the model may, and drops what it read. */
+async function keepToolWarm(target: OfferedTool): Promise<Warmth> {
+  const report = await runCall(target, {}, { timeoutMs: KEEP_WARM_TIMEOUT_MS });
+  return report.outcome === 'failed' ? { ok: false, error: report.error } : { ok: true };
 }
 
 /** The arguments of a call, or null when they are not a JSON object; none at all means {}. */

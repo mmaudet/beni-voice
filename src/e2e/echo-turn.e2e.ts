@@ -201,6 +201,7 @@ describe('the beni-voice command', () => {
     expect(logEventsOf(beniVoice.stderr)).toContain('turn');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_failed');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_unavailable');
+    expect(logEventsOf(beniVoice.stderr)).not.toContain('brain_keep_warm_failed');
     // What the microphone heard may be anyone's words: a failure does not print it.
     const logsCarrySpeech = spokenLines(beniVoice.stdout).some((said) =>
       hasWholePhrase(beniVoice.stderr, said),
