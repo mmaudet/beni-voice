@@ -86,7 +86,7 @@ describe('questions asked after a pause', () => {
             },
             logger: { info: () => undefined, warn: () => undefined },
           },
-          { language: 'fr' },
+          { language: 'fr', historyExchanges: config.history.exchanges },
         );
 
         for (const question of QUESTIONS) {

@@ -183,7 +183,7 @@ async function main(): Promise<number> {
       display,
       logger,
     },
-    { language: config.language },
+    { language: config.language, historyExchanges: config.history.exchanges },
   );
 
   // The daemon fetches the audio of what Beni says from this endpoint, served by the conversation.

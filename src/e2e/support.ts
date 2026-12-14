@@ -386,7 +386,8 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
       },
       logger: logs.logger,
     },
-    { language: 'fr' },
+    // The echo brain says the question back, so it has no use for the history.
+    { language: 'fr', historyExchanges: 0 },
   );
   await conversation.pushToTalk();
   await sleep(SPEAKING_MS);

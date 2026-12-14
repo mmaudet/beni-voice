@@ -27,6 +27,9 @@
     "maxRounds": 3,
     "timeoutMs": 5000
   },
+  "history": {
+    "exchanges": 10
+  },
   "output": "mac",
   "robot": {
     "daemonUrl": "http://127.0.0.1:8770",

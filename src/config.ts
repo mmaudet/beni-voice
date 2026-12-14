@@ -61,12 +61,19 @@ export interface ToolSettings {
   readonly timeoutMs: number;
 }
 
+/** What the model gets of the session's earlier questions and answers. */
+export interface HistorySettings {
+  /** How many of the session's last exchanges the model gets with each question; 0 for none. */
+  readonly exchanges: number;
+}
+
 export interface Config {
   readonly language: SessionLanguage;
   readonly transcriptionUrl: string;
   readonly llm: LlmSettings;
   readonly voices: VoiceSettings;
   readonly tools: ToolSettings;
+  readonly history: HistorySettings;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -104,8 +111,8 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES, BENI_PHONON_URL,
  * BENI_PHONON_VOICE_FR, BENI_GRADIUM_URL, BENI_GRADIUM_VOICE_FR, BENI_GRADIUM_VOICE_EN,
  * BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN,
- * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and
- * BENI_LOG_LEVEL.
+ * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_OUTPUT, BENI_DAEMON_URL,
+ * BENI_TTS_PORT and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -133,6 +140,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const llmModel = parseName(setting('BENI_LLM_MODEL', 'llm.model', llm.model), 'a model name');
   const voices = parseVoices(file, setting);
   const tools = parseTools(file, setting);
+  const history = parseHistory(file, setting);
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
@@ -142,6 +150,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !llmModel.ok ||
     !voices.ok ||
     !tools.ok ||
+    !history.ok ||
     !output.ok ||
     !logLevel.ok
   ) {
@@ -152,6 +161,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...listRejection(llmModel),
       ...(voices.ok ? [] : voices.errors),
       ...(tools.ok ? [] : tools.errors),
+      ...(history.ok ? [] : history.errors),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -165,6 +175,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       llm: { baseUrl: llmBaseUrl.value, model: llmModel.value },
       voices: voices.value,
       tools: tools.value,
+      history: history.value,
       output: output.value,
       logLevel: logLevel.value,
     },
@@ -188,6 +199,20 @@ function parseTools(
     return { ok: false, errors: [...listRejection(maxRounds), ...listRejection(timeoutMs)] };
   }
   return { ok: true, value: { maxRounds: maxRounds.value, timeoutMs: timeoutMs.value } };
+}
+
+function parseHistory(
+  file: Readonly<Record<string, unknown>>,
+  setting: SettingReader,
+): ParsedGroup<HistorySettings> {
+  const history = isRecord(file.history) ? file.history : {};
+  const exchanges = parseWholeNumber(
+    setting('BENI_HISTORY_EXCHANGES', 'history.exchanges', history.exchanges),
+    { min: 0, max: 100, expected: 'a number of exchanges from 0 to 100' },
+  );
+  return exchanges.ok
+    ? { ok: true, value: { exchanges: exchanges.value } }
+    : { ok: false, errors: [exchanges.error] };
 }
 
 function parseVoices(
