@@ -14,6 +14,7 @@ import type {
   FirstReadListener,
   LedState,
   Logger,
+  ModelCall,
   OutputTarget,
   Phase,
   PlayingAudio,
@@ -71,11 +72,15 @@ interface Heard {
 /** How a turn went, for the logs. */
 type Outcome = 'answered' | 'apologized' | 'not-understood';
 
-/** What Beni will say, and how long the brain took to come up with it, with which tools. */
+/**
+ * What Beni will say, and how long the brain took to come up with it, with which calls to the
+ * language model and which tools.
+ */
 interface Thought {
   readonly text: string;
   readonly outcome: Outcome;
   readonly thinkingMs: number | null;
+  readonly modelCalls: readonly ModelCall[];
   readonly toolUses: readonly ToolUse[];
   /** How much of the model's answer Beni leaves out, or null when it says all of it. */
   readonly leftOut: TextLength | null;
@@ -546,6 +551,7 @@ export class Conversation {
           text: SPOKEN_MESSAGES[this.#settings.language].notUnderstood,
           outcome: 'not-understood',
           thinkingMs: null,
+          modelCalls: [],
           toolUses: [],
           leftOut: null,
         };
@@ -576,6 +582,7 @@ export class Conversation {
       recordingMs: computeDurationMs(this.#listeningSince, endOfQuestion),
       transcriptionMs: heard.transcriptionMs,
       thinkingMs: thought.thinkingMs,
+      modelCalls: thought.modelCalls,
       tools: thought.toolUses,
       synthesis: attempts,
       acknowledgementMs:
@@ -585,13 +592,15 @@ export class Conversation {
     };
     this.#show({ type: 'timings', timings });
     // Log fields are flat: the tools called and the voice that spoke, with the time each stage took.
-    const { tools } = timings;
+    const { modelCalls, tools } = timings;
     const said = computeTextLength(thought.text);
     this.#ports.logger.info('turn', {
       outcome: thought.outcome,
       recordingMs: timings.recordingMs,
       transcriptionMs: timings.transcriptionMs,
       thinkingMs: timings.thinkingMs,
+      modelMs:
+        modelCalls.length === 0 ? null : modelCalls.map(({ durationMs }) => durationMs).join(', '),
       tools:
         tools.length === 0
           ? null
@@ -642,13 +651,14 @@ export class Conversation {
     const started = this.#ports.clock.now();
     const answer = await this.#askTheBrain(question, onFirstRead);
     const thinkingMs = computeDurationMs(started, this.#ports.clock.now());
-    const { toolUses } = answer;
+    const { toolUses, modelCalls } = answer;
     if (!answer.ok) {
       this.#reportProblem('thinking', answer.error);
       return {
         text: SPOKEN_MESSAGES[this.#settings.language].apology,
         outcome: 'apologized',
         thinkingMs,
+        modelCalls,
         toolUses,
         leftOut: null,
       };
@@ -657,6 +667,7 @@ export class Conversation {
       text: answer.text,
       outcome: 'answered',
       thinkingMs,
+      modelCalls,
       toolUses,
       leftOut: answer.leftOut,
     };
@@ -673,9 +684,10 @@ export class Conversation {
         ok: false,
         error: CUT_SHORT_REASON,
         toolUses: [],
+        modelCalls: [],
       });
     } catch (error: unknown) {
-      return { ok: false, error: describeError(error), toolUses: [] };
+      return { ok: false, error: describeError(error), toolUses: [], modelCalls: [] };
     }
   }
 

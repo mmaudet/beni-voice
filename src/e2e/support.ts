@@ -120,7 +120,8 @@ export function findSpeechProblems(answer: string): string[] {
 
 /** A brain that says the question back, for the tests of the voice chain around the brain. */
 export const ECHO_BRAIN: Brain = {
-  answer: (question) => Promise.resolve({ ok: true, text: question, leftOut: null, toolUses: [] }),
+  answer: (question) =>
+    Promise.resolve({ ok: true, text: question, leftOut: null, toolUses: [], modelCalls: [] }),
 };
 
 /** A brain that tells that it starts to read the calendar, then says the question back. */

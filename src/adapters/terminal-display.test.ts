@@ -2,17 +2,19 @@ import { PassThrough } from 'node:stream';
 
 import { describe, expect, it } from 'vitest';
 
-import type { SynthesisAttempt, ToolUse } from '../conversation/ports.ts';
+import type { ModelCall, SynthesisAttempt, ToolUse } from '../conversation/ports.ts';
 import { makeTerminalDisplay } from './terminal-display.ts';
 
 /**
- * The timings line of a turn whose voices were asked, and tools called, as given, and in which
- * Beni began the phrase it says while it reads Twake as given.
+ * The timings line of a turn whose voices were asked, and tools called, as given, in which Beni
+ * began the phrase it says while it reads Twake as given, and the language model was called as
+ * given.
  */
 function showTimings(
   synthesis: readonly SynthesisAttempt[],
   tools: readonly ToolUse[] = [],
   acknowledgementMs: number | null = null,
+  modelCalls: readonly ModelCall[] = [],
 ): string {
   const output = new PassThrough();
   makeTerminalDisplay(output).show({
@@ -21,6 +23,7 @@ function showTimings(
       recordingMs: 2500,
       transcriptionMs: 420,
       thinkingMs: 650,
+      modelCalls,
       tools,
       synthesis,
       acknowledgementMs,
@@ -98,6 +101,26 @@ describe('the timings line', () => {
       '· thinking 0.65 s · tools twake-dav__get_todays_schedule 0.25 s, twake-dav__create_event ' +
         'refused, twake-dav__get_next_event failed 5.00 s · synthesis',
     );
+  });
+
+  it('shows how long each call to the language model took, in order, right after the thinking', () => {
+    const line = showTimings(
+      [{ voice: 'gradium', durationMs: 2300, outcome: 'spoke' }],
+      [{ tool: 'twake-dav__get_todays_schedule', durationMs: 250, outcome: 'succeeded' }],
+      null,
+      [{ durationMs: 620 }, { durationMs: 1100 }],
+    );
+
+    expect(line).toContain(
+      '· thinking 0.65 s · model 0.62 s, 1.10 s · tools twake-dav__get_todays_schedule 0.25 s · ' +
+        'synthesis',
+    );
+  });
+
+  it('shows no call to the language model when the turn made none', () => {
+    const line = showTimings([{ voice: 'gradium', durationMs: 2300, outcome: 'spoke' }]);
+
+    expect(line).not.toContain('model');
   });
 
   it('shows when Beni began the phrase it says while it reads Twake, before the answer', () => {
