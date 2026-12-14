@@ -259,6 +259,21 @@ describe('the Phonon voice', () => {
     expect(speech).toEqual({ ok: false, error: 'Phonon sent no audio within 0.05 s' });
   });
 
+  it('stops asking Phonon as soon as its request is cancelled', async () => {
+    const phonon = await startFakeHttpServer('no answer');
+    const cancellation = new AbortController();
+
+    const speech = gatherSpeech(
+      makeVoice(phonon.url).synthesize('Bonjour.', 'fr', cancellation.signal),
+    );
+    cancellation.abort();
+
+    expect(await speech).toEqual({
+      ok: false,
+      error: 'Phonon did not answer: This operation was aborted',
+    });
+  });
+
   it('gives up on Phonon when it sends nothing for too long once the audio has begun', async () => {
     const phonon = await startFakeHttpServer({
       status: 200,

@@ -6,6 +6,7 @@ import type { SessionLanguage, VoicesByLanguage } from '../conversation/language
 import type { SpeechPiece, VoiceProvider } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
 import { runProcess } from './processes.ts';
+import { makeRequestSignal } from './abort-signals.ts';
 
 export interface SayVoiceOptions {
   /** The installed macOS voice for each session language, such as Thomas in French. */
@@ -20,8 +21,17 @@ export interface SayVoiceOptions {
 export function makeSayVoice(options: SayVoiceOptions): VoiceProvider {
   return {
     name: 'say',
-    async *synthesize(text: string, language: SessionLanguage): AsyncGenerator<SpeechPiece> {
-      yield await fetchWavFromSay(text, language, options);
+    async *synthesize(
+      text: string,
+      language: SessionLanguage,
+      signal?: AbortSignal,
+    ): AsyncGenerator<SpeechPiece> {
+      yield await fetchWavFromSay(
+        text,
+        language,
+        options,
+        makeRequestSignal(options.signal, signal),
+      );
     },
   };
 }
@@ -31,6 +41,7 @@ async function fetchWavFromSay(
   text: string,
   language: SessionLanguage,
   options: SayVoiceOptions,
+  signal: AbortSignal,
 ): Promise<SpeechPiece> {
   const file = join(options.tempDir, `${randomUUID()}.wav`);
   try {
@@ -40,7 +51,7 @@ async function fetchWavFromSay(
         ...['-v', options.voices[language], '-o', file],
         ...['--file-format=WAVE', '--data-format=LEI16@22050', '-f', '-'],
       ],
-      { input: text, signal: options.signal },
+      { input: text, signal },
     );
     if (!said.ok) {
       return { ok: false, error: said.error };

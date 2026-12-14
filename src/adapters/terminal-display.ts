@@ -44,6 +44,8 @@ function renderEvent(event: TurnEvent): string {
     case 'acknowledgement':
     case 'answer':
       return `Beni: ${event.text}`;
+    case 'stopped':
+      return 'Stopped.';
     case 'timings':
       return renderTimings(event.timings);
     case 'problem':

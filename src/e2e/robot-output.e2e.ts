@@ -91,6 +91,12 @@ const LED_CHANGES_BEFORE_EXIT = LED_CHANGES_PER_TURN - 1;
 /** How long an LED change may take to reach the daemon. */
 const LED_CHANGE_MS = 1_000;
 
+/** How long the daemon may take to fetch the answer's audio once asked to say it. */
+const SPEECH_FETCHED_MS = 10_000;
+
+/** How long the robot speaks before the presenter stops it. */
+const SPEAKING_BEFORE_THE_STOP_MS = 300;
+
 /** How long the robot's resume may take to show on its LEDs. */
 const RESUME_SHOWN_MS = 2_000;
 
@@ -242,6 +248,29 @@ describe('the robot output, against the mock daemon', () => {
       '"event":"acknowledgements_ready","calendar":"say","mail":"say","chat":"say"',
     );
     expect(logs).not.toContain('acknowledgement_failed');
+  });
+
+  it('cancels the speech when the presenter stops the turn, then turns the LEDs off', async () => {
+    clearRecordedRequests();
+
+    const { shown, logs } = await runRobotTurn({ stopsWhileSpeaking: true });
+
+    const posts = daemonProxy.requests.filter(({ route }) => route.startsWith('POST'));
+    expect(posts.slice(-4).map(({ route, body }) => ({ route, body }))).toEqual([
+      {
+        route: 'POST /api/voice/say',
+        body: { text: textsOf(shown, 'answer')[0], provider: 'http' },
+      },
+      { route: 'POST /api/voice/cancel', body: null },
+      { route: 'POST /api/led/preset', body: { preset: 'off' } },
+      { route: 'POST /api/led/preset', body: { preset: 'off' } },
+    ]);
+    expect(problemsOf(shown)).toEqual([]);
+    expect(shown.filter((event) => event.type === 'stopped')).toHaveLength(1);
+    expect(shown.some((event) => event.type === 'timings')).toBe(false);
+    expect(logs).toContain('"event":"turn_stopped","during":"speaking"');
+    expect(logs).not.toContain('speech_cancel_failed');
+    expect(await fetchDigest()).toMatchObject({ led_preset: 'off' });
   });
 
   it("plays Gradium's audio, whose WAV header leaves the sizes open", async () => {
@@ -424,6 +453,8 @@ interface RobotTurnOptions {
   readonly readsTheCalendar?: boolean;
   /** What the test does once the turn has ended, before Beni exits, given the turn's logs. */
   readonly beforeExit?: (logs: CapturedLogs) => Promise<void>;
+  /** Whether the presenter presses the talk key once the daemon has fetched the answer's audio. */
+  readonly stopsWhileSpeaking?: boolean;
 }
 
 /**
@@ -480,7 +511,15 @@ async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> 
         await conversation.renderAcknowledgements();
       }
       await conversation.pushToTalk();
-      await conversation.pushToTalk();
+      const answering = conversation.pushToTalk();
+      if (options.stopsWhileSpeaking === true) {
+        if (!(await waitUntil(() => ttsProxy.requests.length > 0, SPEECH_FETCHED_MS))) {
+          throw new Error('the daemon did not fetch the answer in time');
+        }
+        await sleep(SPEAKING_BEFORE_THE_STOP_MS);
+        await conversation.pushToTalk();
+      }
+      await answering;
       await options.beforeExit?.(logs);
       // Exits as beni-voice does, which waits for the LED changes still in flight.
       await conversation.shutdown();

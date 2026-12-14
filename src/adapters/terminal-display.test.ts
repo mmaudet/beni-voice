@@ -38,6 +38,14 @@ describe('the lines of what Beni says', () => {
 
     expect(String(output.read())).toBe('Beni: Je regarde votre agenda.\n');
   });
+
+  it('says that the presenter stopped the turn', () => {
+    const output = new PassThrough();
+
+    makeTerminalDisplay(output).show({ type: 'stopped' });
+
+    expect(String(output.read())).toBe('Stopped.\n');
+  });
 });
 
 describe('the timings line', () => {

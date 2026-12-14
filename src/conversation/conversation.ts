@@ -55,8 +55,9 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   idle: ['opening'],
   opening: ['listening', 'idle'],
   listening: ['transcribing'],
-  transcribing: ['thinking', 'speaking'],
-  thinking: ['speaking'],
+  // A turn that the presenter stops goes back to idle from wherever it is.
+  transcribing: ['thinking', 'speaking', 'idle'],
+  thinking: ['speaking', 'idle'],
   speaking: ['idle'],
 };
 
@@ -149,8 +150,53 @@ interface RobotSaying {
   readonly rendered: Spoken | null;
 }
 
-/** Why the robot may not speak once the presenter has quit, which nothing reports. */
-const PRESENTER_HAS_QUIT: BodyCommandResult = { ok: false, error: 'the presenter quit' };
+/** Why a turn's work ends once the presenter has quit or stopped the turn: nothing says it. */
+const CUT_SHORT_REASON = 'the turn was cut short';
+
+const CUT_SHORT: BodyCommandResult = { ok: false, error: CUT_SHORT_REASON };
+
+/** A result that tells whether its work went well, as the work of a turn cut short does not. */
+interface OkResult {
+  readonly ok: boolean;
+}
+
+/**
+ * A turn of the conversation. Its cancellation aborts its requests to the model and the voices,
+ * as a stop or a quit does.
+ */
+interface Turn {
+  readonly cancellation: AbortController;
+  /** Settles once the presenter stops the turn with the talk key. */
+  readonly whenStopped: PromiseWithResolvers<undefined>;
+  /** The phase the presenter stopped the turn in, or null while it goes on. */
+  stoppedDuring: Phase | null;
+  /** What the Mac's speaker plays for the turn, which a stop silences at once. */
+  playing: PlayingAudio | null;
+  /**
+   * The robot's speech that a stop cancelled, which the turn's end waits for, so that the daemon
+   * gets the LEDs off after it.
+   */
+  speechCancel: Promise<void> | null;
+}
+
+function makeTurn(): Turn {
+  return {
+    cancellation: new AbortController(),
+    whenStopped: Promise.withResolvers<undefined>(),
+    stoppedDuring: null,
+    playing: null,
+    speechCancel: null,
+  };
+}
+
+/** Gives the result once the promise has settled. */
+async function giveOnceSettled<T extends OkResult>(
+  promise: Promise<undefined>,
+  result: T,
+): Promise<T> {
+  await promise;
+  return result;
+}
 
 /** When Beni began to say the phrase it says while the brain reads Twake, or why it could not. */
 type Acknowledged =
@@ -168,6 +214,8 @@ export class Conversation {
   #quitDuring: Phase | null = null;
   /** The turn under way, or the last one: the exit lets it end as a quit. */
   #turnUnderWay: Promise<void> = Promise.resolve();
+  /** The turn under way, or the last one; before the first, one that nothing asked for yet. */
+  #turn: Turn = makeTurn();
   #robotUtterance: RobotUtterance | null = null;
   /** The robot's LED changes, in order. Only its speech and the exit wait for them. */
   #ledChanges: Promise<void> = Promise.resolve();
@@ -182,19 +230,81 @@ export class Conversation {
   }
 
   /**
-   * The presenter pressed the talk key: start listening when idle, or end the question and
-   * answer it when listening. Outcomes are shown on the display, so there is nothing to return.
+   * The presenter pressed the talk key: start listening when idle, end the question and answer it
+   * when listening, or stop the turn once the question has ended. Outcomes are shown on the
+   * display, so there is nothing to return.
    */
   async pushToTalk(): Promise<void> {
     if (this.#closed) {
       return;
     }
-    if (this.#phase === 'idle') {
-      await this.#startListening();
-    } else if (this.#phase === 'listening') {
-      this.#turnUnderWay = this.#answerTheQuestion();
-      await this.#turnUnderWay;
+    switch (this.#phase) {
+      case 'idle':
+        await this.#startListening();
+        return;
+      case 'listening':
+        this.#turnUnderWay = this.#answerTheQuestion();
+        await this.#turnUnderWay;
+        return;
+      case 'transcribing':
+      case 'thinking':
+      case 'speaking':
+        this.#stopTheTurn();
+        return;
+      case 'opening':
+        return;
     }
+  }
+
+  /**
+   * Beni goes silent at once, and the turn's requests are cancelled. The turn then ends at its
+   * next step, without waiting for what it leaves behind.
+   */
+  #stopTheTurn(): void {
+    const turn = this.#turn;
+    if (turn.stoppedDuring !== null) {
+      return;
+    }
+    turn.stoppedDuring = this.#phase;
+    if (turn.playing !== null) {
+      this.#stopPlayingAndForget(turn.playing);
+    }
+    const { output } = this.#ports;
+    if (output.kind === 'robot' && this.#robotUtterance !== null) {
+      turn.speechCancel = this.#cancelTheRobotSpeech(output.body);
+    }
+    turn.cancellation.abort();
+    turn.whenStopped.resolve(undefined);
+  }
+
+  /**
+   * The turn ends anyway, so a failure to cancel is only logged, and the turn's end, which waits
+   * for it, never sees a rejection, even from a body that throws.
+   */
+  async #cancelTheRobotSpeech(body: RobotBody): Promise<void> {
+    try {
+      const cancelled = await body.cancelSpeech();
+      if (!cancelled.ok) {
+        this.#ports.logger.warn('speech_cancel_failed', { message: cancelled.error });
+      }
+    } catch (error: unknown) {
+      this.#ports.logger.warn('speech_cancel_failed', { message: describeError(error) });
+    }
+  }
+
+  /**
+   * The work's result, or the given one as soon as the presenter stops the turn: the work, such
+   * as a tool call already sent or a transcription, then goes on unheeded.
+   */
+  #unlessStopped<T extends OkResult>(work: Promise<T>, resultIfStopped: T): Promise<T> {
+    return Promise.race([work, giveOnceSettled(this.#turn.whenStopped.promise, resultIfStopped)]);
+  }
+
+  /** The turn could do nothing with a failure to stop, so it is only logged. */
+  #stopPlayingAndForget(playing: PlayingAudio): void {
+    playing.stop().catch((error: unknown) => {
+      this.#ports.logger.warn('speaker_stop_failed', { message: describeError(error) });
+    });
   }
 
   /**
@@ -205,6 +315,7 @@ export class Conversation {
   async shutdown(): Promise<void> {
     this.#closed = true;
     this.#quitDuring = this.#phase;
+    this.#turn.cancellation.abort();
     const recording = this.#recording;
     this.#recording = null;
     await recording?.discard();
@@ -347,12 +458,14 @@ export class Conversation {
       return;
     }
     this.#recording = null;
+    this.#turn = makeTurn();
     const endOfQuestion = this.#ports.clock.now();
     this.#enter('transcribing');
     const heard = await this.#transcribe(recording);
-    // A quit aborts the request under way: what failed is not shown, as it was no answer.
-    if (this.#hasQuit()) {
-      this.#logTheQuit();
+    // A quit aborts the request under way, and a stop leaves it unheeded: what failed is not
+    // shown, as it was no answer.
+    if (this.#isCutShort()) {
+      await this.#endTheTurnEarly();
       return;
     }
     this.#show({ type: 'heard', text: heard.text });
@@ -368,21 +481,26 @@ export class Conversation {
           toolUses: [],
           leftOut: null,
         };
-    // The answer waits for the end of the phrase, during which the presenter may quit too.
+    // The answer waits for the end of the phrase, during which the presenter may quit or stop too.
     const acknowledgedAt = await acknowledging;
-    if (this.#hasQuit()) {
-      this.#logTheQuit();
+    if (this.#isCutShort()) {
+      await this.#endTheTurnEarly();
       return;
     }
     this.#show({ type: 'answer', text: thought.text });
     this.#enter('speaking');
+    // The brain sees an answer in the next questions once Beni has begun to say it, even if the
+    // presenter stops it, and never sees a question left unanswered.
+    if (thought.outcome === 'answered') {
+      this.#history.push({ question: heard.text, answer: thought.text });
+    }
     const { output } = this.#ports;
     const spoken =
       output.kind === 'mac'
         ? await this.#speakOnTheMac(thought.text, output.speaker)
         : await this.#speakThroughTheRobot(thought.text, output.body);
-    if (this.#hasQuit()) {
-      this.#logTheQuit();
+    if (this.#isCutShort()) {
+      await this.#endTheTurnEarly();
       return;
     }
     const { attempts } = spoken;
@@ -425,20 +543,32 @@ export class Conversation {
     this.#enter('idle');
   }
 
-  /** Whether the presenter has quit, which can happen at any await of a turn. */
-  #hasQuit(): boolean {
-    return this.#closed;
-  }
-
-  /** A turn that the presenter quit shows no timings, and logs the quit in place of a turn. */
-  #logTheQuit(): void {
-    this.#ports.logger.info('turn_quit', { during: this.#quitDuring ?? this.#phase });
+  /**
+   * Whether the presenter has quit, or stopped the turn under way, which can happen at any await
+   * of a turn: what fails then is their doing, not a problem, and the turn ends at its next step.
+   */
+  #isCutShort(): boolean {
+    return this.#closed || this.#turn.stoppedDuring !== null;
   }
 
   /**
-   * Asks the brain; when it cannot answer, Beni apologizes and the turn goes on. A question left
-   * unanswered stays out of the history, so the brain never sees one.
+   * A turn cut short shows no timings. A quit logs it in place of a turn; a stop also shows it,
+   * and goes back to idle, where the next press of the talk key starts listening, once the
+   * robot's speech it cancelled has stopped.
    */
+  async #endTheTurnEarly(): Promise<void> {
+    const { stoppedDuring, speechCancel } = this.#turn;
+    if (this.#closed || stoppedDuring === null) {
+      this.#ports.logger.info('turn_quit', { during: this.#quitDuring ?? this.#phase });
+      return;
+    }
+    await speechCancel;
+    this.#show({ type: 'stopped' });
+    this.#ports.logger.info('turn_stopped', { during: stoppedDuring });
+    this.#enter('idle');
+  }
+
+  /** Asks the brain; when it cannot answer, Beni apologizes and the turn goes on. */
   async #think(question: string, onFirstRead: FirstReadListener): Promise<Thought> {
     this.#enter('thinking');
     const started = this.#ports.clock.now();
@@ -455,7 +585,6 @@ export class Conversation {
         leftOut: null,
       };
     }
-    this.#history.push({ question, answer: answer.text });
     return {
       text: answer.text,
       outcome: 'answered',
@@ -468,7 +597,15 @@ export class Conversation {
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
   async #askTheBrain(question: string, onFirstRead: FirstReadListener): Promise<Answer> {
     try {
-      return await this.#ports.brain.answer(question, this.#history, onFirstRead);
+      const answering = this.#ports.brain.answer(question, this.#history, {
+        onFirstRead,
+        signal: this.#turn.cancellation.signal,
+      });
+      return await this.#unlessStopped(answering, {
+        ok: false,
+        error: CUT_SHORT_REASON,
+        toolUses: [],
+      });
     } catch (error: unknown) {
       return { ok: false, error: describeError(error), toolUses: [] };
     }
@@ -493,8 +630,8 @@ export class Conversation {
     }
     const said = await this.#sayTheAcknowledgement(text, wav);
     if (!said.ok) {
-      // Once the presenter has quit, what fails is the quit's doing.
-      if (!this.#hasQuit()) {
+      // Once the presenter has quit or stopped the turn, what fails is their doing.
+      if (!this.#isCutShort()) {
         this.#ports.logger.warn('acknowledgement_failed', { reason: said.error });
       }
       return null;
@@ -521,11 +658,17 @@ export class Conversation {
     speaker: Speaker,
   ): Promise<Acknowledged> {
     this.#show({ type: 'acknowledgement', text });
+    const turn = this.#turn;
     const playing = speaker.start();
-    playing.write(wav);
-    const startedAt = this.#ports.clock.now();
-    const playback = await playing.finish();
-    return playback.ok ? { ok: true, startedAt } : playback;
+    turn.playing = playing;
+    try {
+      playing.write(wav);
+      const startedAt = this.#ports.clock.now();
+      const playback = await playing.finish();
+      return playback.ok ? { ok: true, startedAt } : playback;
+    } finally {
+      turn.playing = null;
+    }
   }
 
   /**
@@ -539,7 +682,7 @@ export class Conversation {
     }
     this.#show({ type: 'acknowledgement', text });
     const { said, rendered } = await this.#haveTheRobotSay(text, body);
-    if (!this.#hasQuit()) {
+    if (!this.#isCutShort()) {
       this.#showOnTheLedsAndForget(body, 'amber');
     }
     if (!said.ok) {
@@ -559,9 +702,9 @@ export class Conversation {
       return { text: '', transcriptionMs: null };
     }
     const started = this.#ports.clock.now();
-    const transcription = await this.#ports.transcriber.transcribe(
-      audio.wav,
-      this.#settings.language,
+    const transcription = await this.#unlessStopped(
+      this.#ports.transcriber.transcribe(audio.wav, this.#settings.language),
+      { ok: false, error: CUT_SHORT_REASON },
     );
     const transcriptionMs = computeDurationMs(started, this.#ports.clock.now());
     if (!transcription.ok) {
@@ -580,7 +723,7 @@ export class Conversation {
       if (isHeard(played.attempt)) {
         return { attempts, firstAudioAt: played.firstAudioAt };
       }
-      if (this.#hasQuit()) {
+      if (this.#isCutShort()) {
         break;
       }
     }
@@ -594,8 +737,22 @@ export class Conversation {
    * one after that cuts Beni's voice.
    */
   async #playTheVoice(voice: VoiceProvider, text: string, speaker: Speaker): Promise<VoicePlayed> {
-    const { clock } = this.#ports;
+    const turn = this.#turn;
     const playing = speaker.start();
+    turn.playing = playing;
+    try {
+      return await this.#playOnTheSpeaker(voice, text, playing);
+    } finally {
+      turn.playing = null;
+    }
+  }
+
+  async #playOnTheSpeaker(
+    voice: VoiceProvider,
+    text: string,
+    playing: PlayingAudio,
+  ): Promise<VoicePlayed> {
+    const { clock } = this.#ports;
     const askedAt = clock.now();
     const end = await this.#streamTheVoice(voice, text, playing);
     const endedAt = clock.now();
@@ -613,9 +770,9 @@ export class Conversation {
       case 'cut': {
         const { firstAudioAt } = end;
         await playing.stop();
-        // The presenter quit, which aborted the voice: Beni stops where it is, and the terminal
-        // and the logs report no cut.
-        if (this.#hasQuit()) {
+        // The presenter quit or stopped the turn, which aborted the voice: Beni stops where it
+        // is, and the terminal and the logs report no cut.
+        if (this.#isCutShort()) {
           return { attempt: makeAttempt('cut'), firstAudioAt };
         }
         this.#reportProblem(
@@ -652,7 +809,8 @@ export class Conversation {
   ): Promise<StreamEnd> {
     const waiting: Uint8Array[] = [];
     let firstAudioAt: number | null = null;
-    for await (const piece of askForSpeech(voice, text, this.#settings.language)) {
+    const { signal } = this.#turn.cancellation;
+    for await (const piece of askForSpeech(voice, text, this.#settings.language, signal)) {
       if (!piece.ok) {
         return firstAudioAt === null
           ? { kind: 'failed', error: piece.error }
@@ -717,30 +875,34 @@ export class Conversation {
    * Readies the robot to speak: the LED changes still in flight go first, so the daemon gets the
    * turn's requests in order; then the daemon must read back that the body will not sway, and the
    * LEDs are released to its animation while the robot speaks. Returns why the robot may not
-   * speak. After a quit, the robot gets no request but the LEDs off of the exit.
+   * speak. After a quit or a stop, the robot gets no request but the LEDs off of the exit or of
+   * idle.
    */
   async #readyTheRobotToSpeak(body: RobotBody): Promise<BodyCommandResult> {
     await this.#ledChanges;
-    if (this.#hasQuit()) {
-      return PRESENTER_HAS_QUIT;
+    if (this.#isCutShort()) {
+      return CUT_SHORT;
     }
     const still = await this.#ensureBodyStill(body);
     if (!still.ok) {
       return still;
     }
-    if (this.#hasQuit()) {
-      return PRESENTER_HAS_QUIT;
+    if (this.#isCutShort()) {
+      return CUT_SHORT;
     }
     this.#showOnTheLedsAndForget(body, 'released');
     await this.#ledChanges;
-    return this.#hasQuit() ? PRESENTER_HAS_QUIT : { ok: true };
+    return this.#isCutShort() ? CUT_SHORT : { ok: true };
   }
 
-  /** Has the robot say the text, while renderSpeech times the audio that the daemon fetches. */
+  /**
+   * Has the robot say the text, while renderSpeech times the audio that the daemon fetches. A
+   * stop cancels the speech: the daemon's answer to the request to speak then goes unheeded.
+   */
   async #haveTheRobotSay(text: string, body: RobotBody): Promise<RobotSaying> {
     const utterance: RobotUtterance = { rendered: null };
     this.#robotUtterance = utterance;
-    const said = await body.say(text);
+    const said = await this.#unlessStopped(body.say(text), CUT_SHORT);
     this.#robotUtterance = null;
     return { said, rendered: utterance.rendered };
   }
@@ -796,13 +958,14 @@ export class Conversation {
     const attempts: SynthesisAttempt[] = [];
     for (const voice of this.#ports.voices) {
       const started = this.#ports.clock.now();
-      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language));
+      const { signal } = this.#turn.cancellation;
+      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language, signal));
       const durationMs = computeDurationMs(started, this.#ports.clock.now());
       attempts.push({ voice: voice.name, durationMs, outcome: speech.ok ? 'spoke' : 'failed' });
       if (speech.ok) {
         return { wav: speech.wav, attempts };
       }
-      if (this.#hasQuit()) {
+      if (this.#isCutShort()) {
         break;
       }
       this.#reportProblem('synthesis', `${voice.name}: ${speech.error}`);
@@ -829,10 +992,10 @@ export class Conversation {
 
   /**
    * Shows and logs a problem with a stage; the turn goes on, so there is nothing to return. Once
-   * the presenter has quit, what fails is the quit's doing, not a problem.
+   * the presenter has quit or stopped the turn, what fails is their doing, not a problem.
    */
   #reportProblem(stage: Stage, message: string): void {
-    if (this.#hasQuit()) {
+    if (this.#isCutShort()) {
       return;
     }
     this.#show({ type: 'problem', stage, message });

@@ -46,6 +46,8 @@ export type TurnEvent =
   /** The phrase that Beni says as the brain starts to read Twake, before the answer. */
   | { readonly type: 'acknowledgement'; readonly text: string }
   | { readonly type: 'answer'; readonly text: string }
+  /** The presenter stopped the turn with the talk key. */
+  | { readonly type: 'stopped' }
   | { readonly type: 'timings'; readonly timings: TurnTimings }
   | { readonly type: 'problem'; readonly stage: Stage; readonly message: string };
 
@@ -122,11 +124,15 @@ export type ReasoningEffort = 'low' | 'none';
 
 /** A language model to chat with, such as Qwen behind an OpenAI-compatible API. */
 export interface ChatModel {
-  /** Returns the assistant's next message after these ones, which may call the tools offered. */
+  /**
+   * Returns the assistant's next message after these ones, which may call the tools offered, or
+   * a failure at once when the signal aborts the request.
+   */
   complete(
     messages: readonly ChatMessage[],
     tools: readonly ChatTool[],
     reasoningEffort: ReasoningEffort,
+    signal?: AbortSignal,
   ): Promise<ChatReply>;
 }
 
@@ -196,17 +202,18 @@ export interface Exchange {
  */
 export type FirstReadListener = (service: ReadService) => void;
 
+/** What the brain's caller asks of it with a question, besides the earlier exchanges. */
+export interface AnswerOptions {
+  /** Told before the first call that the brain runs, never for a call that it refuses. */
+  readonly onFirstRead?: FirstReadListener;
+  /** Aborts the brain's requests to the model, as when the turn that asked is over. */
+  readonly signal?: AbortSignal;
+}
+
 /** What answers the presenter's questions, text in and text out, in the session's language. */
 export interface Brain {
-  /**
-   * Answers a question, in the light of the session's earlier exchanges, oldest first. It tells
-   * onFirstRead, if given, before the first call that it runs, never for a call that it refuses.
-   */
-  answer(
-    question: string,
-    history: readonly Exchange[],
-    onFirstRead?: FirstReadListener,
-  ): Promise<Answer>;
+  /** Answers a question, in the light of the session's earlier exchanges, oldest first. */
+  answer(question: string, history: readonly Exchange[], options?: AnswerOptions): Promise<Answer>;
 }
 
 /** A voice's whole WAV, or why it could not give it. */
@@ -220,8 +227,15 @@ export type SpeechPiece =
 
 export interface VoiceProvider {
   readonly name: string;
-  /** Gives the text's WAV in pieces, in order, as they come. */
-  synthesize(text: string, language: SessionLanguage): AsyncIterable<SpeechPiece>;
+  /**
+   * Gives the text's WAV in pieces, in order, as they come. The signal, if given, aborts the
+   * request, which ends the pieces with a failure.
+   */
+  synthesize(
+    text: string,
+    language: SessionLanguage,
+    signal?: AbortSignal,
+  ): AsyncIterable<SpeechPiece>;
   /**
    * Asks the voice's service to stay fast for the next answer, as a server that runs on the Mac
    * slows down once idle. A voice with nothing to warm, such as a cloud API, has none.
@@ -285,6 +299,8 @@ export interface RobotBody {
    * beni-voice's TTS endpoint, which passes the request to Conversation.renderSpeech.
    */
   say(text: string): Promise<BodyCommandResult>;
+  /** Silences Beni at once, whatever the robot is saying. */
+  cancelSpeech(): Promise<BodyCommandResult>;
 }
 
 /** Where Beni speaks: on the Mac's speaker, or through the robot's body. */

@@ -67,7 +67,7 @@ export function makeChatBrain(
     parameters: tool.inputSchema,
   }));
   return {
-    answer: async (question, history, onFirstRead): Promise<Answer> => {
+    answer: async (question, history, options = {}): Promise<Answer> => {
       // The history keeps the answers only: what the tools read stays in its own turn.
       const messages: ChatMessage[] = [
         persona,
@@ -89,6 +89,7 @@ export function makeChatBrain(
           [...messages],
           mayCallTools ? chatTools : [],
           reasoningEffort,
+          options.signal,
         );
         if (!reply.ok) {
           return { ok: false, error: reply.error, toolUses };
@@ -108,10 +109,14 @@ export function makeChatBrain(
         }
         messages.push({ role: 'assistant', content: reply.text, toolCalls: reply.toolCalls });
         for (const call of reply.toolCalls) {
+          // A call already sent runs to its end, but none follows once the answer is cancelled.
+          if (options.signal?.aborted === true) {
+            return { ok: false, error: 'the answer was cancelled', toolUses };
+          }
           const plan = computeCallPlan(offered, call);
           if (plan.runs && !hasRead) {
             hasRead = true;
-            onFirstRead?.(plan.target.service);
+            options.onFirstRead?.(plan.target.service);
           }
           const started = clock.now();
           const report = plan.runs ? await runCall(plan.target, plan.args) : plan.report;

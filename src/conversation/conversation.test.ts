@@ -58,11 +58,13 @@ interface Script {
   readonly questions?: readonly string[];
   /** The transcription waits for this promise, to hold a turn in the transcribing phase. */
   readonly transcriptionGate?: Promise<unknown>;
+  /** Each tool call waits for this promise, then records that it ran to its end. */
+  readonly toolGate?: Promise<unknown>;
   /**
-   * The chat model's replies, in turn; an Error makes it throw, as no adapter should. Without one,
-   * it says the last question back.
+   * The chat model's replies, in turn; an Error makes it throw, as no adapter should, and 'held'
+   * keeps the request pending until it is cancelled. Without one, it says the last question back.
    */
-  readonly chatReplies?: readonly (FakeReply | Error)[];
+  readonly chatReplies?: readonly (FakeReply | Error | 'held')[];
   /**
    * What each tool returns, by the name the model calls it, such as
    * twake-dav__get_todays_schedule; by default it finds nothing.
@@ -195,7 +197,20 @@ type FakeStep =
   | { readonly atMs: number; readonly audioMs: number }
   | { readonly atMs: number; readonly error: string }
   /** The presenter quits, as with Ctrl-C, which aborts the request: the voice fails with quitError. */
-  | { readonly atMs: number; readonly quitError: string };
+  | { readonly atMs: number; readonly quitError: string }
+  /** The presenter presses the talk key; the voice goes on unless that cancels its request. */
+  | { readonly atMs: number; readonly pressesTalkKey: true };
+
+/** What a fake voice reaches beyond its audio: the clock, the presenter's keys, its request. */
+interface FakeVoiceSurroundings {
+  readonly clock: FakeClock;
+  /** The presenter quits, as with Ctrl-C. */
+  readonly quitAndForget: () => void;
+  readonly pressTalkKeyAndForget: () => void;
+  readonly isCancelled: () => boolean;
+  /** Records that the voice saw its request cancelled. */
+  readonly recordCancellation: () => void;
+}
 
 /** A playback on the Mac's speaker, which ends once its gate opens, with how it ended. */
 interface FakePlayback {
@@ -216,8 +231,7 @@ const FAKE_MS_PER_BYTE = 5;
 function* speakAsAFakeVoice(
   voice: FakeVoice,
   text: string,
-  clock: FakeClock,
-  quit: () => void,
+  surroundings: FakeVoiceSurroundings,
 ): Generator<SpeechPiece> {
   if (voice.error instanceof Error) {
     throw voice.error;
@@ -231,7 +245,7 @@ function* speakAsAFakeVoice(
     return;
   }
   if (voice.steps !== undefined) {
-    yield* takeFakeSteps(voice.steps, clock, quit);
+    yield* takeFakeSteps(voice.steps, surroundings);
     return;
   }
   const audio = encodeWav(new TextEncoder().encode(text), FAKE_SAMPLE_RATE);
@@ -244,9 +258,9 @@ function* speakAsAFakeVoice(
 /** Gives each step once the clock has moved on to its time, as the voice's reader asks for it. */
 function* takeFakeSteps(
   steps: readonly FakeStep[],
-  clock: FakeClock,
-  quit: () => void,
+  surroundings: FakeVoiceSurroundings,
 ): Generator<SpeechPiece> {
+  const { clock } = surroundings;
   const askedAt = clock.now();
   const audioMs = steps.reduce((total, step) => total + ('audioMs' in step ? step.audioMs : 0), 0);
   const wav = encodeWav(new Uint8Array(audioMs / FAKE_MS_PER_BYTE), FAKE_SAMPLE_RATE);
@@ -254,9 +268,18 @@ function* takeFakeSteps(
   for (const step of steps) {
     clock.advance(askedAt + step.atMs - clock.now());
     if ('quitError' in step) {
-      quit();
+      surroundings.quitAndForget();
       yield { ok: false, error: step.quitError };
       return;
+    }
+    if ('pressesTalkKey' in step) {
+      surroundings.pressTalkKeyAndForget();
+      if (surroundings.isCancelled()) {
+        surroundings.recordCancellation();
+        yield { ok: false, error: 'This operation was aborted' };
+        return;
+      }
+      continue;
     }
     if ('error' in step) {
       yield { ok: false, error: step.error };
@@ -298,6 +321,11 @@ interface RobotScript {
    * to speak.
    */
   readonly quitWhileSaying?: string;
+  /**
+   * The presenter presses the talk key while the robot says this text, whose request to speak
+   * the daemon then never answers.
+   */
+  readonly stopWhileSaying?: string;
 }
 
 interface LogRecord {
@@ -336,6 +364,10 @@ interface Beni {
   readonly timeline: string[];
   readonly shown: TurnEvent[];
   readonly logs: LogRecord[];
+  /** The requests that were cancelled while they were pending, in order. */
+  readonly cancelled: string[];
+  /** The tool calls held by the tool gate that ran to their end, in order. */
+  readonly toolsDone: string[];
 }
 
 function setUp(script: Script = {}): Beni {
@@ -358,6 +390,8 @@ function setUp(script: Script = {}): Beni {
     timeline: [],
     shown: [],
     logs: [],
+    cancelled: [],
+    toolsDone: [],
   };
   const playbacks = [...(script.playbacks ?? [])];
   const speaker: Speaker = {
@@ -368,6 +402,9 @@ function setUp(script: Script = {}): Beni {
         throw playback.startError;
       }
       beni.speaker.push({ startedAtMs: clock.now() });
+      // Like ffplay, which a stop kills once, and whose finish it ends with the failure of a kill.
+      const stopped = Promise.withResolvers<'stopped'>();
+      let isStopped = false;
       return {
         write: (piece: Uint8Array): void => {
           const before = Math.max(0, Buffer.concat(received).length - WAV_HEADER_BYTES);
@@ -386,7 +423,9 @@ function setUp(script: Script = {}): Beni {
           beni.speaker.push('finished');
           beni.played.push(hearText(Buffer.concat(received)));
           clock.advance(script.durations?.playback ?? 0);
-          await playback.gate;
+          if ((await Promise.race([playback.gate, stopped.promise])) === 'stopped') {
+            return { ok: false, error: 'ffplay was killed by signal SIGKILL' };
+          }
           if (playback.quitError !== undefined) {
             await conversation.shutdown();
             return { ok: false, error: playback.quitError };
@@ -395,7 +434,11 @@ function setUp(script: Script = {}): Beni {
           return error === undefined ? { ok: true } : { ok: false, error };
         },
         stop: (): Promise<void> => {
-          beni.speaker.push({ stoppedAtMs: clock.now() });
+          if (!isStopped) {
+            isStopped = true;
+            beni.speaker.push({ stoppedAtMs: clock.now() });
+            stopped.resolve('stopped');
+          }
           return Promise.resolve();
         },
       };
@@ -425,6 +468,13 @@ function setUp(script: Script = {}): Beni {
     lightLeds: (color: string) => ledCommand(`lightLeds ${color}`),
     releaseLeds: () => ledCommand('releaseLeds'),
     turnLedsOff: () => ledCommand('turnLedsOff'),
+    // Like the daemon, which answers once the speech has stopped.
+    cancelSpeech: async (): Promise<BodyCommandResult> => {
+      beni.timeline.push('cancelSpeech');
+      await settle();
+      beni.timeline.push('speech cancelled');
+      return { ok: true };
+    },
     // Like the daemon, refuses a paused robot at once, or else fetches the audio and plays it.
     say: async (text: string): Promise<BodyCommandResult> => {
       beni.timeline.push('say');
@@ -435,6 +485,10 @@ function setUp(script: Script = {}): Beni {
       if (robot.quitWhileSaying === text) {
         await conversation.shutdown();
         return { ok: false, error: 'This operation was aborted' };
+      }
+      if (robot.stopWhileSaying === text) {
+        await conversation.pushToTalk();
+        return new Promise(() => undefined);
       }
       if (robot.fetchesAudio === false) {
         return { ok: true };
@@ -453,7 +507,11 @@ function setUp(script: Script = {}): Beni {
   const questions = [...(script.questions ?? [])];
   const chatReplies = [...(script.chatReplies ?? [])];
   const chatModel: ChatModel = {
-    complete: (messages, tools, reasoningEffort): Promise<ChatReply> => {
+    complete: (messages, tools, reasoningEffort, signal): Promise<ChatReply> => {
+      // Like the API's client, which sends nothing once its request is cancelled.
+      if (signal?.aborted === true) {
+        return Promise.resolve({ ok: false, error: 'the request was cancelled' });
+      }
       beni.chatRequests.push(messages);
       beni.toolsOffered.push(tools.map((tool) => tool.name));
       beni.reasoningEfforts.push(reasoningEffort);
@@ -462,17 +520,30 @@ function setUp(script: Script = {}): Beni {
       if (reply instanceof Error) {
         return Promise.reject(reply);
       }
+      if (reply === 'held') {
+        // Like the API's client, which gives up as soon as its request is cancelled.
+        return new Promise((resolve) => {
+          signal?.addEventListener('abort', () => {
+            beni.cancelled.push('chat model');
+            resolve({ ok: false, error: 'the request was cancelled' });
+          });
+        });
+      }
       return Promise.resolve(reply.ok ? { ...reply, toolCalls: reply.toolCalls ?? [] } : reply);
     },
   };
   const makeToolServer = (server: string, tools: readonly ToolDescription[]): ToolServer => ({
     name: server,
     tools,
-    callTool: (tool, args): Promise<ToolResult> => {
+    callTool: async (tool, args): Promise<ToolResult> => {
       beni.toolCalls.push({ server, tool, args });
       clock.advance(script.durations?.tool ?? 0);
-      return Promise.resolve(
-        script.toolResults?.[computeOfferedName(server, tool)] ?? { ok: true, content: 'Nothing.' },
+      if (script.toolGate !== undefined) {
+        await script.toolGate;
+        beni.toolsDone.push(tool);
+      }
+      return (
+        script.toolResults?.[computeOfferedName(server, tool)] ?? { ok: true, content: 'Nothing.' }
       );
     },
   });
@@ -534,17 +605,31 @@ function setUp(script: Script = {}): Beni {
         const synthesize = (
           text: string,
           language: SessionLanguage,
+          signal?: AbortSignal,
         ): AsyncIterable<SpeechPiece> => {
           beni.voicesAsked.push(voice.name);
           beni.synthesized.push({ text, language });
           clock.advance(voice.durationMs ?? script.durations?.synthesis ?? 0);
-          // shutdown marks the session ended at once, as Ctrl-C does before it aborts requests.
-          const quitAndForget = (): void => {
-            conversation.shutdown().catch((error: unknown) => {
-              expect.unreachable(`shutdown cannot fail: ${String(error)}`);
-            });
-          };
-          return ReadableStream.from(speakAsAFakeVoice(voice, text, clock, quitAndForget));
+          return ReadableStream.from(
+            speakAsAFakeVoice(voice, text, {
+              clock,
+              // shutdown marks the session ended at once, as Ctrl-C does before it aborts requests.
+              quitAndForget: () => {
+                conversation.shutdown().catch((error: unknown) => {
+                  expect.unreachable(`shutdown cannot fail: ${String(error)}`);
+                });
+              },
+              pressTalkKeyAndForget: () => {
+                conversation.pushToTalk().catch((error: unknown) => {
+                  expect.unreachable(`the talk key cannot fail: ${String(error)}`);
+                });
+              },
+              isCancelled: () => signal?.aborted === true,
+              recordCancellation: () => {
+                beni.cancelled.push(voice.name);
+              },
+            }),
+          );
         };
         const warmth = voice.keepWarm;
         if (warmth === undefined) {
@@ -588,6 +673,15 @@ function setUp(script: Script = {}): Beni {
 async function askAQuestion(beni: Beni): Promise<void> {
   await beni.conversation.pushToTalk();
   await beni.conversation.pushToTalk();
+}
+
+/** Asks a question, then presses the talk key once each fake has gone on as far as it can. */
+async function askThenStop(beni: Beni): Promise<void> {
+  await beni.conversation.pushToTalk();
+  const answering = beni.conversation.pushToTalk();
+  await settle();
+  await beni.conversation.pushToTalk();
+  await answering;
 }
 
 function problemsOf(beni: Beni): TurnEvent[] {
@@ -2000,6 +2094,24 @@ describe('quitting during an answer', () => {
     expect(beni.logs).toContainEqual(QUIT_TURN);
   });
 
+  it("cancels the language model's request under way, and ends the turn as a quit", async () => {
+    const beni = setUp({ chatReplies: ['held'] });
+    await beni.conversation.pushToTalk();
+    const answering = beni.conversation.pushToTalk();
+    await settle();
+
+    await beni.conversation.shutdown();
+    await answering;
+
+    expect(beni.cancelled).toEqual(['chat model']);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_quit',
+      fields: { during: 'thinking' },
+    });
+  });
+
   it('shows nothing of a transcription that the quit aborted, and lets the exit wait for the turn', async () => {
     const transcribing = Promise.withResolvers<undefined>();
     const beni = setUp({
@@ -2028,6 +2140,331 @@ describe('quitting during an answer', () => {
       event: 'turn_quit',
       fields: { during: 'transcribing' },
     });
+  });
+});
+
+describe('stopping a turn with the talk key', () => {
+  it('silences Beni at once as it speaks, cancels the voice, and says that the turn stopped', async () => {
+    const beni = setUp({
+      transcription: { ok: true, text: 'Raconte-moi une histoire.' },
+      chatReplies: [{ ok: true, text: 'Il était une fois un robot.' }],
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 300 },
+            { atMs: 600, pressesTalkKey: true },
+            { atMs: 700, audioMs: 300 },
+          ],
+        },
+        { name: 'say' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      { audioMs: 300, atMs: 100 },
+      { stoppedAtMs: 600 },
+    ]);
+    expect(beni.cancelled).toEqual(['gradium']);
+    expect(beni.voicesAsked).toEqual(['gradium']);
+    expect(linesOf(beni)).toEqual([
+      { type: 'heard', text: 'Raconte-moi une histoire.' },
+      { type: 'answer', text: 'Il était une fois un robot.' },
+      { type: 'stopped' },
+    ]);
+    expect(timingsOf(beni)).toBeNull();
+    expect(phasesOf(beni).slice(-2)).toEqual(['speaking', 'idle']);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'speaking' },
+    });
+    expect(beni.logs.map((log) => log.event)).not.toContain('voice_cut');
+    expect(beni.logs.map((log) => log.event)).not.toContain('turn');
+  });
+
+  it('silences the end of the answer, which the voice has given whole', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({ playbacks: [{ gate: playing.promise }] });
+
+    await askThenStop(beni);
+
+    expect(beni.speaker.at(-1)).toEqual({ stoppedAtMs: 0 });
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+  });
+
+  it('keeps the answer in the history once Beni has begun to say it, and only then', async () => {
+    const phrase = Promise.withResolvers<undefined>();
+    const story = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      questions: ["Qu'est-ce que j'ai à l'agenda ?", 'Raconte-moi une histoire.', 'Et ensuite ?'],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+        { ok: true, text: 'Il était une fois un robot.' },
+        { ok: true, text: 'Il parla.' },
+      ],
+      playbacks: [{ gate: phrase.promise }, { gate: story.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    // Stopped while Beni says the phrase, once the brain has answered, then while it says the
+    // story.
+    await askThenStop(beni);
+    await askThenStop(beni);
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests.at(-1)).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: 'Raconte-moi une histoire.' },
+      { role: 'assistant', content: 'Il était une fois un robot.', toolCalls: [] },
+      { role: 'user', content: 'Et ensuite ?' },
+    ]);
+  });
+
+  it("cancels the language model's request while Beni thinks, and says nothing", async () => {
+    const beni = setUp({ chatReplies: ['held'] });
+
+    await askThenStop(beni);
+
+    expect(beni.cancelled).toEqual(['chat model']);
+    expect(beni.voicesAsked).toEqual([]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'stopped']);
+    expect(phasesOf(beni).slice(-2)).toEqual(['thinking', 'idle']);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'thinking' },
+    });
+  });
+
+  it('ends the turn at once during a tool call, which runs to its end unheeded, and sends no other', async () => {
+    const tool = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text: '',
+          toolCalls: [
+            { id: 'call-1', name: 'twake-dav__get_todays_schedule', arguments: '{}' },
+            { id: 'call-2', name: 'twake-mail__list_mailboxes', arguments: '{}' },
+          ],
+        },
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      toolGate: tool.promise,
+    });
+
+    await askThenStop(beni);
+    const endedBeforeTheTool = phasesOf(beni).at(-1) === 'idle';
+    tool.resolve(undefined);
+    await settle();
+
+    expect(endedBeforeTheTool).toBe(true);
+    expect(beni.toolsDone).toEqual(['get_todays_schedule']);
+    expect(beni.toolCalls.map(({ tool: name }) => name)).toEqual(['get_todays_schedule']);
+    expect(beni.chatRequests).toHaveLength(1);
+    expect(beni.voicesAsked).toEqual([]);
+    expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'stopped']);
+  });
+
+  it('ends the turn at once during the transcription, whose result goes unheeded', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({ transcriptionGate: transcription.promise });
+
+    await askThenStop(beni);
+    const endedBeforeTheTranscription = phasesOf(beni).at(-1) === 'idle';
+    transcription.resolve(undefined);
+    await settle();
+
+    expect(endedBeforeTheTranscription).toBe(true);
+    expect(beni.chatRequests).toEqual([]);
+    expect(linesOf(beni)).toEqual([{ type: 'stopped' }]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'transcribing' },
+    });
+  });
+
+  it('silences the phrase that Beni says while it reads Twake, and the answer never comes', async () => {
+    const phrase = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      playbacks: [{ gate: phrase.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askThenStop(beni);
+
+    expect(beni.played).toEqual(['Je regarde votre agenda.']);
+    expect(beni.speaker.at(-1)).toEqual({ stoppedAtMs: 0 });
+    expect(linesOf(beni).map((event) => event.type)).toEqual([
+      'heard',
+      'acknowledgement',
+      'stopped',
+    ]);
+    expect(beni.logs.map((log) => log.event)).not.toContain('acknowledgement_failed');
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'thinking' },
+    });
+  });
+
+  it("cancels the robot's speech, then turns its LEDs off, without waiting for the daemon's answer", async () => {
+    const beni = setUp({
+      output: 'robot',
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
+      chatReplies: [
+        { ok: true, text: 'Il était une fois un robot.' },
+        { ok: true, text: 'Il parla.' },
+      ],
+      robot: { stopWhileSaying: 'Il était une fois un robot.' },
+    });
+
+    await askAQuestion(beni);
+    const stoppedTurn = speakingTimelineOf(beni);
+    await askAQuestion(beni);
+
+    expect(stoppedTurn).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).map((event) => event.type)).toEqual([
+      'heard',
+      'answer',
+      'stopped',
+      'heard',
+      'answer',
+    ]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'speaking' },
+    });
+    // The next press listened, and the brain read the stopped answer back.
+    expect(beni.said).toEqual(['Il était une fois un robot.', 'Il parla.']);
+    expect(beni.chatRequests.at(-1)).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: 'Raconte-moi une histoire.' },
+      { role: 'assistant', content: 'Il était une fois un robot.', toolCalls: [] },
+      { role: 'user', content: 'Et ensuite ?' },
+    ]);
+  });
+
+  it("cancels the robot's phrase, and leaves its LEDs off rather than amber", async () => {
+    const beni = setUp({
+      output: 'robot',
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      robot: { stopWhileSaying: 'Je regarde votre agenda.' },
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(beni.said).toEqual(['Je regarde votre agenda.']);
+    expect(beni.logs.map((log) => log.event)).not.toContain('acknowledgement_failed');
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'thinking' },
+    });
+  });
+
+  it('asks the robot to cancel nothing while Beni only thinks, and turns its LEDs off', async () => {
+    const beni = setUp({ output: 'robot', chatReplies: ['held'] });
+
+    await askThenStop(beni);
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'thinking' },
+    });
+  });
+
+  it('asks the robot to cancel nothing during the transcription, and turns its LEDs off', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({ output: 'robot', transcriptionGate: transcription.promise });
+
+    await askThenStop(beni);
+    transcription.resolve(undefined);
+    await settle();
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase transcribing'))).toEqual([
+      'phase transcribing',
+      'lightLeds amber',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni)).toEqual([{ type: 'stopped' }]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_stopped',
+      fields: { during: 'transcribing' },
+    });
+  });
+
+  it('listens at the next press of the talk key', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 300 },
+            { atMs: 600, pressesTalkKey: true },
+          ],
+        },
+      ],
+    });
+    await askAQuestion(beni);
+
+    await beni.conversation.pushToTalk();
+
+    expect(beni.microphone).toEqual(['start', 'stop', 'start']);
+    expect(phasesOf(beni).slice(-2)).toEqual(['opening', 'listening']);
   });
 });
 
