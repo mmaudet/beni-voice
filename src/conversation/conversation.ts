@@ -22,6 +22,7 @@ import type {
   Stage,
   Synthesis,
   SynthesisAttempt,
+  TextLength,
   ToolUse,
   Transcriber,
   TurnEvent,
@@ -69,6 +70,8 @@ interface Thought {
   readonly outcome: Outcome;
   readonly thinkingMs: number | null;
   readonly toolUses: readonly ToolUse[];
+  /** How much of the model's answer Beni leaves out, or null when it says all of it. */
+  readonly leftOut: TextLength | null;
 }
 
 /** The audio of the first voice of the chain that could speak the text, if any. */
@@ -302,6 +305,7 @@ export class Conversation {
           outcome: 'not-understood',
           thinkingMs: null,
           toolUses: [],
+          leftOut: null,
         };
     if (this.#hasQuit()) {
       this.#logTheQuit();
@@ -377,10 +381,17 @@ export class Conversation {
         outcome: 'apologized',
         thinkingMs,
         toolUses,
+        leftOut: null,
       };
     }
     this.#history.push({ question, answer: answer.text });
-    return { text: answer.text, outcome: 'answered', thinkingMs, toolUses };
+    return {
+      text: answer.text,
+      outcome: 'answered',
+      thinkingMs,
+      toolUses,
+      leftOut: answer.leftOut,
+    };
   }
 
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */

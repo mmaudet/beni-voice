@@ -641,6 +641,229 @@ describe('an answer', () => {
   });
 });
 
+describe('what Beni says of a long answer', () => {
+  it('is its first three sentences', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul. ' +
+            'Le troisième vient de Sophie. Le dernier vient de Thomas.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul.',
+    ]);
+  });
+
+  it('is its whole sentences that fit in 200 characters', async () => {
+    // 74, 71 and 68 characters: the third sentence would end at the 215th.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter. ' +
+            'Pensez à relire le compte rendu de la semaine dernière avant d’y aller. ' +
+            'Ensuite, vous retrouvez l’équipe produit pour la revue du trimestre.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter. ' +
+        'Pensez à relire le compte rendu de la semaine dernière avant d’y aller.',
+    ]);
+  });
+
+  it('keeps a sentence that ends exactly at the 200th character', async () => {
+    const said =
+      'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter. Pensez à ' +
+      'relire le compte rendu de la semaine dernière avant d’y aller, et à avertir Claire si ' +
+      'vous arrivez en retard demain.';
+    const beni = setUp({
+      chatReplies: [{ ok: true, text: `${said} Ensuite, vous déjeunez avec l’équipe produit.` }],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([said]);
+  });
+
+  it('is the same through the robot, whose daemon fetches what Beni says', async () => {
+    const beni = setUp({
+      output: 'robot',
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul. ' +
+            'Le troisième vient de Sophie. Le dernier vient de Thomas.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    const said =
+      'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul.';
+    expect(beni.said).toEqual([said]);
+    expect(beni.played).toEqual([said]);
+  });
+
+  it('is said on one line, even when the model breaks its lines', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ok: true, text: 'Vous avez deux réunions aujourd’hui.\nLa première est à dix heures.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez deux réunions aujourd’hui. La première est à dix heures.',
+    ]);
+  });
+
+  it('leaves out a last sentence left unfinished, as the token cap leaves it', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ok: true, text: 'Vous avez deux réunions aujourd’hui. La première commence à dix' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Vous avez deux réunions aujourd’hui.']);
+  });
+
+  it('counts no sentence end after a title, nor at an ellipsis before a lowercase word', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Bonjour ! Vous avez un mail de M. Dupont. Il parle du budget… et de la réunion de ' +
+            'demain. Souhaitez-vous que je le résume ?',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Bonjour ! Vous avez un mail de M. Dupont. Il parle du budget… et de la réunion de demain.',
+    ]);
+  });
+
+  it('counts no sentence end after an initial or after "MM."', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez un mail de John F. Kennedy. Il parle du budget. MM. Dupont et Martin sont ' +
+            'en copie. Ils attendent votre réponse.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez un mail de John F. Kennedy. Il parle du budget. MM. Dupont et Martin sont en copie.',
+    ]);
+  });
+
+  it('counts a sentence that opens with a digit or a quote', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez trois rendez-vous aujourd’hui. 10 personnes viennent au premier. ' +
+            '« Pensez au budget », écrit Claire. Le dernier est à seize heures.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez trois rendez-vous aujourd’hui. 10 personnes viennent au premier. ' +
+        '« Pensez au budget », écrit Claire.',
+    ]);
+  });
+
+  it('keeps a last sentence that ends inside spaced French quotes', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ok: true, text: 'Vous avez un mail de Claire. Elle écrit : « On se voit demain. »' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez un mail de Claire. Elle écrit : « On se voit demain. »',
+    ]);
+  });
+
+  it('is what the terminal shows, and what the next question is asked in the light of', async () => {
+    const beni = setUp({
+      questions: ["Est-ce que j'ai des mails non lus ?", 'Et les autres ?'],
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul. ' +
+            'Le troisième vient de Sophie.',
+        },
+        { ok: true, text: 'Le troisième vient de Sophie.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    const said =
+      'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul.';
+    expect(beni.shown).toContainEqual({ type: 'answer', text: said });
+    expect(beni.chatRequests[1]).toContainEqual({
+      role: 'assistant',
+      content: said,
+      toolCalls: [],
+    });
+  });
+
+  it('is shortened the same way in an English session', async () => {
+    const beni = setUp({
+      language: 'en',
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'You have four unread emails. The first is from Claire. The second is from Paul. ' +
+            'The third is from Sophie.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'You have four unread emails. The first is from Claire. The second is from Paul.',
+    ]);
+  });
+});
+
 describe('the tools of the Twake services', () => {
   it('are offered to the model when they are allowed and their server says they only read', async () => {
     const beni = setUp();
