@@ -59,10 +59,10 @@ interface Script {
   /** The transcription waits for this promise, to hold a turn in the transcribing phase. */
   readonly transcriptionGate?: Promise<unknown>;
   /**
-   * The chat model's replies, in turn; an Error makes it throw, as no adapter should. Without one,
-   * it says the last question back.
+   * The chat model's replies, in turn; an Error makes it throw, as no adapter should, and 'held'
+   * keeps the request pending until it is cancelled. Without one, it says the last question back.
    */
-  readonly chatReplies?: readonly (FakeReply | Error)[];
+  readonly chatReplies?: readonly (FakeReply | Error | 'held')[];
   /**
    * What each tool returns, by the name the model calls it, such as
    * twake-dav__get_todays_schedule; by default it finds nothing.
@@ -336,6 +336,8 @@ interface Beni {
   readonly timeline: string[];
   readonly shown: TurnEvent[];
   readonly logs: LogRecord[];
+  /** The requests that were cancelled while they were pending, in order. */
+  readonly cancelled: string[];
 }
 
 function setUp(script: Script = {}): Beni {
@@ -358,6 +360,7 @@ function setUp(script: Script = {}): Beni {
     timeline: [],
     shown: [],
     logs: [],
+    cancelled: [],
   };
   const playbacks = [...(script.playbacks ?? [])];
   const speaker: Speaker = {
@@ -453,7 +456,7 @@ function setUp(script: Script = {}): Beni {
   const questions = [...(script.questions ?? [])];
   const chatReplies = [...(script.chatReplies ?? [])];
   const chatModel: ChatModel = {
-    complete: (messages, tools, reasoningEffort): Promise<ChatReply> => {
+    complete: (messages, tools, reasoningEffort, signal): Promise<ChatReply> => {
       beni.chatRequests.push(messages);
       beni.toolsOffered.push(tools.map((tool) => tool.name));
       beni.reasoningEfforts.push(reasoningEffort);
@@ -461,6 +464,15 @@ function setUp(script: Script = {}): Beni {
       const reply = chatReplies.shift() ?? { ok: true, text: messages.at(-1)?.content ?? '' };
       if (reply instanceof Error) {
         return Promise.reject(reply);
+      }
+      if (reply === 'held') {
+        // Like the API's client, which gives up as soon as its request is cancelled.
+        return new Promise((resolve) => {
+          signal?.addEventListener('abort', () => {
+            beni.cancelled.push('chat model');
+            resolve({ ok: false, error: 'the request was cancelled' });
+          });
+        });
       }
       return Promise.resolve(reply.ok ? { ...reply, toolCalls: reply.toolCalls ?? [] } : reply);
     },
@@ -1998,6 +2010,24 @@ describe('quitting during an answer', () => {
     expect(problemsOf(beni)).toEqual([]);
     expect(beni.logs.map((log) => log.event)).not.toContain('voice_cut');
     expect(beni.logs).toContainEqual(QUIT_TURN);
+  });
+
+  it("cancels the language model's request under way, and ends the turn as a quit", async () => {
+    const beni = setUp({ chatReplies: ['held'] });
+    await beni.conversation.pushToTalk();
+    const answering = beni.conversation.pushToTalk();
+    await settle();
+
+    await beni.conversation.shutdown();
+    await answering;
+
+    expect(beni.cancelled).toEqual(['chat model']);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_quit',
+      fields: { during: 'thinking' },
+    });
   });
 
   it('shows nothing of a transcription that the quit aborted, and lets the exit wait for the turn', async () => {

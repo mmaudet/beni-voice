@@ -7,16 +7,18 @@ import type { SpeechPiece, Synthesis, VoiceProvider } from './ports.ts';
 export const NO_AUDIO = 'gave no audio';
 
 /**
- * Asks the voice for the text's audio. A voice that throws breaks its contract: its throw ends its
- * pieces as a failure, so that the next voice still gets its turn.
+ * Asks the voice for the text's audio, until the signal, if given, aborts the request. A voice that
+ * throws breaks its contract: its throw ends its pieces as a failure, so that the next voice still
+ * gets its turn.
  */
 export async function* askForSpeech(
   voice: VoiceProvider,
   text: string,
   language: SessionLanguage,
+  signal?: AbortSignal,
 ): AsyncGenerator<SpeechPiece> {
   try {
-    yield* voice.synthesize(text, language);
+    yield* voice.synthesize(text, language, signal);
   } catch (error: unknown) {
     yield { ok: false, error: describeError(error) };
   }

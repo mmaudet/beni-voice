@@ -234,6 +234,16 @@ describe('a chat model behind an OpenAI-compatible API', () => {
     expect(reply).toEqual({ ok: false, error: 'the model did not answer within 0.2 s' });
   });
 
+  it('stops waiting for the model as soon as its request is cancelled', async () => {
+    const api = await startFakeHttpServer('no answer');
+    const cancellation = new AbortController();
+
+    const reply = makeModel(api).complete(QUESTION, [], 'none', cancellation.signal);
+    cancellation.abort();
+
+    expect(await reply).toEqual({ ok: false, error: 'the request was cancelled' });
+  });
+
   it('reports an answer without text', async () => {
     const api = await startFakeHttpServer({ status: 200, body: { choices: [] } });
 

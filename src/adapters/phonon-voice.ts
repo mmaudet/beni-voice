@@ -7,6 +7,7 @@ import type { SpeechPiece, VoiceProvider, Warmth } from '../conversation/ports.t
 import { gatherSpeech } from '../conversation/speech.ts';
 import { isRecord } from '../json.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl } from './http.ts';
+import { makeRequestSignal } from './abort-signals.ts';
 import { fetchSpeechPieces, type SpeechLimits } from './speech-stream.ts';
 
 export interface PhononVoiceOptions {
@@ -42,7 +43,11 @@ export interface PhononVoice extends VoiceProvider {
  */
 export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
   const endpoint = makeServiceUrl(options.url, 'audio/speech');
-  const fetchPieces = (text: string, limits: SpeechLimits): AsyncIterable<SpeechPiece> =>
+  const fetchPieces = (
+    text: string,
+    limits: SpeechLimits,
+    signal?: AbortSignal,
+  ): AsyncIterable<SpeechPiece> =>
     fetchSpeechPieces(
       endpoint,
       {
@@ -50,17 +55,26 @@ export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ input: text, voice: options.voices.fr, response_format: 'wav' }),
       },
-      { service: 'Phonon', limits, findRefusalReason, signal: options.signal },
+      {
+        service: 'Phonon',
+        limits,
+        findRefusalReason,
+        signal: makeRequestSignal(options.signal, signal),
+      },
     );
   return {
     name: 'phonon',
-    async *synthesize(text: string, language: SessionLanguage): AsyncGenerator<SpeechPiece> {
+    async *synthesize(
+      text: string,
+      language: SessionLanguage,
+      signal?: AbortSignal,
+    ): AsyncGenerator<SpeechPiece> {
       const problem = findLanguageProblem(language);
       if (problem !== null) {
         yield { ok: false, error: `Phonon is off, as ${problem}` };
         return;
       }
-      yield* fetchPieces(text, options.limits);
+      yield* fetchPieces(text, options.limits, signal);
     },
     keepWarm: async (): Promise<Warmth> => {
       const limits = { ...options.limits, wholeLimitMs: WARM_UP_WHOLE_LIMIT_MS };

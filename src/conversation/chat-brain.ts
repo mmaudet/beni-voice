@@ -89,6 +89,7 @@ export function makeChatBrain(
           [...messages],
           mayCallTools ? chatTools : [],
           reasoningEffort,
+          options.signal,
         );
         if (!reply.ok) {
           return { ok: false, error: reply.error, toolUses };

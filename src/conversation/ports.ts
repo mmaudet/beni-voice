@@ -122,11 +122,15 @@ export type ReasoningEffort = 'low' | 'none';
 
 /** A language model to chat with, such as Qwen behind an OpenAI-compatible API. */
 export interface ChatModel {
-  /** Returns the assistant's next message after these ones, which may call the tools offered. */
+  /**
+   * Returns the assistant's next message after these ones, which may call the tools offered, or
+   * a failure at once when the signal aborts the request.
+   */
   complete(
     messages: readonly ChatMessage[],
     tools: readonly ChatTool[],
     reasoningEffort: ReasoningEffort,
+    signal?: AbortSignal,
   ): Promise<ChatReply>;
 }
 
@@ -200,6 +204,8 @@ export type FirstReadListener = (service: ReadService) => void;
 export interface AnswerOptions {
   /** Told before the first call that the brain runs, never for a call that it refuses. */
   readonly onFirstRead?: FirstReadListener;
+  /** Aborts the brain's requests to the model, as when the turn that asked is over. */
+  readonly signal?: AbortSignal;
 }
 
 /** What answers the presenter's questions, text in and text out, in the session's language. */
@@ -219,8 +225,15 @@ export type SpeechPiece =
 
 export interface VoiceProvider {
   readonly name: string;
-  /** Gives the text's WAV in pieces, in order, as they come. */
-  synthesize(text: string, language: SessionLanguage): AsyncIterable<SpeechPiece>;
+  /**
+   * Gives the text's WAV in pieces, in order, as they come. The signal, if given, aborts the
+   * request, which ends the pieces with a failure.
+   */
+  synthesize(
+    text: string,
+    language: SessionLanguage,
+    signal?: AbortSignal,
+  ): AsyncIterable<SpeechPiece>;
   /**
    * Asks the voice's service to stay fast for the next answer, as a server that runs on the Mac
    * slows down once idle. A voice with nothing to warm, such as a cloud API, has none.

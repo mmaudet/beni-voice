@@ -2,6 +2,7 @@ import type { SessionLanguage, VoicesByLanguage } from '../conversation/language
 import type { SpeechPiece, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import { makeServiceUrl } from './http.ts';
+import { makeRequestSignal } from './abort-signals.ts';
 import { fetchSpeechPieces, type SpeechLimits } from './speech-stream.ts';
 
 /** The model that the documentation of Gradium's speech endpoint gives as its default. */
@@ -30,7 +31,11 @@ export function makeGradiumVoice(options: GradiumVoiceOptions): VoiceProvider {
   const endpoint = makeServiceUrl(options.url, 'speech/tts');
   return {
     name: 'gradium',
-    synthesize: (text: string, language: SessionLanguage): AsyncIterable<SpeechPiece> =>
+    synthesize: (
+      text: string,
+      language: SessionLanguage,
+      signal?: AbortSignal,
+    ): AsyncIterable<SpeechPiece> =>
       fetchSpeechPieces(
         endpoint,
         {
@@ -48,7 +53,7 @@ export function makeGradiumVoice(options: GradiumVoiceOptions): VoiceProvider {
           service: 'Gradium',
           limits: options.limits,
           findRefusalReason: (body) => findRefusalReason(body, options.apiKey),
-          signal: options.signal,
+          signal: makeRequestSignal(options.signal, signal),
         },
       ),
   };

@@ -152,6 +152,11 @@ interface RobotSaying {
 /** Why the robot may not speak once the presenter has quit, which nothing reports. */
 const PRESENTER_HAS_QUIT: BodyCommandResult = { ok: false, error: 'the presenter quit' };
 
+/** A turn of the conversation: its cancellation aborts its requests to the model and the voices. */
+interface Turn {
+  readonly cancellation: AbortController;
+}
+
 /** When Beni began to say the phrase it says while the brain reads Twake, or why it could not. */
 type Acknowledged =
   | { readonly ok: true; readonly startedAt: number }
@@ -168,6 +173,8 @@ export class Conversation {
   #quitDuring: Phase | null = null;
   /** The turn under way, or the last one: the exit lets it end as a quit. */
   #turnUnderWay: Promise<void> = Promise.resolve();
+  /** The turn under way, or the last one; before the first, one that nothing asked for yet. */
+  #turn: Turn = { cancellation: new AbortController() };
   #robotUtterance: RobotUtterance | null = null;
   /** The robot's LED changes, in order. Only its speech and the exit wait for them. */
   #ledChanges: Promise<void> = Promise.resolve();
@@ -205,6 +212,7 @@ export class Conversation {
   async shutdown(): Promise<void> {
     this.#closed = true;
     this.#quitDuring = this.#phase;
+    this.#turn.cancellation.abort();
     const recording = this.#recording;
     this.#recording = null;
     await recording?.discard();
@@ -347,6 +355,7 @@ export class Conversation {
       return;
     }
     this.#recording = null;
+    this.#turn = { cancellation: new AbortController() };
     const endOfQuestion = this.#ports.clock.now();
     this.#enter('transcribing');
     const heard = await this.#transcribe(recording);
@@ -468,7 +477,10 @@ export class Conversation {
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
   async #askTheBrain(question: string, onFirstRead: FirstReadListener): Promise<Answer> {
     try {
-      return await this.#ports.brain.answer(question, this.#history, { onFirstRead });
+      return await this.#ports.brain.answer(question, this.#history, {
+        onFirstRead,
+        signal: this.#turn.cancellation.signal,
+      });
     } catch (error: unknown) {
       return { ok: false, error: describeError(error), toolUses: [] };
     }
@@ -652,7 +664,8 @@ export class Conversation {
   ): Promise<StreamEnd> {
     const waiting: Uint8Array[] = [];
     let firstAudioAt: number | null = null;
-    for await (const piece of askForSpeech(voice, text, this.#settings.language)) {
+    const { signal } = this.#turn.cancellation;
+    for await (const piece of askForSpeech(voice, text, this.#settings.language, signal)) {
       if (!piece.ok) {
         return firstAudioAt === null
           ? { kind: 'failed', error: piece.error }
@@ -796,7 +809,8 @@ export class Conversation {
     const attempts: SynthesisAttempt[] = [];
     for (const voice of this.#ports.voices) {
       const started = this.#ports.clock.now();
-      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language));
+      const { signal } = this.#turn.cancellation;
+      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language, signal));
       const durationMs = computeDurationMs(started, this.#ports.clock.now());
       attempts.push({ voice: voice.name, durationMs, outcome: speech.ok ? 'spoke' : 'failed' });
       if (speech.ok) {

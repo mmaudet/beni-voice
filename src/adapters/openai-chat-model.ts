@@ -1,4 +1,4 @@
-import { APIConnectionTimeoutError, APIError, OpenAI } from 'openai';
+import { APIConnectionTimeoutError, APIError, APIUserAbortError, OpenAI } from 'openai';
 import type {
   ChatCompletionMessageParam,
   ChatCompletionTool,
@@ -66,17 +66,20 @@ export function makeOpenAiChatModel(settings: OpenAiChatModelSettings): OpenAiCh
     maxRetries: 0,
   });
   return {
-    complete: async (messages, tools, reasoningEffort): Promise<ChatReply> => {
+    complete: async (messages, tools, reasoningEffort, signal): Promise<ChatReply> => {
       try {
-        const completion = await client.chat.completions.create({
-          model: settings.model,
-          messages: messages.map(toMessageParam),
-          // An empty list of tools is not valid for every OpenAI-compatible API.
-          ...(tools.length === 0 ? {} : { tools: tools.map(toToolParam) }),
-          reasoning_effort: reasoningEffort,
-          max_completion_tokens: MAX_COMPLETION_TOKENS[reasoningEffort],
-          temperature: TEMPERATURE,
-        });
+        const completion = await client.chat.completions.create(
+          {
+            model: settings.model,
+            messages: messages.map(toMessageParam),
+            // An empty list of tools is not valid for every OpenAI-compatible API.
+            ...(tools.length === 0 ? {} : { tools: tools.map(toToolParam) }),
+            reasoning_effort: reasoningEffort,
+            max_completion_tokens: MAX_COMPLETION_TOKENS[reasoningEffort],
+            temperature: TEMPERATURE,
+          },
+          { signal },
+        );
         const message = completion.choices[0]?.message;
         const toolCalls = (message?.tool_calls ?? []).flatMap((call) =>
           call.type === 'function'
@@ -156,6 +159,9 @@ function fetchWithSentHeadersOnly(
 function describeApiError(error: unknown, timeoutMs: number): string {
   if (error instanceof APIConnectionTimeoutError) {
     return `the model ${describeTimeout(timeoutMs)}`;
+  }
+  if (error instanceof APIUserAbortError) {
+    return 'the request was cancelled';
   }
   const message = error instanceof APIError ? error.message : describeError(error);
   return message
