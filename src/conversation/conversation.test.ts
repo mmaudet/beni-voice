@@ -80,6 +80,8 @@ interface Script {
   readonly toolResults?: Readonly<Record<string, ToolResult>>;
   /** How many rounds of tool calls a turn may take; 3 by default. */
   readonly maxToolRounds?: number;
+  /** How many of the session's last exchanges the model gets with each question; 10 by default. */
+  readonly historyExchanges?: number;
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
@@ -717,7 +719,7 @@ function setUp(script: Script = {}): Beni {
         },
       },
     },
-    { language: script.language ?? 'fr' },
+    { language: script.language ?? 'fr', historyExchanges: script.historyExchanges ?? 10 },
   );
   return { ...beni, conversation };
 }
@@ -748,6 +750,11 @@ function timingsOf(beni: Beni): TurnTimings | null {
 /** The timeline from the moment Beni starts speaking. */
 function speakingTimelineOf(beni: Beni): string[] {
   return beni.timeline.slice(beni.timeline.indexOf('phase speaking'));
+}
+
+/** The questions and answers that a request to the chat model carries after the persona. */
+function dialogueOf(request: readonly ChatMessage[]): string[] {
+  return request.slice(1).map(({ content }) => content);
 }
 
 describe('an answer', () => {
@@ -820,6 +827,98 @@ describe('an answer', () => {
     await askAQuestion(beni);
 
     expect(beni.reasoningEfforts).toEqual(['low', 'none', 'low']);
+  });
+});
+
+describe('the history of the session', () => {
+  it('keeps only the last exchanges that the setting allows, the oldest dropped first', async () => {
+    const beni = setUp({
+      historyExchanges: 2,
+      questions: [
+        'Première question.',
+        'Deuxième question.',
+        'Troisième question.',
+        'Quatrième question.',
+      ],
+      chatReplies: [
+        { ok: true, text: 'Première réponse.' },
+        { ok: true, text: 'Deuxième réponse.' },
+        { ok: true, text: 'Troisième réponse.' },
+        { ok: true, text: 'Quatrième réponse.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests.map(dialogueOf)).toEqual([
+      ['Première question.'],
+      ['Première question.', 'Première réponse.', 'Deuxième question.'],
+      [
+        'Première question.',
+        'Première réponse.',
+        'Deuxième question.',
+        'Deuxième réponse.',
+        'Troisième question.',
+      ],
+      [
+        'Deuxième question.',
+        'Deuxième réponse.',
+        'Troisième question.',
+        'Troisième réponse.',
+        'Quatrième question.',
+      ],
+    ]);
+  });
+
+  it('is empty when the setting is 0, so that each question is asked alone', async () => {
+    const beni = setUp({
+      historyExchanges: 0,
+      questions: ["Je m'appelle Camille.", 'Comment je m’appelle ?'],
+      chatReplies: [
+        { ok: true, text: 'Enchanté, Camille.' },
+        { ok: true, text: 'Je ne sais pas.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests.map(dialogueOf)).toEqual([
+      ["Je m'appelle Camille."],
+      ['Comment je m’appelle ?'],
+    ]);
+    expect(beni.played).toEqual(['Enchanté, Camille.', 'Je ne sais pas.']);
+  });
+
+  it('counts a turn stopped as Beni says its answer as an exchange, and one stopped before as none', async () => {
+    const story = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      historyExchanges: 1,
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?', 'Et après ?', 'Et la fin ?'],
+      chatReplies: [
+        { ok: true, text: 'Il était une fois un robot.' },
+        'held',
+        { ok: true, text: 'Il parla.' },
+        { ok: true, text: 'Il se tut.' },
+      ],
+      playbacks: [{ gate: story.promise }],
+    });
+
+    // Stopped as Beni says the story, then as the model thinks.
+    await askThenStop(beni);
+    await askThenStop(beni);
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests.map(dialogueOf)).toEqual([
+      ['Raconte-moi une histoire.'],
+      ['Raconte-moi une histoire.', 'Il était une fois un robot.', 'Et ensuite ?'],
+      ['Raconte-moi une histoire.', 'Il était une fois un robot.', 'Et après ?'],
+      ['Et après ?', 'Il parla.', 'Et la fin ?'],
+    ]);
   });
 });
 

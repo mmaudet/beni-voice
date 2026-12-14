@@ -222,7 +222,7 @@ export interface AnswerOptions {
 
 /** What answers the presenter's questions, text in and text out, in the session's language. */
 export interface Brain {
-  /** Answers a question, in the light of the session's earlier exchanges, oldest first. */
+  /** Answers a question, in the light of the session's last exchanges, oldest first. */
   answer(question: string, history: readonly Exchange[], options?: AnswerOptions): Promise<Answer>;
   /**
    * Reads what its tools would read slowly after a pause, and drops it, so that the next answer

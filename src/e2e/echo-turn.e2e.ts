@@ -106,7 +106,7 @@ describe.each(QUESTIONS)(
             },
             logger: logs.logger,
           },
-          { language },
+          { language, historyExchanges: config.history.exchanges },
         );
 
         await conversation.pushToTalk();
@@ -159,7 +159,7 @@ describe('a turn of silence in a French session, through the real transcription 
           },
           logger: makeCapturedLogs().logger,
         },
-        { language: 'fr' },
+        { language: 'fr', historyExchanges: config.history.exchanges },
       );
 
       await conversation.pushToTalk();

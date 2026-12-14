@@ -496,7 +496,7 @@ async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> 
         },
         logger: logs.logger,
       },
-      { language: 'fr' },
+      { language: 'fr', historyExchanges: config.history.exchanges },
     );
     const tts = await startTtsEndpoint({
       port: ttsPort,

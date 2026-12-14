@@ -180,7 +180,7 @@ async function fetchAnsweredSession(
         },
         logger: logs.logger,
       },
-      { language },
+      { language, historyExchanges: config.history.exchanges },
     );
     let unasked = questions.length;
     while (unasked > 0) {

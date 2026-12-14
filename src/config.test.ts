@@ -19,6 +19,7 @@ const BASE_FILE = {
     say: { fr: 'Thomas', en: 'Samantha' },
   },
   tools: { maxRounds: 3, timeoutMs: 5000 },
+  history: { exchanges: 10 },
   logLevel: 'warn',
 };
 
@@ -213,6 +214,55 @@ describe('the tool settings', () => {
         '"tools.timeoutMs" in beni-voice.config.json must be a duration in milliseconds from ' +
           '1000 to 30000, not 60000',
       ],
+    });
+  });
+});
+
+describe('the history setting', () => {
+  it('is the last ten exchanges of the session, in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.history).toEqual({ exchanges: 10 });
+  });
+
+  it('is overridden by the environment', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_HISTORY_EXCHANGES: '3' });
+
+    expect(loaded.ok && loaded.config.history).toEqual({ exchanges: 3 });
+  });
+
+  it('can be none, so that each question is asked alone', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', history: { exchanges: 0 } });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && loaded.config.history).toEqual({ exchanges: 0 });
+  });
+
+  it.each([2.5, -1, 101, 'ten', null])('rejects %j in the config file', async (exchanges) => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', history: { exchanges } });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"history.exchanges" in beni-voice.config.json must be a number of exchanges from 0 to ' +
+          `100, not ${JSON.stringify(exchanges)}`,
+      ],
+    });
+  });
+
+  it('rejects an override that is not a whole number, whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_HISTORY_EXCHANGES: '1.5' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['BENI_HISTORY_EXCHANGES must be a number of exchanges from 0 to 100, not "1.5"'],
     });
   });
 });

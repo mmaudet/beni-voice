@@ -49,6 +49,8 @@ export interface ConversationPorts {
 
 export interface ConversationSettings {
   readonly language: SessionLanguage;
+  /** How many of the session's last exchanges the brain gets with each question; 0 for none. */
+  readonly historyExchanges: number;
 }
 
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
@@ -243,8 +245,11 @@ export class Conversation {
   #robotUtterance: RobotUtterance | null = null;
   /** The robot's LED changes, in order. Only its speech and the exit wait for them. */
   #ledChanges: Promise<void> = Promise.resolve();
-  /** The session's answered questions, in memory only, which the brain answers in the light of. */
-  readonly #history: Exchange[] = [];
+  /**
+   * The session's last answered questions, in memory only, which the brain answers in the light
+   * of. A new array each time, so that the one the brain was given never changes.
+   */
+  #history: readonly Exchange[] = [];
   /** The audio of each phrase that Beni says as the brain starts to read Twake, by its text. */
   readonly #acknowledgementAudio = new Map<string, Uint8Array>();
 
@@ -555,7 +560,7 @@ export class Conversation {
     // The brain sees an answer in the next questions once Beni has begun to say it, even if the
     // presenter stops it, and never sees a question left unanswered.
     if (thought.outcome === 'answered') {
-      this.#history.push({ question: heard.text, answer: thought.text });
+      this.#addToTheHistory({ question: heard.text, answer: thought.text });
     }
     const { output } = this.#ports;
     const spoken =
@@ -672,6 +677,16 @@ export class Conversation {
     } catch (error: unknown) {
       return { ok: false, error: describeError(error), toolUses: [] };
     }
+  }
+
+  /**
+   * Adds the exchange to the history, which keeps only the last ones that the settings allow, the
+   * oldest dropped first. Adding cannot fail, so there is nothing to return.
+   */
+  #addToTheHistory(exchange: Exchange): void {
+    const { historyExchanges } = this.#settings;
+    const history = [...this.#history, exchange];
+    this.#history = history.slice(Math.max(0, history.length - historyExchanges));
   }
 
   /** The phrase that Beni says as the brain starts to read the service, in the session language. */
