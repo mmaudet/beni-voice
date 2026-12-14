@@ -464,6 +464,11 @@ export class Conversation {
     }
     this.#show({ type: 'answer', text: thought.text });
     this.#enter('speaking');
+    // The brain sees an answer in the next questions once Beni has begun to say it, even if the
+    // presenter stops it, and never sees a question left unanswered.
+    if (thought.outcome === 'answered') {
+      this.#history.push({ question: heard.text, answer: thought.text });
+    }
     const { output } = this.#ports;
     const spoken =
       output.kind === 'mac'
@@ -536,10 +541,7 @@ export class Conversation {
     this.#enter('idle');
   }
 
-  /**
-   * Asks the brain; when it cannot answer, Beni apologizes and the turn goes on. A question left
-   * unanswered stays out of the history, so the brain never sees one.
-   */
+  /** Asks the brain; when it cannot answer, Beni apologizes and the turn goes on. */
   async #think(question: string, onFirstRead: FirstReadListener): Promise<Thought> {
     this.#enter('thinking');
     const started = this.#ports.clock.now();
@@ -556,7 +558,6 @@ export class Conversation {
         leftOut: null,
       };
     }
-    this.#history.push({ question, answer: answer.text });
     return {
       text: answer.text,
       outcome: 'answered',

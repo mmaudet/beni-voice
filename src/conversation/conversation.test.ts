@@ -2183,6 +2183,35 @@ describe('stopping a turn with the talk key', () => {
     expect(phasesOf(beni).at(-1)).toBe('idle');
   });
 
+  it('keeps the answer in the history once Beni has begun to say it, and only then', async () => {
+    const phrase = Promise.withResolvers<undefined>();
+    const story = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      questions: ["Qu'est-ce que j'ai à l'agenda ?", 'Raconte-moi une histoire.', 'Et ensuite ?'],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+        { ok: true, text: 'Il était une fois un robot.' },
+        { ok: true, text: 'Il parla.' },
+      ],
+      playbacks: [{ gate: phrase.promise }, { gate: story.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    // Stopped while Beni says the phrase, once the brain has answered, then while it says the
+    // story.
+    await askThenStop(beni);
+    await askThenStop(beni);
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests.at(-1)).toEqual([
+      { role: 'system', content: PERSONAS.fr },
+      { role: 'user', content: 'Raconte-moi une histoire.' },
+      { role: 'assistant', content: 'Il était une fois un robot.', toolCalls: [] },
+      { role: 'user', content: 'Et ensuite ?' },
+    ]);
+  });
+
   it("cancels the language model's request while Beni thinks, and says nothing", async () => {
     const beni = setUp({ chatReplies: ['held'] });
 
