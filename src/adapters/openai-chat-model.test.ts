@@ -47,7 +47,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
           model: 'qwen3.8-scaleway',
           messages: QUESTION,
           reasoning_effort: 'none',
-          max_completion_tokens: 300,
+          max_completion_tokens: 120,
           temperature: 0.2,
         },
       },
@@ -97,7 +97,7 @@ describe('a chat model behind an OpenAI-compatible API', () => {
           },
         ],
         reasoning_effort: 'none',
-        max_completion_tokens: 300,
+        max_completion_tokens: 120,
         temperature: 0.2,
       },
     ]);

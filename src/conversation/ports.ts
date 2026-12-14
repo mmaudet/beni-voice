@@ -154,9 +154,23 @@ export interface ToolUse {
   readonly outcome: 'succeeded' | 'failed' | 'refused';
 }
 
-/** The brain's answer, or why it has none, with the tools it called on the way. */
+/** How long a text is, in characters and in sentences. */
+export interface TextLength {
+  readonly characters: number;
+  readonly sentences: number;
+}
+
+/**
+ * The brain's answer, which is what Beni says, or why it has none, with the tools it called on
+ * the way. An answer longer than Beni says tells how much of the model's text was left out.
+ */
 export type Answer =
-  | { readonly ok: true; readonly text: string; readonly toolUses: readonly ToolUse[] }
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly leftOut: TextLength | null;
+      readonly toolUses: readonly ToolUse[];
+    }
   | { readonly ok: false; readonly error: string; readonly toolUses: readonly ToolUse[] };
 
 /** A question of the session, and Beni's answer to it. */

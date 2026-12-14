@@ -41,7 +41,8 @@ beforeAll(async () => {
   apiKey = await fetchLlmKey();
 });
 
-// The answers are checked on the exact questions, at the brain, so that they test the model alone.
+// The answers are checked on the exact questions, at the brain, so that they test the model and
+// what Beni says of its answers, without the transcription.
 describe("Beni's answers from the real language model", () => {
   it('say who Beni is in French, with "vous"', async () => {
     const answer = await fetchBrainAnswer('fr', 'Qui es-tu ?');

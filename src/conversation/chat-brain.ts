@@ -16,6 +16,7 @@ import type {
   ToolServer,
   ToolUse,
 } from './ports.ts';
+import { computeSpokenAnswer } from './spoken-answer.ts';
 
 /** The servers whose tools the model may call, and how many rounds of calls a turn may take. */
 export interface BrainTools {
@@ -81,9 +82,9 @@ export function makeChatBrain(
           return { ok: false, error: reply.error, toolUses };
         }
         if (reply.toolCalls.length === 0) {
-          const text = reply.text.trim();
-          return hasWords(text)
-            ? { ok: true, text, toolUses }
+          const spoken = computeSpokenAnswer(reply.text);
+          return hasWords(spoken.text)
+            ? { ok: true, text: spoken.text, leftOut: spoken.leftOut, toolUses }
             : { ok: false, error: 'the model answered without words', toolUses };
         }
         if (!mayCallTools) {

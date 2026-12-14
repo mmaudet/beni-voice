@@ -641,6 +641,341 @@ describe('an answer', () => {
   });
 });
 
+describe('what Beni says of a long answer', () => {
+  it('is its first three sentences', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul. ' +
+            'Le troisième vient de Sophie. Le dernier vient de Thomas.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul.',
+    ]);
+  });
+
+  it('is its whole sentences that fit in 200 characters', async () => {
+    // 74, 71 and 68 characters: the third sentence would end at the 215th.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter. ' +
+            'Pensez à relire le compte rendu de la semaine dernière avant d’y aller. ' +
+            'Ensuite, vous retrouvez l’équipe produit pour la revue du trimestre.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter. ' +
+        'Pensez à relire le compte rendu de la semaine dernière avant d’y aller.',
+    ]);
+  });
+
+  it('keeps a sentence that ends exactly at the 200th character', async () => {
+    const said =
+      'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter. Pensez à ' +
+      'relire le compte rendu de la semaine dernière avant d’y aller, et à avertir Claire si ' +
+      'vous arrivez en retard demain.';
+    const beni = setUp({
+      chatReplies: [{ ok: true, text: `${said} Ensuite, vous déjeunez avec l’équipe produit.` }],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([said]);
+  });
+
+  it('is the same through the robot, whose daemon fetches what Beni says', async () => {
+    const beni = setUp({
+      output: 'robot',
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul. ' +
+            'Le troisième vient de Sophie. Le dernier vient de Thomas.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    const said =
+      'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul.';
+    expect(beni.said).toEqual([said]);
+    expect(beni.played).toEqual([said]);
+  });
+
+  it('is the start of a first sentence over 200 characters, to its last comma, closed by a period', async () => {
+    // The first sentence has 215 characters, and its last comma before the 200th is the 156th.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter, avec ' +
+            'Claire, Paul, Sophie et Thomas, qui présenteront le budget de l’an prochain, le ' +
+            'calendrier des embauches et les résultats du trimestre. Pensez à relire le compte rendu.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter, avec Claire, ' +
+        'Paul, Sophie et Thomas, qui présenteront le budget de l’an prochain.',
+    ]);
+  });
+
+  it('is the start of a first sentence over 200 characters without a comma, to its last word, closed by an ellipsis', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Votre prochaine réunion commence à quatorze heures dans la salle Jupiter avec Claire ' +
+            'et Paul et Sophie et Thomas qui présenteront le budget de l’an prochain puis le ' +
+            'calendrier des embauches et enfin les résultats du trimestre.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Votre prochaine réunion commence à quatorze heures dans la salle Jupiter avec Claire et ' +
+        'Paul et Sophie et Thomas qui présenteront le budget de l’an prochain puis le calendrier ' +
+        'des embauches et enfin…',
+    ]);
+  });
+
+  it('cuts a first sentence over 200 characters at a spaced semicolon, never past the limit', async () => {
+    // The semicolon, with a space before it, is the 109th character, and the only comma the 213th.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez quatre rendez-vous aujourd’hui avec l’équipe produit et la direction ' +
+            'financière à propos du budget ; le prochain est le point équipe à quatorze heures ' +
+            'dans la salle Jupiter avec Claire et Paul et Sophie, pour finir.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez quatre rendez-vous aujourd’hui avec l’équipe produit et la direction ' +
+        'financière à propos du budget.',
+    ]);
+  });
+
+  it('cuts a first sentence over 200 characters at its last word, when its only comma comes too early', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Oui, vous avez douze mails non lus dans votre boîte de réception et les plus récents ' +
+            'viennent de Claire Martin et de Paul Durand et de Sophie Bernard et de Thomas Petit ' +
+            'qui vous écrivent tous à propos du budget de l’an prochain.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Oui, vous avez douze mails non lus dans votre boîte de réception et les plus récents ' +
+        'viennent de Claire Martin et de Paul Durand et de Sophie Bernard et de Thomas Petit ' +
+        'qui vous écrivent tous à…',
+    ]);
+  });
+
+  it('is said on one line, even when the model breaks its lines', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ok: true, text: 'Vous avez deux réunions aujourd’hui.\nLa première est à dix heures.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez deux réunions aujourd’hui. La première est à dix heures.',
+    ]);
+  });
+
+  it('leaves out a last sentence left unfinished, as the token cap leaves it', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ok: true, text: 'Vous avez deux réunions aujourd’hui. La première commence à dix' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual(['Vous avez deux réunions aujourd’hui.']);
+  });
+
+  it('counts no sentence end after a title, nor at an ellipsis before a lowercase word', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Bonjour ! Vous avez un mail de M. Dupont. Il parle du budget… et de la réunion de ' +
+            'demain. Souhaitez-vous que je le résume ?',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Bonjour ! Vous avez un mail de M. Dupont. Il parle du budget… et de la réunion de demain.',
+    ]);
+  });
+
+  it('counts no sentence end after an initial or after "MM."', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez un mail de John F. Kennedy. Il parle du budget. MM. Dupont et Martin sont ' +
+            'en copie. Ils attendent votre réponse.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez un mail de John F. Kennedy. Il parle du budget. MM. Dupont et Martin sont en copie.',
+    ]);
+  });
+
+  it('counts a sentence that opens with a digit or a quote', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez trois rendez-vous aujourd’hui. 10 personnes viennent au premier. ' +
+            '« Pensez au budget », écrit Claire. Le dernier est à seize heures.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez trois rendez-vous aujourd’hui. 10 personnes viennent au premier. ' +
+        '« Pensez au budget », écrit Claire.',
+    ]);
+  });
+
+  it('keeps a last sentence that ends inside spaced French quotes', async () => {
+    const beni = setUp({
+      chatReplies: [
+        { ok: true, text: 'Vous avez un mail de Claire. Elle écrit : « On se voit demain. »' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Vous avez un mail de Claire. Elle écrit : « On se voit demain. »',
+    ]);
+  });
+
+  it('is counted in the turn log, with what was left out, and none of its words', async () => {
+    // 142 characters in five sentences, of which Beni says 84 in three.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul. ' +
+            'Le troisième vient de Sophie. Le dernier vient de Thomas.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      answerCharacters: 84,
+      answerSentences: 3,
+      leftOutCharacters: 58,
+      leftOutSentences: 2,
+    });
+    expect(JSON.stringify(beni.logs)).not.toMatch(/Claire|Thomas|mails/);
+  });
+
+  it('is what the terminal shows, and what the next question is asked in the light of', async () => {
+    const beni = setUp({
+      questions: ["Est-ce que j'ai des mails non lus ?", 'Et les autres ?'],
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul. ' +
+            'Le troisième vient de Sophie.',
+        },
+        { ok: true, text: 'Le troisième vient de Sophie.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    const said =
+      'Vous avez cinq mails non lus. Le premier vient de Claire. Le deuxième vient de Paul.';
+    expect(beni.shown).toContainEqual({ type: 'answer', text: said });
+    expect(beni.chatRequests[1]).toContainEqual({
+      role: 'assistant',
+      content: said,
+      toolCalls: [],
+    });
+  });
+
+  it('is shortened the same way in an English session', async () => {
+    const beni = setUp({
+      language: 'en',
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'You have four unread emails. The first is from Claire. The second is from Paul. ' +
+            'The third is from Sophie.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'You have four unread emails. The first is from Claire. The second is from Paul.',
+    ]);
+  });
+});
+
 describe('the tools of the Twake services', () => {
   it('are offered to the model when they are allowed and their server says they only read', async () => {
     const beni = setUp();
@@ -1866,10 +2201,39 @@ describe('logs', () => {
         voice: 'fake voice',
         synthesisMs: 310,
         firstAudioMs: 1380,
+        // "Il pleut sur Lyon." is said as it is.
+        answerCharacters: 18,
+        answerSentences: 1,
+        leftOutCharacters: null,
+        leftOutSentences: null,
       },
     });
     expect(JSON.stringify(beni.logs)).not.toContain('Paris');
     expect(JSON.stringify(beni.logs)).not.toContain('Lyon');
+  });
+
+  it('count what Beni left out of a first sentence that it cut short', async () => {
+    // 248 characters in two sentences, of which Beni says 156: the first 155, closed by a period.
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text:
+            'Votre prochaine réunion commence à quatorze heures, dans la salle Jupiter, avec ' +
+            'Claire, Paul, Sophie et Thomas, qui présenteront le budget de l’an prochain, le ' +
+            'calendrier des embauches et les résultats du trimestre. Pensez à relire le compte rendu.',
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.logs.find((log) => log.event === 'turn')?.fields).toMatchObject({
+      answerCharacters: 156,
+      answerSentences: 1,
+      leftOutCharacters: 92,
+      leftOutSentences: 1,
+    });
   });
 
   it('name the tools called, the refused ones too, and their time, never what they read', async () => {
@@ -1902,15 +2266,19 @@ describe('logs', () => {
       script: { transcription: { ok: false, error: 'HTTP 503' } },
       stage: 'transcription',
       outcome: 'not-understood',
+      // "Désolé, je n'ai pas compris. Pouvez-vous répéter ?"
+      said: { answerCharacters: 50, answerSentences: 2 },
     },
     {
       script: { chatReplies: [{ ok: false, error: 'HTTP 503' }] },
       stage: 'thinking',
       outcome: 'apologized',
+      // "Désolé, je ne peux pas vous répondre pour le moment."
+      said: { answerCharacters: 52, answerSentences: 1 },
     },
   ] as const)(
-    'carry the $stage problem and the $outcome turn',
-    async ({ script, stage, outcome }) => {
+    'carry the $stage problem and the $outcome turn, with the length of its message',
+    async ({ script, stage, outcome, said }) => {
       const beni = setUp(script);
 
       await askAQuestion(beni);
@@ -1920,8 +2288,12 @@ describe('logs', () => {
         event: 'problem',
         fields: { stage, message: 'HTTP 503' },
       });
-      const turn = beni.logs.find((record) => record.event === 'turn');
-      expect(turn?.fields.outcome).toBe(outcome);
+      expect(beni.logs.find((record) => record.event === 'turn')?.fields).toMatchObject({
+        outcome,
+        ...said,
+        leftOutCharacters: null,
+        leftOutSentences: null,
+      });
     },
   );
 });
