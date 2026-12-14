@@ -143,6 +143,10 @@ export class Conversation {
   #recording: Recording | null = null;
   #listeningSince = 0;
   #closed = false;
+  /** The phase the session was in when the presenter quit, or null before. */
+  #quitDuring: Phase | null = null;
+  /** The turn under way, or the last one: the exit lets it end as a quit. */
+  #turnUnderWay: Promise<void> = Promise.resolve();
   #robotUtterance: RobotUtterance | null = null;
   /** The robot's LED changes, in order. Only its speech and the exit wait for them. */
   #ledChanges: Promise<void> = Promise.resolve();
@@ -165,16 +169,19 @@ export class Conversation {
     if (this.#phase === 'idle') {
       await this.#startListening();
     } else if (this.#phase === 'listening') {
-      await this.#answerTheQuestion();
+      this.#turnUnderWay = this.#answerTheQuestion();
+      await this.#turnUnderWay;
     }
   }
 
   /**
    * Stops listening, drops the question and turns the robot's LEDs off, for a clean exit. The
-   * audio is simply gone.
+   * audio is simply gone. A turn under way then ends as a quit once its requests are aborted: no
+   * other voice is asked, and nothing that fails is a problem.
    */
   async shutdown(): Promise<void> {
     this.#closed = true;
+    this.#quitDuring = this.#phase;
     const recording = this.#recording;
     this.#recording = null;
     await recording?.discard();
@@ -182,6 +189,14 @@ export class Conversation {
       this.#showOnTheLedsAndForget(this.#ports.output.body, 'off');
       await this.#ledChanges;
     }
+  }
+
+  /**
+   * Settles once the turn under way, if any, has ended, as a quit after shutdown. A failure of
+   * its own is logged where the turn was asked for.
+   */
+  waitUntilTheTurnEnds(): Promise<void> {
+    return this.#turnUnderWay.catch(() => undefined);
   }
 
   /**
@@ -274,6 +289,11 @@ export class Conversation {
     const endOfQuestion = this.#ports.clock.now();
     this.#enter('transcribing');
     const heard = await this.#transcribe(recording);
+    // A quit aborts the request under way: what failed is not shown, as it was no answer.
+    if (this.#hasQuit()) {
+      this.#logTheQuit();
+      return;
+    }
     this.#show({ type: 'heard', text: heard.text });
     const thought: Thought = hasWords(heard.text)
       ? await this.#think(heard.text)
@@ -283,6 +303,10 @@ export class Conversation {
           thinkingMs: null,
           toolUses: [],
         };
+    if (this.#hasQuit()) {
+      this.#logTheQuit();
+      return;
+    }
     this.#show({ type: 'answer', text: thought.text });
     this.#enter('speaking');
     const { output } = this.#ports;
@@ -290,6 +314,10 @@ export class Conversation {
       output.kind === 'mac'
         ? await this.#speakOnTheMac(thought.text, output.speaker)
         : await this.#speakThroughTheRobot(thought.text, output.body);
+    if (this.#hasQuit()) {
+      this.#logTheQuit();
+      return;
+    }
     const { attempts } = spoken;
     const timings: TurnTimings = {
       recordingMs: computeDurationMs(this.#listeningSince, endOfQuestion),
@@ -320,6 +348,16 @@ export class Conversation {
       firstAudioMs: timings.firstAudioMs,
     });
     this.#enter('idle');
+  }
+
+  /** Whether the presenter has quit, which can happen at any await of a turn. */
+  #hasQuit(): boolean {
+    return this.#closed;
+  }
+
+  /** A turn that the presenter quit shows no timings, and logs the quit in place of a turn. */
+  #logTheQuit(): void {
+    this.#ports.logger.info('turn_quit', { during: this.#quitDuring ?? this.#phase });
   }
 
   /**
@@ -383,6 +421,9 @@ export class Conversation {
       if (isHeard(played.attempt)) {
         return { attempts, firstAudioAt: played.firstAudioAt };
       }
+      if (this.#hasQuit()) {
+        break;
+      }
     }
     return { attempts, firstAudioAt: null };
   }
@@ -413,6 +454,11 @@ export class Conversation {
       case 'cut': {
         const { firstAudioAt } = end;
         await playing.stop();
+        // The presenter quit, which aborted the voice: Beni stops where it is, and the terminal
+        // and the logs report no cut.
+        if (this.#hasQuit()) {
+          return { attempt: makeAttempt('cut'), firstAudioAt };
+        }
         this.#reportProblem(
           'synthesis',
           `Beni's voice was cut, as ${voice.name} failed: ${end.error}`,
@@ -488,12 +534,16 @@ export class Conversation {
   async #speakThroughTheRobot(text: string, body: RobotBody): Promise<Spoken> {
     // The LED changes still in flight go first, so the daemon gets the turn's requests in order.
     await this.#ledChanges;
-    if (!(await this.#ensureBodyStill(body))) {
+    // After a quit, the robot gets no request but the LEDs off of the exit.
+    if (this.#hasQuit() || !(await this.#ensureBodyStill(body)) || this.#hasQuit()) {
       return NOTHING_SPOKEN;
     }
     // The daemon animates the LEDs while the robot speaks only once they are released.
     this.#showOnTheLedsAndForget(body, 'released');
     await this.#ledChanges;
+    if (this.#hasQuit()) {
+      return NOTHING_SPOKEN;
+    }
     const utterance: RobotUtterance = { rendered: null };
     this.#robotUtterance = utterance;
     const said = await body.say(text);
@@ -569,6 +619,9 @@ export class Conversation {
       if (speech.ok) {
         return { wav: speech.wav, attempts };
       }
+      if (this.#hasQuit()) {
+        break;
+      }
       this.#reportProblem('synthesis', `${voice.name}: ${speech.error}`);
     }
     return { wav: null, attempts };
@@ -591,8 +644,14 @@ export class Conversation {
     }
   }
 
-  /** Shows and logs a problem with a stage; the turn goes on, so there is nothing to return. */
+  /**
+   * Shows and logs a problem with a stage; the turn goes on, so there is nothing to return. Once
+   * the presenter has quit, what fails is the quit's doing, not a problem.
+   */
   #reportProblem(stage: Stage, message: string): void {
+    if (this.#hasQuit()) {
+      return;
+    }
     this.#show({ type: 'problem', stage, message });
     this.#ports.logger.warn('problem', { stage, message });
   }

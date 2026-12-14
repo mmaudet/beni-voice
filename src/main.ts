@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { makeDaemonBody } from './adapters/daemon-body.ts';
@@ -66,6 +67,8 @@ const VOICE_PIECE_GAP_LIMIT_MS = 2_000;
  * leaves say the time to speak instead.
  */
 const VOICE_ROBOT_LIMIT_MS = 10_000;
+/** How long the exit waits for the turn under way to end as a quit. */
+const QUIT_GRACE_MS = 1_000;
 
 async function main(): Promise<number> {
   const loaded = await fetchConfig(CONFIG_PATH, process.env);
@@ -214,6 +217,11 @@ async function main(): Promise<number> {
   await conversation.shutdown();
   // Stops Beni's voice, and any request under way, without waiting for the servers to close.
   session.abort();
+  // The turn under way, if any, then ends as a quit; one that hangs does not hold up the exit.
+  await Promise.race([
+    conversation.waitUntilTheTurnEnds(),
+    sleep(QUIT_GRACE_MS, undefined, { ref: false }),
+  ]);
   await closeServers();
   process.stdout.write('\nBye.\n');
   return 0;
