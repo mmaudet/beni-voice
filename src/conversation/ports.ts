@@ -196,17 +196,16 @@ export interface Exchange {
  */
 export type FirstReadListener = (service: ReadService) => void;
 
+/** What the brain's caller asks of it with a question, besides the earlier exchanges. */
+export interface AnswerOptions {
+  /** Told before the first call that the brain runs, never for a call that it refuses. */
+  readonly onFirstRead?: FirstReadListener;
+}
+
 /** What answers the presenter's questions, text in and text out, in the session's language. */
 export interface Brain {
-  /**
-   * Answers a question, in the light of the session's earlier exchanges, oldest first. It tells
-   * onFirstRead, if given, before the first call that it runs, never for a call that it refuses.
-   */
-  answer(
-    question: string,
-    history: readonly Exchange[],
-    onFirstRead?: FirstReadListener,
-  ): Promise<Answer>;
+  /** Answers a question, in the light of the session's earlier exchanges, oldest first. */
+  answer(question: string, history: readonly Exchange[], options?: AnswerOptions): Promise<Answer>;
 }
 
 /** A voice's whole WAV, or why it could not give it. */

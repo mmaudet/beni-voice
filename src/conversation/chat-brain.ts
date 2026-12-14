@@ -67,7 +67,7 @@ export function makeChatBrain(
     parameters: tool.inputSchema,
   }));
   return {
-    answer: async (question, history, onFirstRead): Promise<Answer> => {
+    answer: async (question, history, options = {}): Promise<Answer> => {
       // The history keeps the answers only: what the tools read stays in its own turn.
       const messages: ChatMessage[] = [
         persona,
@@ -111,7 +111,7 @@ export function makeChatBrain(
           const plan = computeCallPlan(offered, call);
           if (plan.runs && !hasRead) {
             hasRead = true;
-            onFirstRead?.(plan.target.service);
+            options.onFirstRead?.(plan.target.service);
           }
           const started = clock.now();
           const report = plan.runs ? await runCall(plan.target, plan.args) : plan.report;

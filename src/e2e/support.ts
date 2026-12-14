@@ -125,8 +125,8 @@ export const ECHO_BRAIN: Brain = {
 
 /** A brain that tells that it starts to read the calendar, then says the question back. */
 export const CALENDAR_READING_BRAIN: Brain = {
-  answer: (question, history, onFirstRead) => {
-    onFirstRead?.('calendar');
+  answer: (question, history, options) => {
+    options?.onFirstRead?.('calendar');
     return ECHO_BRAIN.answer(question, history);
   },
 };

@@ -468,7 +468,7 @@ export class Conversation {
   /** A brain that throws breaks its contract, but the turn must still end, with an apology. */
   async #askTheBrain(question: string, onFirstRead: FirstReadListener): Promise<Answer> {
     try {
-      return await this.#ports.brain.answer(question, this.#history, onFirstRead);
+      return await this.#ports.brain.answer(question, this.#history, { onFirstRead });
     } catch (error: unknown) {
       return { ok: false, error: describeError(error), toolUses: [] };
     }
