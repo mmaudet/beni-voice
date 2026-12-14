@@ -259,10 +259,13 @@ export class Conversation {
 
   /**
    * Renders text to WAV with the voice chain, for the robot's daemon: beni-voice's TTS endpoint
-   * passes the daemon's requests here. The first one during an utterance times its audio.
+   * passes the daemon's requests here. A phrase rendered at startup comes from memory. The first
+   * request during an utterance times its audio.
    */
   async renderSpeech(text: string): Promise<Synthesis> {
-    const { wav, attempts } = await this.#synthesize(text);
+    const kept = this.#acknowledgementAudio.get(text);
+    const { wav, attempts } =
+      kept === undefined ? await this.#synthesize(text) : { wav: kept, attempts: [] };
     const utterance = this.#robotUtterance;
     if (utterance !== null && utterance.rendered === null) {
       utterance.rendered = {
@@ -485,11 +488,10 @@ export class Conversation {
   async #acknowledge(service: ReadService): Promise<number | null> {
     const text = this.#acknowledgementOf(service);
     const wav = this.#acknowledgementAudio.get(text);
-    const { output } = this.#ports;
-    if (wav === undefined || output.kind !== 'mac') {
+    if (wav === undefined) {
       return null;
     }
-    const said = await this.#sayTheAcknowledgement(text, wav, output.speaker);
+    const said = await this.#sayTheAcknowledgement(text, wav);
     if (!said.ok) {
       // Once the presenter has quit, what fails is the quit's doing.
       if (!this.#hasQuit()) {
@@ -502,13 +504,12 @@ export class Conversation {
   }
 
   /** A port that throws breaks its contract: the phrase then fails like any other way. */
-  async #sayTheAcknowledgement(
-    text: string,
-    wav: Uint8Array,
-    speaker: Speaker,
-  ): Promise<Acknowledged> {
+  async #sayTheAcknowledgement(text: string, wav: Uint8Array): Promise<Acknowledged> {
+    const { output } = this.#ports;
     try {
-      return await this.#acknowledgeOnTheMac(text, wav, speaker);
+      return output.kind === 'mac'
+        ? await this.#acknowledgeOnTheMac(text, wav, output.speaker)
+        : await this.#acknowledgeThroughTheRobot(text, output.body);
     } catch (error: unknown) {
       return { ok: false, error: describeError(error) };
     }
@@ -525,6 +526,29 @@ export class Conversation {
     const startedAt = this.#ports.clock.now();
     const playback = await playing.finish();
     return playback.ok ? { ok: true, startedAt } : playback;
+  }
+
+  /**
+   * Has the robot say the phrase as it says an answer, then shows on its LEDs that Beni still
+   * thinks. The daemon fetches the audio rendered at startup through renderSpeech.
+   */
+  async #acknowledgeThroughTheRobot(text: string, body: RobotBody): Promise<Acknowledged> {
+    const ready = await this.#readyTheRobotToSpeak(body);
+    if (!ready.ok) {
+      return ready;
+    }
+    this.#show({ type: 'acknowledgement', text });
+    const { said, rendered } = await this.#haveTheRobotSay(text, body);
+    if (!this.#hasQuit()) {
+      this.#showOnTheLedsAndForget(body, 'amber');
+    }
+    if (!said.ok) {
+      return { ok: false, error: `the robot did not speak: ${said.error}` };
+    }
+    const startedAt = rendered?.firstAudioAt ?? null;
+    return startedAt === null
+      ? { ok: false, error: 'the daemon did not fetch the audio from beni-voice' }
+      : { ok: true, startedAt };
   }
 
   /** Returns what Beni heard, empty when the question could not be transcribed. */

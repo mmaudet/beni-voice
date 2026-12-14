@@ -293,6 +293,11 @@ interface RobotScript {
   readonly sayError?: string;
   /** false for a daemon that speaks without fetching the audio from beni-voice. */
   readonly fetchesAudio?: boolean;
+  /**
+   * The presenter quits while the robot says this text, as with Ctrl-C, which aborts the request
+   * to speak.
+   */
+  readonly quitWhileSaying?: string;
 }
 
 interface LogRecord {
@@ -426,6 +431,10 @@ function setUp(script: Script = {}): Beni {
       beni.said.push(text);
       if (robot.sayError !== undefined) {
         return { ok: false, error: robot.sayError };
+      }
+      if (robot.quitWhileSaying === text) {
+        await conversation.shutdown();
+        return { ok: false, error: 'This operation was aborted' };
       }
       if (robot.fetchesAudio === false) {
         return { ok: true };
@@ -1493,6 +1502,127 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.played).toEqual(['Rien de neuf.']);
     expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'answer']);
     expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it("is said through the robot with an answer's steps and the audio rendered at startup, then the LEDs show Beni thinking again", async () => {
+    const beni = setUp({
+      output: 'robot',
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+    const askedAtStartup = beni.voicesAsked.length;
+
+    await askAQuestion(beni);
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'lightLeds amber',
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+    expect(beni.said).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+    expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+    expect(beni.voicesAsked.slice(askedAtStartup)).toEqual(['fake voice']);
+    expect(linesOf(beni).map((event) => event.type)).toEqual([
+      'heard',
+      'acknowledgement',
+      'answer',
+    ]);
+    expect(timingsOf(beni)?.acknowledgementMs).toBe(0);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'acknowledgement',
+      fields: { service: 'calendar' },
+    });
+  });
+
+  it.each([
+    {
+      robot: { sayError: 'Robot is PAUSED; resume required before speaking' },
+      reason: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
+      answerProblem: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
+    },
+    {
+      robot: { swayReadBack: true },
+      reason: 'the robot still sways its body when it speaks',
+      answerProblem: 'Beni stays silent, as the robot still sways its body when it speaks',
+    },
+    {
+      robot: { fetchesAudio: false },
+      reason: 'the daemon did not fetch the audio from beni-voice',
+      answerProblem:
+        'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
+        'something else. Start the daemon with scripts/robot-daemon.sh, which points its TTS ' +
+        'at beni-voice.',
+    },
+  ] as const)(
+    "is logged when the robot cannot say it, showing only the answer's problem: $reason",
+    async ({ robot, reason, answerProblem }) => {
+      const beni = setUp({
+        output: 'robot',
+        robot,
+        chatReplies: [
+          callingTool('twake-dav__get_todays_schedule'),
+          { ok: true, text: 'Votre agenda est libre.' },
+        ],
+      });
+      await beni.conversation.renderAcknowledgements();
+
+      await askAQuestion(beni);
+
+      expect(beni.logs).toContainEqual({
+        level: 'warn',
+        event: 'acknowledgement_failed',
+        fields: { reason },
+      });
+      expect(problemsOf(beni)).toEqual([
+        { type: 'problem', stage: 'robot', message: answerProblem },
+      ]);
+      expect(timingsOf(beni)?.acknowledgementMs).toBeNull();
+    },
+  );
+
+  it('leaves the LEDs off when the presenter quits while the robot says it', async () => {
+    const beni = setUp({
+      output: 'robot',
+      robot: { quitWhileSaying: 'Je regarde votre agenda.' },
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'turnLedsOff',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'turn_quit',
+      fields: { during: 'thinking' },
+    });
+    expect(beni.logs.map((log) => log.event)).not.toContain('acknowledgement_failed');
   });
 });
 

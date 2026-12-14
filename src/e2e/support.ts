@@ -122,6 +122,14 @@ export const ECHO_BRAIN: Brain = {
   answer: (question) => Promise.resolve({ ok: true, text: question, leftOut: null, toolUses: [] }),
 };
 
+/** A brain that tells that it starts to read the calendar, then says the question back. */
+export const CALENDAR_READING_BRAIN: Brain = {
+  answer: (question, history, onFirstRead) => {
+    onFirstRead?.('calendar');
+    return ECHO_BRAIN.answer(question, history);
+  },
+};
+
 /** A private temporary folder for one test, which the test removes. */
 export function makeTestTempDir(): string {
   return mkdtempSync(join(tmpdir(), TEST_TEMP_DIR_PREFIX));
@@ -191,7 +199,10 @@ export function makeCapturedLogs(): CapturedLogs {
 }
 
 /** The texts of the turn events of one type, in order. */
-export function textsOf(shown: readonly TurnEvent[], type: 'heard' | 'answer'): string[] {
+export function textsOf(
+  shown: readonly TurnEvent[],
+  type: 'heard' | 'acknowledgement' | 'answer',
+): string[] {
   return shown.flatMap((event) => (event.type === type ? [event.text] : []));
 }
 
