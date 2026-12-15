@@ -10,6 +10,11 @@ export interface McpServerSettings {
   readonly name: string;
   readonly command: string;
   readonly args: readonly string[];
+  /**
+   * What the server's process gets of the environment, on top of the SDK's defaults, such as its
+   * PATH. A secret goes here, not in the arguments, which any process can list.
+   */
+  readonly env?: Readonly<Record<string, string>>;
   /** How long it may take to start and list its tools. */
   readonly startTimeoutMs: number;
   /** How many times to try starting it: one that reaches the network as it starts may fail once. */
@@ -50,8 +55,13 @@ export async function startMcpToolServer(settings: McpServerSettings): Promise<T
 }
 
 async function startOnce(settings: McpServerSettings): Promise<ToolServerStart> {
-  const { command, args, startTimeoutMs, callTimeoutMs } = settings;
-  const transport = new StdioClientTransport({ command, args: [...args], stderr: 'pipe' });
+  const { command, args, env, startTimeoutMs, callTimeoutMs } = settings;
+  const transport = new StdioClientTransport({
+    command,
+    args: [...args],
+    env: { ...env },
+    stderr: 'pipe',
+  });
   // The server's logs may tell what its tools read: they are kept only while it starts.
   let starting = true;
   const startLog = makeTextTail(STDERR_TAIL_LENGTH);

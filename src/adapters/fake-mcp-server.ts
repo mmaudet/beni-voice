@@ -68,6 +68,8 @@ function callTheTool(name: unknown, args: unknown): Reply {
           isError: true,
         },
       };
+    case 'reads_the_environment':
+      return { result: { content: [{ type: 'text', text: readVariable(args) }] } };
     case 'never_answers':
       return 'no answer';
     case 'answers_late':
@@ -77,6 +79,12 @@ function callTheTool(name: unknown, args: unknown): Reply {
     default:
       return { error: { code: -32602, message: `Unknown tool: ${String(name)}` } };
   }
+}
+
+/** The value of the environment variable that a call names in its arguments, or "unset". */
+function readVariable(args: unknown): string {
+  const name = isRecord(args) ? args.name : null;
+  return typeof name === 'string' ? (process.env[name] ?? 'unset') : 'unset';
 }
 
 function send(id: unknown, answer: Answer): void {

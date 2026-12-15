@@ -116,6 +116,14 @@ describe('an MCP tool server', () => {
     });
   });
 
+  it('starts the server with the environment it is given', async () => {
+    const server = await startTheFake({ env: { BENI_VOICE_FAKE_SETTING: 'a value' } });
+
+    expect(
+      await server.callTool('reads_the_environment', { name: 'BENI_VOICE_FAKE_SETTING' }),
+    ).toEqual({ ok: true, content: 'a value' });
+  });
+
   it('fails a call when the server stops', async () => {
     const server = await startTheFake();
 
