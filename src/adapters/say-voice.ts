@@ -13,9 +13,13 @@ export interface SayVoiceOptions {
   readonly voices: VoicesByLanguage;
   /** A private directory for the one file say needs; each file is deleted right after use. */
   readonly tempDir: string;
+  /** The sample rate of the WAV, in hertz: 22,050 by default, as the voices play it. */
+  readonly sampleRate?: number;
   /** Aborting it stops any synthesis. */
   readonly signal: AbortSignal;
 }
+
+const DEFAULT_SAMPLE_RATE = 22_050;
 
 /** Synthesizes WAV with macOS say, which can only write audio to a file. */
 export function makeSayVoice(options: SayVoiceOptions): VoiceProvider {
@@ -44,12 +48,13 @@ async function fetchWavFromSay(
   signal: AbortSignal,
 ): Promise<SpeechPiece> {
   const file = join(options.tempDir, `${randomUUID()}.wav`);
+  const sampleRate = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
   try {
     const said = await runProcess(
       'say',
       [
         ...['-v', options.voices[language], '-o', file],
-        ...['--file-format=WAVE', '--data-format=LEI16@22050', '-f', '-'],
+        ...['--file-format=WAVE', `--data-format=LEI16@${String(sampleRate)}`, '-f', '-'],
       ],
       { input: text, signal },
     );

@@ -92,6 +92,29 @@ export interface Recorder {
   start(onFrame: FrameListener): Promise<RecorderStart>;
 }
 
+/** What a frame of the microphone's audio holds, as the voice detector hears it. */
+export type VoiceActivity = 'speech' | 'silence';
+
+/** The voice detector's verdict on a frame, or why it could not give one. */
+export type VoiceReading =
+  | { readonly ok: true; readonly activity: VoiceActivity }
+  | { readonly ok: false; readonly error: string };
+
+/** Tells speech from silence in the frames of a question, as the microphone hands them out. */
+export interface VoiceDetector {
+  /** Starts the detection of a new question, which knows nothing of the audio before it. */
+  start(): VoiceDetection;
+}
+
+/** The detection of one question. */
+export interface VoiceDetection {
+  /**
+   * Tells whether the question's next frame holds speech, in the light of the frames before it.
+   * The frames come in order, one at a time: the next is given once this verdict has come.
+   */
+  detect(frame: AudioFrame): Promise<VoiceReading>;
+}
+
 export type RecordingStop = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 export interface Recording {
