@@ -11,6 +11,7 @@ import {
 import type { OutputTarget } from './conversation/ports.ts';
 import { describeError } from './errors.ts';
 import { isRecord } from './json.ts';
+import { joinInEnglish } from './text.ts';
 
 type OutputKind = OutputTarget['kind'];
 
@@ -267,23 +268,39 @@ function parseVoices(
 }
 
 /** The providers in order: a list, or names separated by commas, as in the environment. */
-function parseVoiceOrder(
+function parseVoiceOrder(setting: Setting): ParsedChoices<VoiceProviderName> {
+  return parseChoices(setting, VOICE_PROVIDERS, 'voice providers');
+}
+
+/** A list of names among some choices, each once, or why it cannot be used. */
+type ParsedChoices<T extends string> =
+  { readonly ok: true; readonly value: readonly T[] } | Rejection;
+
+/** The names of a list setting, each among the choices, none twice, and at least one. */
+function parseChoices<T extends string>(
   setting: Setting,
-): { readonly ok: true; readonly value: readonly VoiceProviderName[] } | Rejection {
-  const names =
-    typeof setting.value === 'string'
-      ? setting.value.split(',').map((name) => name.trim())
-      : Array.isArray(setting.value)
-        ? (setting.value as unknown[])
-        : [];
-  const order = names.flatMap((name) => VOICE_PROVIDERS.filter((provider) => provider === name));
-  if (order.length === 0 || order.length !== names.length || new Set(order).size !== order.length) {
-    const choices = new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(
-      VOICE_PROVIDERS.map((choice) => JSON.stringify(choice)),
-    );
-    return makeRejection(setting, `a list of voice providers among ${choices}, each once`);
+  choices: readonly T[],
+  noun: string,
+): ParsedChoices<T> {
+  const names = normalizeToNames(setting.value);
+  const chosen = names.flatMap((name) => choices.filter((choice) => choice === name));
+  if (
+    chosen.length === 0 ||
+    chosen.length !== names.length ||
+    new Set(chosen).size !== chosen.length
+  ) {
+    const among = joinInEnglish(choices.map((choice) => JSON.stringify(choice)));
+    return makeRejection(setting, `a list of ${noun} among ${among}, each once`);
   }
-  return { ok: true, value: order };
+  return { ok: true, value: chosen };
+}
+
+/** The items of a list setting: a list, or names separated by commas, as in the environment. */
+function normalizeToNames(value: unknown): readonly unknown[] {
+  if (typeof value === 'string') {
+    return value.split(',').map((name) => name.trim());
+  }
+  return Array.isArray(value) ? (value as unknown[]) : [];
 }
 
 /** Where Beni speaks; the robot settings are only read for the robot. */
