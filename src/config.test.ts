@@ -18,6 +18,7 @@ const BASE_FILE = {
     gradium: { url: 'https://eu.api.gradium.ai/api', fr: 'gradium-fr', en: 'gradium-en' },
     say: { fr: 'Thomas', en: 'Samantha' },
   },
+  sources: ['calendar', 'mail', 'chat'],
   tools: { maxRounds: 3, timeoutMs: 5000 },
   history: { exchanges: 10 },
   logLevel: 'warn',
@@ -178,6 +179,76 @@ describe('the voice settings', () => {
         '"voices.gradium.url" in beni-voice.config.json must be an http(s) URL, not "wss://eu.api.gradium.ai/api"',
         '"voices.gradium.fr" in beni-voice.config.json must be a voice name, not ""',
         '"voices.say.en" in beni-voice.config.json must be a voice name, not undefined',
+      ],
+    });
+  });
+});
+
+describe('the sources setting', () => {
+  it('is the calendar, the mail and the chat, in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.sources).toEqual(['calendar', 'mail', 'chat']);
+  });
+
+  it('is overridden by the environment, with names separated by commas', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_SOURCES: 'mail, chat' });
+
+    expect(loaded.ok && loaded.config.sources).toEqual(['mail', 'chat']);
+  });
+
+  it('is read from the config file as a list', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', sources: ['calendar'] });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && loaded.config.sources).toEqual(['calendar']);
+  });
+
+  it('can be none, so that Beni reads nothing', async () => {
+    const emptied = writeConfigFile({ ...BASE_FILE, output: 'mac', sources: [] });
+    const full = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const fromTheFile = await fetchConfig(emptied, {});
+    const fromTheEnvironment = await fetchConfig(full, { BENI_SOURCES: '' });
+
+    expect(fromTheFile.ok && fromTheFile.config.sources).toEqual([]);
+    expect(fromTheEnvironment.ok && fromTheEnvironment.config.sources).toEqual([]);
+  });
+
+  it.each([
+    [['calendar', 'weather']],
+    [['mail', 'mail']],
+    ['calendar;mail'],
+    ['Calendar'],
+    [3],
+    [null],
+  ])('rejects %j as the list of sources, and lists the valid ones', async (sources) => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', sources });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"sources" in beni-voice.config.json must be a list of sources among "calendar", "mail" ' +
+          `and "chat", each once, not ${JSON.stringify(sources)}`,
+      ],
+    });
+  });
+
+  it('rejects an unknown name in the environment, whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_SOURCES: 'calendar,weather' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        'BENI_SOURCES must be a list of sources among "calendar", "mail" and "chat", each once, ' +
+          'not "calendar,weather"',
       ],
     });
   });

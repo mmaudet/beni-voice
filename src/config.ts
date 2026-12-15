@@ -9,6 +9,7 @@ import {
   type VoicesByLanguage,
 } from './conversation/language.ts';
 import type { OutputTarget } from './conversation/ports.ts';
+import { SOURCE_NAMES, type SourceName } from './conversation/sources.ts';
 import { describeError } from './errors.ts';
 import { isRecord } from './json.ts';
 import { joinInEnglish } from './text.ts';
@@ -73,6 +74,8 @@ export interface Config {
   readonly transcriptionUrl: string;
   readonly llm: LlmSettings;
   readonly voices: VoiceSettings;
+  /** The sources that Beni reads: the servers of the others are not started. */
+  readonly sources: readonly SourceName[];
   readonly tools: ToolSettings;
   readonly history: HistorySettings;
   readonly output: OutputSettings;
@@ -111,7 +114,7 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * Reads the non-secret config file, then applies the environment overrides BENI_LANGUAGE,
  * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES, BENI_PHONON_URL,
  * BENI_PHONON_VOICE_FR, BENI_GRADIUM_URL, BENI_GRADIUM_VOICE_FR, BENI_GRADIUM_VOICE_EN,
- * BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN,
+ * BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_OUTPUT, BENI_DAEMON_URL,
  * BENI_TTS_PORT and BENI_LOG_LEVEL.
  */
@@ -140,6 +143,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const llmBaseUrl = parseHttpUrl(setting('BENI_LLM_BASE_URL', 'llm.baseUrl', llm.baseUrl));
   const llmModel = parseName(setting('BENI_LLM_MODEL', 'llm.model', llm.model), 'a model name');
   const voices = parseVoices(file, setting);
+  const sources = parseSources(setting('BENI_SOURCES', 'sources', file.sources));
   const tools = parseTools(file, setting);
   const history = parseHistory(file, setting);
   const output = parseOutput(file, setting);
@@ -150,6 +154,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !llmBaseUrl.ok ||
     !llmModel.ok ||
     !voices.ok ||
+    !sources.ok ||
     !tools.ok ||
     !history.ok ||
     !output.ok ||
@@ -161,6 +166,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...listRejection(llmBaseUrl),
       ...listRejection(llmModel),
       ...(voices.ok ? [] : voices.errors),
+      ...(sources.ok ? [] : [sources.error]),
       ...(tools.ok ? [] : tools.errors),
       ...(history.ok ? [] : history.errors),
       ...(output.ok ? [] : output.errors),
@@ -175,6 +181,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       transcriptionUrl: transcriptionUrl.value,
       llm: { baseUrl: llmBaseUrl.value, model: llmModel.value },
       voices: voices.value,
+      sources: sources.value,
       tools: tools.value,
       history: history.value,
       output: output.value,
@@ -272,20 +279,33 @@ function parseVoiceOrder(setting: Setting): ParsedChoices<VoiceProviderName> {
   return parseChoices(setting, VOICE_PROVIDERS, 'voice providers');
 }
 
+/**
+ * The sources that Beni reads, as a list or as names separated by commas. None is allowed: Beni
+ * then answers from what it knows.
+ */
+function parseSources(setting: Setting): ParsedChoices<SourceName> {
+  return parseChoices(setting, SOURCE_NAMES, 'sources', { mayBeEmpty: true });
+}
+
 /** A list of names among some choices, each once, or why it cannot be used. */
 type ParsedChoices<T extends string> =
   { readonly ok: true; readonly value: readonly T[] } | Rejection;
 
-/** The names of a list setting, each among the choices, none twice, and at least one. */
+/**
+ * The names of a list setting, each among the choices and none twice. An empty list holds none,
+ * which only some settings allow.
+ */
 function parseChoices<T extends string>(
   setting: Setting,
   choices: readonly T[],
   noun: string,
+  options: { readonly mayBeEmpty?: boolean } = {},
 ): ParsedChoices<T> {
   const names = normalizeToNames(setting.value);
-  const chosen = names.flatMap((name) => choices.filter((choice) => choice === name));
+  const chosen = (names ?? []).flatMap((name) => choices.filter((choice) => choice === name));
   if (
-    chosen.length === 0 ||
+    names === null ||
+    (chosen.length === 0 && options.mayBeEmpty !== true) ||
     chosen.length !== names.length ||
     new Set(chosen).size !== chosen.length
   ) {
@@ -295,12 +315,15 @@ function parseChoices<T extends string>(
   return { ok: true, value: chosen };
 }
 
-/** The items of a list setting: a list, or names separated by commas, as in the environment. */
-function normalizeToNames(value: unknown): readonly unknown[] {
+/**
+ * The items of a list setting, or null when it is no list: a list, or names separated by commas,
+ * as in the environment, where a blank string holds none.
+ */
+function normalizeToNames(value: unknown): readonly unknown[] | null {
   if (typeof value === 'string') {
-    return value.split(',').map((name) => name.trim());
+    return value.trim() === '' ? [] : value.split(',').map((name) => name.trim());
   }
-  return Array.isArray(value) ? (value as unknown[]) : [];
+  return Array.isArray(value) ? (value as unknown[]) : null;
 }
 
 /** Where Beni speaks; the robot settings are only read for the robot. */

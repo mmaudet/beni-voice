@@ -23,6 +23,7 @@
       "en": "Samantha"
     }
   },
+  "sources": ["calendar", "mail", "chat"],
   "tools": {
     "maxRounds": 3,
     "timeoutMs": 5000
