@@ -1,5 +1,6 @@
 import type { AllowedTools } from './allowed-tools.ts';
 import type { SessionLanguage } from './language.ts';
+import type { ToolServer } from './ports.ts';
 
 /** The sources that Beni reads, in the order of its system message. */
 export const SOURCE_NAMES = ['calendar', 'mail', 'chat'] as const;
@@ -179,4 +180,12 @@ export function selectSources(names: readonly SourceName[]): Source[] {
 /** The source whose tools a server runs, or null for a server that no source uses. */
 export function findSourceOfServer(serverName: string): SourceName | null {
   return SOURCE_NAMES.find((name) => SOURCES[name].serverName === serverName) ?? null;
+}
+
+/**
+ * The sources that the servers run the tools of, in the order of the servers: the ones that Beni
+ * reads, which are those whose servers started.
+ */
+export function findActiveSources(servers: readonly Pick<ToolServer, 'name'>[]): SourceName[] {
+  return servers.flatMap((server) => findSourceOfServer(server.name) ?? []);
 }

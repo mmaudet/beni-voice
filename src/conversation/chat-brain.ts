@@ -19,7 +19,7 @@ import type {
   ToolUse,
   Warmth,
 } from './ports.ts';
-import { findSourceOfServer, SOURCES, type SourceName } from './sources.ts';
+import { findActiveSources, findSourceOfServer, SOURCES, type SourceName } from './sources.ts';
 import { computeSpokenAnswer } from './spoken-answer.ts';
 
 /**
@@ -152,11 +152,6 @@ export function makeChatBrain(
       }
     },
   };
-}
-
-/** The sources that the servers run the tools of: the ones that the model may read. */
-function findActiveSources(servers: readonly ToolServer[]): SourceName[] {
-  return servers.flatMap((server) => findSourceOfServer(server.name) ?? []);
 }
 
 /** The allowed tools that their server says only read, by the name the model calls them. */

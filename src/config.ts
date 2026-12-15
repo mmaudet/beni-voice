@@ -193,13 +193,15 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
 
 /**
  * What the conversation takes of the config, for the config's session language unless the caller
- * gives another, as the end-to-end tests do.
+ * gives another, as the end-to-end tests do, and for the active sources of the config unless the
+ * caller gives those that Beni reads, as the command does once their servers have started.
  */
 export function makeConversationSettings(
   config: Config,
   language: SessionLanguage = config.language,
+  sources: readonly SourceName[] = config.sources,
 ): ConversationSettings {
-  return { language, historyExchanges: config.history.exchanges, sources: config.sources };
+  return { language, historyExchanges: config.history.exchanges, sources };
 }
 
 function parseTools(

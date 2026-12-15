@@ -24,12 +24,7 @@ import {
   type PhononVoiceOptions,
 } from './adapters/phonon-voice.ts';
 import { makeSayVoice } from './adapters/say-voice.ts';
-import {
-  describeLoginCommand,
-  describeStartCommand,
-  type SourceServers,
-  startSourceServers,
-} from './adapters/source-servers.ts';
+import { type SourceServers, startSourceServers } from './adapters/source-servers.ts';
 import type { SpeechLimits } from './adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
@@ -47,7 +42,7 @@ import { makeChatBrain } from './conversation/chat-brain.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type { Logger, OutputTarget, VoiceProvider } from './conversation/ports.ts';
-import { type Source, selectSources } from './conversation/sources.ts';
+import { findActiveSources, selectSources } from './conversation/sources.ts';
 import { describeError } from './errors.ts';
 import { describeStartupChecks, findSourceWarnings, findStartupProblems } from './startup.ts';
 
@@ -154,6 +149,8 @@ async function main(): Promise<number> {
   );
   process.stdout.write(`${checks}\n`);
   // The model is offered the tools of each active source as its server lists them when it starts.
+  // A source whose server does not start is left out as one that is not active is, and warned of
+  // once the checks have passed: Beni starts with the others, or with none.
   const sourceServers = await startSourceServers(sources, config.tools.timeoutMs);
   const toolServers = [...sourceServers.started.values()];
   const recorder = makeFfmpegRecorder({
@@ -181,7 +178,8 @@ async function main(): Promise<number> {
       display,
       logger,
     },
-    makeConversationSettings(config),
+    // Beni says a phrase for the sources that it reads, which are those that started.
+    makeConversationSettings(config, config.language, findActiveSources(toolServers)),
   );
 
   // The daemon fetches the audio of what Beni says from this endpoint, served by the conversation.
@@ -211,7 +209,6 @@ async function main(): Promise<number> {
     conversation.keepTheBrainWarm(),
   ]);
   const problems = [
-    ...[...sourceServers.failures].map(([source, error]) => describeSourceProblem(source, error)),
     ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
     ...startupProblems,
   ];
@@ -312,16 +309,6 @@ function makeOutputTarget(
   return settings.kind === 'robot'
     ? { kind: 'robot', body: makeDaemonBody({ url: settings.daemonUrl, signal, logger }) }
     : { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
-}
-
-/** The launcher signs in to Twake with its own session, which the presenter opens. */
-function describeSourceProblem(source: Source, error: string): string {
-  return (
-    `${source.displayName}'s MCP server did not start with ${describeStartCommand(source)}: ` +
-    `${error}. ` +
-    'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in to ' +
-    `Twake with: ${describeLoginCommand(source)}`
-  );
 }
 
 /**

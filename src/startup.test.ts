@@ -137,4 +137,107 @@ describe('what the startup warns of in the sources', () => {
         'so Beni will not use it.',
     ]);
   });
+
+  it('names a source whose server did not start, why, and how to log in, and logs the same', () => {
+    const servers = makeSourceServers({
+      failures: [[SOURCES.calendar, 'mcp-twake-ai is not installed']],
+    });
+
+    expect(findSourceWarnings(servers)).toEqual([
+      {
+        line:
+          'Twake Calendar is off, as its MCP server did not start with ' +
+          'mcp-twake-ai run dav --agent beni-voice: mcp-twake-ai is not installed. ' +
+          'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in ' +
+          'to Twake with: mcp-twake-ai login',
+        event: 'source_unavailable',
+        fields: { source: 'calendar', reason: 'mcp-twake-ai is not installed' },
+      },
+    ]);
+  });
+
+  it("gives the command that logs in to the chat, which is not the other services'", () => {
+    const servers = makeSourceServers({
+      failures: [[SOURCES.chat, 'Connection closed. It said: Matrix device not found']],
+    });
+
+    expect(findSourceWarnings(servers).map(({ line }) => line)).toEqual([
+      'Twake Chat is off, as its MCP server did not start with ' +
+        'mcp-twake-ai run chat --agent beni-voice: Connection closed. It said: Matrix device ' +
+        'not found. beni-voice reads Twake through mcp-twake-ai: check that it is installed, ' +
+        'and log in to Twake with: mcp-twake-ai login --chat --agent beni-voice',
+    ]);
+  });
+
+  it('puts what the server said on one line, and logs the reason as it was given', () => {
+    const reason =
+      'Connection closed. It said: Loading module 1…\nLoading module 2…\n' +
+      'Not logged in. Run: mcp-twake-ai login';
+    const servers = makeSourceServers({ failures: [[SOURCES.mail, reason]] });
+
+    const [warning] = findSourceWarnings(servers);
+
+    expect(warning?.line).toBe(
+      'Twake Mail is off, as its MCP server did not start with ' +
+        'mcp-twake-ai run mail --agent beni-voice: Connection closed. It said: ' +
+        'Loading module 1…; Loading module 2…; Not logged in. Run: mcp-twake-ai login. ' +
+        'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in ' +
+        'to Twake with: mcp-twake-ai login',
+    );
+    expect(warning?.fields).toEqual({ source: 'mail', reason });
+  });
+
+  it.each(['Not logged in.', 'Not logged in'])(
+    'ends what the server said, "%s", with a single period',
+    (said) => {
+      const servers = makeSourceServers({
+        failures: [[SOURCES.calendar, `Connection closed. It said: ${said}`]],
+      });
+
+      const [warning] = findSourceWarnings(servers);
+
+      expect(warning?.line).toContain('It said: Not logged in. beni-voice reads Twake');
+    },
+  );
+
+  it('names each source that did not start, in the order of the sources', () => {
+    const servers = makeSourceServers({
+      failures: [
+        [SOURCES.chat, 'mcp-twake-ai is not installed'],
+        [SOURCES.calendar, 'mcp-twake-ai is not installed'],
+        [SOURCES.mail, 'mcp-twake-ai is not installed'],
+      ],
+    });
+
+    expect(findSourceWarnings(servers).map(({ fields }) => fields.source)).toEqual([
+      'calendar',
+      'mail',
+      'chat',
+    ]);
+  });
+
+  it('names the sources that did not start, then the tools that the others do not offer', () => {
+    const servers = makeSourceServers({
+      started: [[SOURCES.mail, makeServer(SOURCES.mail, { missing: ['get_email'] })]],
+      failures: [
+        [SOURCES.calendar, 'mcp-twake-ai is not installed'],
+        [SOURCES.chat, 'mcp-twake-ai is not installed'],
+      ],
+    });
+
+    expect(findSourceWarnings(servers).map(({ event, fields }) => ({ event, fields }))).toEqual([
+      {
+        event: 'source_unavailable',
+        fields: { source: 'calendar', reason: 'mcp-twake-ai is not installed' },
+      },
+      {
+        event: 'source_unavailable',
+        fields: { source: 'chat', reason: 'mcp-twake-ai is not installed' },
+      },
+      {
+        event: 'tool_unavailable',
+        fields: { server: 'twake-mail', tool: 'get_email', reason: 'missing' },
+      },
+    ]);
+  });
 });

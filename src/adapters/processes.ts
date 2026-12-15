@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 
 import { describeError, isMissingCommandError } from '../errors.ts';
+import { normalizeToOneLine } from '../text.ts';
 
 export type ProcessResult =
   { readonly ok: true; readonly stdout: Buffer } | { readonly ok: false; readonly error: string };
@@ -61,16 +62,6 @@ export function describeFailedExit(
   code: number | null,
   signal: NodeJS.Signals | null,
 ): string {
-  return (
-    findReadableStderr(stderr) ?? `${command} stopped with ${signal ?? `exit code ${String(code)}`}`
-  );
-}
-
-/** Keeps the lines of a command's stderr that carry words, dropping terminal control output. */
-function findReadableStderr(stderr: string): string | null {
-  const lines = stderr
-    .split(/[\r\n]+/)
-    .map((line) => line.trim())
-    .filter((line) => /\p{L}/u.test(line));
-  return lines.length === 0 ? null : lines.join('; ');
+  const said = normalizeToOneLine(stderr);
+  return said === '' ? `${command} stopped with ${signal ?? `exit code ${String(code)}`}` : said;
 }
