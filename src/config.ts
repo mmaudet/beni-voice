@@ -72,6 +72,8 @@ export interface HistorySettings {
 
 export interface Config {
   readonly language: SessionLanguage;
+  /** The presenter's default city, which Beni takes for where the presenter is. */
+  readonly place: string;
   readonly transcriptionUrl: string;
   readonly llm: LlmSettings;
   readonly voices: VoiceSettings;
@@ -113,9 +115,9 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
 
 /**
  * Reads the non-secret config file, then applies the environment overrides BENI_LANGUAGE,
- * BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES, BENI_PHONON_URL,
- * BENI_PHONON_VOICE_FR, BENI_GRADIUM_URL, BENI_GRADIUM_VOICE_FR, BENI_GRADIUM_VOICE_EN,
- * BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
+ * BENI_PLACE, BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES,
+ * BENI_PHONON_URL, BENI_PHONON_VOICE_FR, BENI_GRADIUM_URL, BENI_GRADIUM_VOICE_FR,
+ * BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_OUTPUT, BENI_DAEMON_URL,
  * BENI_TTS_PORT and BENI_LOG_LEVEL.
  */
@@ -138,6 +140,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const llm = isRecord(file.llm) ? file.llm : {};
 
   const language = parseLanguage(setting('BENI_LANGUAGE', 'language', file.language));
+  const place = parseName(setting('BENI_PLACE', 'place', file.place), 'a city name');
   const transcriptionUrl = parseHttpUrl(
     setting('BENI_TRANSCRIPTION_URL', 'transcription.url', transcription.url),
   );
@@ -151,6 +154,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
     !language.ok ||
+    !place.ok ||
     !transcriptionUrl.ok ||
     !llmBaseUrl.ok ||
     !llmModel.ok ||
@@ -163,6 +167,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   ) {
     const errors = [
       ...listRejection(language),
+      ...listRejection(place),
       ...listRejection(transcriptionUrl),
       ...listRejection(llmBaseUrl),
       ...listRejection(llmModel),
@@ -179,6 +184,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     ok: true,
     config: {
       language: language.value,
+      place: place.value,
       transcriptionUrl: transcriptionUrl.value,
       llm: { baseUrl: llmBaseUrl.value, model: llmModel.value },
       voices: voices.value,

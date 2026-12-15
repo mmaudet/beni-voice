@@ -10,6 +10,7 @@ const SHIPPED_CONFIG = fileURLToPath(new URL('../beni-voice.config.json', import
 
 const BASE_FILE = {
   language: 'fr',
+  place: 'Paris',
   transcription: { url: 'http://127.0.0.1:8765' },
   llm: { baseUrl: 'https://ai-api.linagora.com/v1', model: 'qwen3.8-scaleway' },
   voices: {
@@ -180,6 +181,58 @@ describe('the voice settings', () => {
         '"voices.gradium.fr" in beni-voice.config.json must be a voice name, not ""',
         '"voices.say.en" in beni-voice.config.json must be a voice name, not undefined',
       ],
+    });
+  });
+});
+
+describe('the place setting', () => {
+  it('is Paris in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.place).toBe('Paris');
+  });
+
+  it('is read from the config file', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', place: 'Lyon' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && loaded.config.place).toBe('Lyon');
+  });
+
+  it('is overridden by the environment', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_PLACE: 'Montréal' });
+
+    expect(loaded.ok && loaded.config.place).toBe('Montréal');
+  });
+
+  it.each([
+    ['an empty name', '', '""'],
+    ['a blank name', '  ', '"  "'],
+    ['a number', 42, '42'],
+    ['null', null, 'null'],
+    ['no name', undefined, 'undefined'],
+  ])('rejects %s as the place in the config file', async (_what, place, shown) => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', place });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [`"place" in beni-voice.config.json must be a city name, not ${shown}`],
+    });
+  });
+
+  it('rejects an empty override, whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_PLACE: '' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['BENI_PLACE must be a city name, not ""'],
     });
   });
 });
