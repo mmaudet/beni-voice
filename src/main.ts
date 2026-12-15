@@ -8,7 +8,7 @@ import { makeDaemonBody } from './adapters/daemon-body.ts';
 import { makeFfmpegRecorder } from './adapters/ffmpeg-recorder.ts';
 import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
 import { makeGradiumVoice } from './adapters/gradium-voice.ts';
-import { type AppLogger, makeJsonLogger } from './adapters/json-logger.ts';
+import { makeJsonLogger } from './adapters/json-logger.ts';
 import {
   describeAddCommand,
   fetchKeychainSecret,
@@ -352,7 +352,7 @@ function describeOutput(settings: OutputSettings): string {
  */
 async function waitUntilTheOperatorQuits(
   conversation: Conversation,
-  logger: AppLogger,
+  logger: Logger,
 ): Promise<void> {
   const signalled = new AbortController();
   const quit = (): void => {
@@ -381,7 +381,7 @@ async function waitUntilTheOperatorQuits(
   }
 }
 
-function pushToTalkAndForget(conversation: Conversation, logger: AppLogger): void {
+function pushToTalkAndForget(conversation: Conversation, logger: Logger): void {
   conversation.pushToTalk().catch((error: unknown) => {
     logger.error('turn_failed', { message: describeError(error) });
   });

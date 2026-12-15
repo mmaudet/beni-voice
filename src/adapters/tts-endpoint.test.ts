@@ -14,7 +14,11 @@ const DAEMON_REQUEST = {
   response_format: 'wav',
 };
 
-const SILENT_LOGGER: Logger = { info: () => undefined, warn: () => undefined };
+const SILENT_LOGGER: Logger = {
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
 
 interface Endpoint {
   readonly endpoint: TtsEndpoint;
@@ -43,6 +47,9 @@ async function startEndpoint(synthesis: Synthesis = { ok: true, wav: WAV }): Pro
         logs.push({ event, fields });
       },
       warn: (event, fields = {}) => {
+        logs.push({ event, fields });
+      },
+      error: (event, fields = {}) => {
         logs.push({ event, fields });
       },
     },

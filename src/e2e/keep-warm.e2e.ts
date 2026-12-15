@@ -87,7 +87,7 @@ describe('questions asked after a pause', () => {
                 shown.push(event);
               },
             },
-            logger: { info: () => undefined, warn: () => undefined },
+            logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
           },
           makeConversationSettings(config, 'fr'),
         );

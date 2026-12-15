@@ -34,7 +34,7 @@ const RESUME_SHOWN_MS = 1_000;
 const LEDS_OFF_REQUEST = { route: 'POST /api/led/preset', body: { preset: 'off' } };
 
 interface LogRecord {
-  readonly level: 'info' | 'warn';
+  readonly level: 'info' | 'warn' | 'error';
   readonly event: string;
   readonly fields: LogFields;
 }
@@ -58,6 +58,9 @@ function makeBody(
       },
       warn: (event, fields = {}) => {
         logs.push({ level: 'warn', event, fields });
+      },
+      error: (event, fields = {}) => {
+        logs.push({ level: 'error', event, fields });
       },
     },
   });

@@ -408,7 +408,7 @@ interface RobotScript {
 }
 
 interface LogRecord {
-  readonly level: 'info' | 'warn';
+  readonly level: 'info' | 'warn' | 'error';
   readonly event: string;
   readonly fields: LogFields;
 }
@@ -815,6 +815,9 @@ function setUp(script: Script = {}): Beni {
         },
         warn: (event, fields = {}) => {
           beni.logs.push({ level: 'warn', event, fields });
+        },
+        error: (event, fields = {}) => {
+          beni.logs.push({ level: 'error', event, fields });
         },
       },
     },
