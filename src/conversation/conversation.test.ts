@@ -56,6 +56,8 @@ const DEFAULT_PLACE = 'Paris';
 class FakeClock implements Clock {
   #now = 0;
   #wallTime: WallTime;
+  /** The calls to come, each with the moment at which it falls due. */
+  readonly #calls = new Set<{ readonly dueAt: number; readonly call: () => void }>();
 
   constructor(wallTime: WallTime) {
     this.#wallTime = wallTime;
@@ -65,8 +67,28 @@ class FakeClock implements Clock {
     return this.#now;
   }
 
+  /** Moves the monotonic clock on, and makes the calls that fall due by then, soonest first. */
   advance(ms: number): void {
     this.#now += ms;
+    const due = [...this.#calls].filter(({ dueAt }) => dueAt <= this.#now);
+    for (const scheduled of due.sort((a, b) => a.dueAt - b.dueAt)) {
+      if (this.#calls.delete(scheduled)) {
+        scheduled.call();
+      }
+    }
+  }
+
+  after(ms: number, call: () => void): () => void {
+    const scheduled = { dueAt: this.#now + ms, call };
+    this.#calls.add(scheduled);
+    return () => {
+      this.#calls.delete(scheduled);
+    };
+  }
+
+  /** How many calls are still to come. */
+  get callsToCome(): number {
+    return this.#calls.size;
   }
 
   wallTime(): WallTime {
@@ -1532,6 +1554,186 @@ describe('a question that nobody speaks', () => {
       'phase idle',
       'turnLedsOff',
     ]);
+  });
+});
+
+describe('a question that goes on', () => {
+  /** Frames of speech, which no silence ends. */
+  function speaking(frames: number): AudioFrame[] {
+    return Array.from({ length: frames }, () => SPEECH);
+  }
+
+  it('is cut at 30 s, whatever is still said, and answered as it is', async () => {
+    const beni = setUp({ questions: ['Une très longue question.'] });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...speaking(938));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.microphone).toEqual(['start', 'stop']);
+    expect(beni.transcribed.map(({ wav }) => readWav(wav).samples.length)).toEqual([
+      938 * FRAME_SAMPLES,
+    ]);
+    expect(beni.played).toEqual(['Une très longue question.']);
+  });
+
+  it('is not cut at 937 frames, which make less than 30 s', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...speaking(937));
+    await settle();
+
+    expect(beni.microphone).toEqual(['start']);
+  });
+
+  it('is given up, not answered, when the limit comes with the first word still to be heard', async () => {
+    const beni = setUp({ question: { silenceMs: 800, noSpeechMs: 5000, limitMs: 5000 } });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(157));
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.transcribed).toEqual([]);
+  });
+
+  it('is cut at 30 s all the same once the detector has failed, which is then asked no more', async () => {
+    const beni = setUp({
+      questions: ['Une très longue question.'],
+      voiceDetection: { failure: 'the model could not run', failsAtFrame: 10 },
+    });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...speaking(937));
+    await settle();
+    const beforeTheLastFrame = [...beni.microphone];
+    beni.hear(SPEECH);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beforeTheLastFrame).toEqual(['start']);
+    expect(beni.microphone).toEqual(['start', 'stop']);
+    expect(beni.detected.frames).toHaveLength(10);
+    expect(beni.played).toEqual(['Une très longue question.']);
+  });
+
+  it('is cut at 30 s all the same when showing the failure of the detector throws', async () => {
+    const beni = setUp({
+      voiceDetection: { failure: 'the model could not run' },
+      displayFailure: new Error('the terminal is gone'),
+    });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...speaking(938));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.microphone).toEqual(['start', 'stop']);
+    expect(beni.logs.filter(({ event }) => event === 'question_listening_failed')).toHaveLength(1);
+  });
+});
+
+describe('a question whose audio stops coming', () => {
+  it('is cut by the clock 2 s after its limit, and answered as it is', async () => {
+    const beni = setUp({ questions: ['Une question coupée.'] });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, SPEECH);
+    await settle();
+    beni.clock.advance(31_999);
+    await settle();
+    const justBefore = [...beni.microphone];
+    beni.clock.advance(1);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(justBefore).toEqual(['start']);
+    expect(beni.microphone).toEqual(['start', 'stop']);
+    expect(beni.played).toEqual(['Une question coupée.']);
+  });
+
+  it('is cut by the clock even when the detector never answers', async () => {
+    const verdicts = Promise.withResolvers<undefined>();
+    const beni = setUp({ voiceDetection: { firstVerdictsGate: verdicts.promise } });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    await settle();
+    beni.clock.advance(32_000);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    verdicts.resolve(undefined);
+
+    expect(beni.microphone).toEqual(['start', 'stop']);
+  });
+
+  it('leaves no call to come once it has ended, with the talk key or on its own', async () => {
+    const beni = setUp({ questions: ['Première question.', 'Deuxième question.'] });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    await settle();
+    const whileListening = beni.clock.callsToCome;
+    await beni.conversation.pushToTalk();
+    const afterTheTalkKey = beni.clock.callsToCome;
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    const afterTheSilence = beni.clock.callsToCome;
+
+    expect(whileListening).toBe(1);
+    expect(afterTheTalkKey).toBe(0);
+    expect(afterTheSilence).toBe(0);
+    expect(beni.played).toEqual(['Première question.', 'Deuxième question.']);
+  });
+});
+
+describe('the settings of a question', () => {
+  it('give the silence that ends it, rounded up to whole frames of 32 ms', async () => {
+    const beni = setUp({ question: { silenceMs: 100, noSpeechMs: 5000, limitMs: 30_000 } });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(3));
+    await settle();
+    const afterThreeFrames = [...beni.microphone];
+    beni.hear(SILENCE);
+    await settle();
+
+    expect(afterThreeFrames).toEqual(['start']);
+    expect(beni.microphone).toEqual(['start', 'stop']);
+  });
+
+  it('give the wait for speech, after which Beni goes back to idle', async () => {
+    const beni = setUp({ question: { silenceMs: 800, noSpeechMs: 1000, limitMs: 30_000 } });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(31));
+    await settle();
+    const afterThirtyOneFrames = [...beni.microphone];
+    beni.hear(SILENCE);
+    await settle();
+
+    expect(afterThirtyOneFrames).toEqual(['start']);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('give the time limit, after which the question is answered as it is', async () => {
+    const beni = setUp({ question: { silenceMs: 800, noSpeechMs: 1000, limitMs: 5000 } });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, SPEECH, SPEECH);
+    await settle();
+    beni.hear(...Array.from({ length: 153 }, () => SPEECH));
+    await settle();
+    const afterAHundredAndFiftySixFrames = [...beni.microphone];
+    beni.hear(SPEECH);
+    await settle();
+
+    expect(afterAHundredAndFiftySixFrames).toEqual(['start']);
+    expect(beni.microphone).toEqual(['start', 'stop']);
   });
 });
 

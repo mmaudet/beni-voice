@@ -78,6 +78,11 @@ export interface Clock {
   now(): number;
   /** What the wall clock shows now, which tells the date and the time of day. */
   wallTime(): WallTime;
+  /**
+   * Calls the function once, after the given milliseconds, unless the function that it returns
+   * cancels the call first. A call to come does not keep the process alive.
+   */
+  after(ms: number, call: () => void): () => void;
 }
 
 export type RecorderStart =

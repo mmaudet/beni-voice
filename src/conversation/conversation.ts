@@ -493,6 +493,7 @@ export class Conversation {
     const listening = new QuestionListening({
       detection: this.#ports.voiceDetector.start(),
       settings: this.#settings.question,
+      clock: this.#ports.clock,
       logger: this.#ports.logger,
       onEnd: (how) => {
         if (how === 'no-speech') {

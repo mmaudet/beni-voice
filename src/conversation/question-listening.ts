@@ -1,6 +1,6 @@
 import { type AudioFrame, FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { describeError, makeFailureLogger } from '../errors.ts';
-import type { Logger, VoiceActivity, VoiceDetection, VoiceReading } from './ports.ts';
+import type { Clock, Logger, VoiceActivity, VoiceDetection, VoiceReading } from './ports.ts';
 
 /** How a question ends other than with the talk key, each limit a duration in milliseconds. */
 export interface QuestionSettings {
@@ -13,22 +13,31 @@ export interface QuestionSettings {
 }
 
 /**
- * How a question ended on its own, as the voice detector heard it: silence after speech, or no
- * speech at all in the time that Beni waits for it.
+ * How a question ended on its own: silence after speech, no speech at all in the time that Beni
+ * waits for it, or the time that a question may last.
  */
-export type QuestionEnd = 'silence' | 'no-speech';
+export type QuestionEnd = 'silence' | 'no-speech' | 'time-limit';
+
+/**
+ * How long after its limit the clock cuts a question that its frames did not. A microphone's audio
+ * reaches the limit in about the time that it takes, so a question that is still listening this
+ * much later has no audio coming, or a detector that cannot keep up with it.
+ */
+const BACKSTOP_GRACE_MS = 2_000;
 
 export interface QuestionListeningOptions {
   /** The voice detection of this question alone. */
   readonly detection: VoiceDetection;
   readonly settings: QuestionSettings;
+  /** Cuts the question at its limit when no frame comes to. */
+  readonly clock: Pick<Clock, 'after'>;
   /** Where a failure of the frames' judging is logged, as no caller waits for it. */
   readonly logger: Logger;
   /** Told once, never while a frame is being handed in, that the question has ended. */
   readonly onEnd: (how: QuestionEnd) => void;
   /**
    * Told once, in the same way, that the detector could not tell. It is not asked again: the
-   * question then ends only as the caller ends it.
+   * question then ends only as the caller ends it, or at its time limit.
    */
   readonly onFailure: (message: string) => void;
 }
@@ -38,22 +47,25 @@ export interface QuestionListeningOptions {
  * frames, so that frames handed out all at once, as the end-to-end tests' recorder does, count
  * as much as those of a microphone, which come in real time. The detector is given one frame at a
  * time, in order, and the question ends from its verdicts, never in the middle of the call that
- * hands a frame in.
+ * hands a frame in. The real clock only backs the time limit up, as a question whose audio stops
+ * coming would otherwise listen for ever.
  */
 export class QuestionListening {
   readonly #detection: VoiceDetection;
   readonly #onEnd: (how: QuestionEnd) => void;
   readonly #onFailure: (message: string) => void;
   readonly #logFailure: (error: unknown) => void;
+  readonly #cancelBackstop: () => void;
   readonly #silenceFrames: number;
   readonly #noSpeechFrames: number;
+  readonly #limitFrames: number;
   /** The frames in turn, each given to the detector once the verdict on the one before is in. */
   #queue: Promise<void> = Promise.resolve();
   #over = false;
   /** Whether the detector has failed, after which it is not asked again. */
   #cannotTell = false;
-  /** The frames that the detector has judged so far. */
-  #judgedFrames = 0;
+  /** The frames heard so far, whatever the detector said of them: they time the question. */
+  #heardFrames = 0;
   #hasSpoken = false;
   /** The frames of silence since the last of speech. */
   #quietFrames = 0;
@@ -65,6 +77,10 @@ export class QuestionListening {
     this.#logFailure = makeFailureLogger(options.logger, 'question_listening_failed');
     this.#silenceFrames = computeFrameCount(options.settings.silenceMs);
     this.#noSpeechFrames = computeFrameCount(options.settings.noSpeechMs);
+    this.#limitFrames = computeFrameCount(options.settings.limitMs);
+    this.#cancelBackstop = options.clock.after(options.settings.limitMs + BACKSTOP_GRACE_MS, () => {
+      this.#cutAtTheBackstop();
+    });
   }
 
   /**
@@ -81,6 +97,7 @@ export class QuestionListening {
   /** Stops listening: no frame is heard from now on, and no verdict ends the question. */
   close(): void {
     this.#over = true;
+    this.#cancelBackstop();
   }
 
   /** Whether the question has ended or been closed, which can happen at any await. */
@@ -89,19 +106,23 @@ export class QuestionListening {
   }
 
   async #judge(frame: AudioFrame): Promise<void> {
-    if (this.#isOver() || this.#cannotTell) {
-      return;
-    }
-    const reading = await this.#detect(frame);
     if (this.#isOver()) {
       return;
     }
-    if (!reading.ok) {
-      this.#cannotTell = true;
-      this.#onFailure(reading.error);
-      return;
+    this.#heardFrames += 1;
+    if (!this.#cannotTell) {
+      const reading = await this.#detect(frame);
+      if (this.#isOver()) {
+        return;
+      }
+      if (reading.ok) {
+        this.#count(reading.activity);
+      } else {
+        this.#cannotTell = true;
+        this.#onFailure(reading.error);
+      }
     }
-    this.#count(reading.activity);
+    this.#endIfDue();
   }
 
   /** A detector that throws breaks its contract: it is one that could not tell. */
@@ -114,22 +135,40 @@ export class QuestionListening {
   }
 
   #count(activity: VoiceActivity): void {
-    this.#judgedFrames += 1;
     if (activity === 'speech') {
       this.#hasSpoken = true;
       this.#quietFrames = 0;
     } else {
       this.#quietFrames += 1;
     }
+  }
+
+  #endIfDue(): void {
     if (this.#hasSpoken && this.#quietFrames >= this.#silenceFrames) {
       this.#end('silence');
-    } else if (!this.#hasSpoken && this.#judgedFrames >= this.#noSpeechFrames) {
+    } else if (!this.#cannotTell && !this.#hasSpoken && this.#heardFrames >= this.#noSpeechFrames) {
+      // A question that nobody speaks is given up, not answered, even when its limit is reached too.
       this.#end('no-speech');
+    } else if (this.#heardFrames >= this.#limitFrames) {
+      this.#end('time-limit');
+    }
+  }
+
+  /** The frames did not reach the limit in time: the audio stopped, or the detector hangs or lags. */
+  #cutAtTheBackstop(): void {
+    if (this.#isOver()) {
+      return;
+    }
+    try {
+      this.#end('time-limit');
+    } catch (error: unknown) {
+      this.#logFailure(error);
     }
   }
 
   #end(how: QuestionEnd): void {
     this.#over = true;
+    this.#cancelBackstop();
     this.#onEnd(how);
   }
 }

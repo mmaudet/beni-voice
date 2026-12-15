@@ -11,7 +11,18 @@ import {
 } from '../audio/frames.ts';
 import { findWavPcm } from '../audio/wav.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { VoiceActivity, VoiceDetection, VoiceDetector } from '../conversation/ports.ts';
+import type {
+  Clock,
+  Logger,
+  VoiceActivity,
+  VoiceDetection,
+  VoiceDetector,
+} from '../conversation/ports.ts';
+import {
+  type QuestionEnd,
+  QuestionListening,
+  type QuestionSettings,
+} from '../conversation/question-listening.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { makeSayVoice } from './say-voice.ts';
 import { SILERO_MODEL_PATH } from './silero-model.ts';
@@ -170,6 +181,81 @@ describe('two detections at once', () => {
 
     expect(together.first).toEqual(aloneFirst);
     expect(together.second).toEqual(aloneSecond);
+  });
+});
+
+describe('a question that the real voice detector listens to', () => {
+  const SETTINGS: QuestionSettings = { silenceMs: 800, noSpeechMs: 5_000, limitMs: 30_000 };
+  /** The frames of 0.8 s, 5 s and 30 s, rounded up to whole frames. */
+  const SILENCE_FRAMES = 25;
+  const NO_SPEECH_FRAMES = 157;
+  const LIMIT_FRAMES = 938;
+  const SILENT_LOGGER: Logger = {
+    info: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  };
+  /** The frames alone end the question here, however long the detector takes to judge them. */
+  const NEVER_DUE: Pick<Clock, 'after'> = { after: () => () => undefined };
+
+  interface Ended {
+    readonly how: QuestionEnd;
+    /** How many frames the detector had judged when the question ended. */
+    readonly judged: number;
+  }
+
+  async function listenTo(frames: readonly AudioFrame[]): Promise<Ended> {
+    const detection = detector.start();
+    const ended = Promise.withResolvers<Ended>();
+    let judged = 0;
+    const listening = new QuestionListening({
+      detection: {
+        detect: (frame) => {
+          judged += 1;
+          return detection.detect(frame);
+        },
+      },
+      settings: SETTINGS,
+      clock: NEVER_DUE,
+      logger: SILENT_LOGGER,
+      onEnd: (how) => {
+        ended.resolve({ how, judged });
+      },
+      onFailure: (message) => {
+        ended.reject(new Error(message));
+      },
+    });
+    for (const frame of frames) {
+      listening.hearAndForget(frame);
+    }
+    return ended.promise;
+  }
+
+  it('ends 0.8 s after the last of its speech', async () => {
+    const speech = getSpoken(QUESTIONS[0].text);
+    const frames = [...silence(SECOND_FRAMES), ...speech, ...silence(SECOND_FRAMES)];
+    const activities = await detectAll(detector.start(), frames);
+
+    const ended = await listenTo(frames);
+
+    expect(ended.how).toBe('silence');
+    expect(ended.judged).toBe(activities.lastIndexOf('speech') + 1 + SILENCE_FRAMES);
+    expect(ended.judged).toBeLessThanOrEqual(SECOND_FRAMES + speech.length + SILENCE_FRAMES);
+  });
+
+  it('is given up when nobody speaks within 5 s', async () => {
+    const ended = await listenTo(silence(2 * NO_SPEECH_FRAMES));
+
+    expect(ended).toEqual({ how: 'no-speech', judged: NO_SPEECH_FRAMES });
+  });
+
+  it('is cut at 30 s when the speech goes on', async () => {
+    const speech = getSpoken(QUESTIONS[0].text);
+    const repeats = Math.ceil((LIMIT_FRAMES + 1) / speech.length);
+
+    const ended = await listenTo(Array.from({ length: repeats }, () => speech).flat());
+
+    expect(ended).toEqual({ how: 'time-limit', judged: LIMIT_FRAMES });
   });
 });
 
