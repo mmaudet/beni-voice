@@ -1,3 +1,4 @@
+import { type AudioFrame, encodeFramesAsWav } from '../audio/frames.ts';
 import { computeWavAudioMs, isPlayableWav } from '../audio/wav.ts';
 import { describeError } from '../errors.ts';
 import { hasWords } from '../text.ts';
@@ -69,6 +70,15 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
 interface Heard {
   readonly text: string;
   readonly transcriptionMs: number | null;
+}
+
+/**
+ * The question being asked: the recording that captures the microphone, and the frames that it has
+ * handed out so far, which are the question's audio from the start of the question to its end.
+ */
+interface QuestionAudio {
+  readonly recording: Recording;
+  readonly frames: AudioFrame[];
 }
 
 /** How a turn went, for the logs. */
@@ -240,7 +250,8 @@ export class Conversation {
   readonly #ports: ConversationPorts;
   readonly #settings: ConversationSettings;
   #phase: Phase = 'idle';
-  #recording: Recording | null = null;
+  /** The question being asked, while the presenter speaks. */
+  #questionAudio: QuestionAudio | null = null;
   #listeningSince = 0;
   #closed = false;
   /** The phase the session was in when the presenter quit, or null before. */
@@ -352,9 +363,9 @@ export class Conversation {
     this.#closed = true;
     this.#quitDuring = this.#phase;
     this.#turn.cancellation.abort();
-    const recording = this.#recording;
-    this.#recording = null;
-    await recording?.discard();
+    const questionAudio = this.#questionAudio;
+    this.#questionAudio = null;
+    await questionAudio?.recording.discard();
     if (this.#ports.output.kind === 'robot') {
       this.#showOnTheLedsAndForget(this.#ports.output.body, 'off');
       await this.#ledChanges;
@@ -440,7 +451,12 @@ export class Conversation {
 
   async #startListening(): Promise<void> {
     this.#enter('opening');
-    const started = await this.#ports.recorder.start();
+    // The recorder hands out its first frame before it says that audio flows, so the frames are
+    // kept from the moment it starts.
+    const frames: AudioFrame[] = [];
+    const started = await this.#ports.recorder.start((frame) => {
+      frames.push(frame);
+    });
     if (!started.ok) {
       this.#reportProblem('recording', started.error);
       this.#enter('idle');
@@ -450,7 +466,7 @@ export class Conversation {
       await started.recording.discard();
       return;
     }
-    this.#recording = started.recording;
+    this.#questionAudio = { recording: started.recording, frames };
     this.#listeningSince = this.#ports.clock.now();
     this.#keepTranscriptionWarmAndForget();
     this.#keepVoicesWarmAndForget();
@@ -528,15 +544,15 @@ export class Conversation {
   }
 
   async #answerTheQuestion(): Promise<void> {
-    const recording = this.#recording;
-    if (recording === null) {
+    const questionAudio = this.#questionAudio;
+    if (questionAudio === null) {
       return;
     }
-    this.#recording = null;
+    this.#questionAudio = null;
     this.#turn = makeTurn();
     const endOfQuestion = this.#ports.clock.now();
     this.#enter('transcribing');
-    const heard = await this.#transcribe(recording);
+    const heard = await this.#transcribe(questionAudio);
     // A quit aborts the request under way, and a stop leaves it unheeded: what failed is not
     // shown, as it was no answer.
     if (this.#isCutShort()) {
@@ -787,15 +803,17 @@ export class Conversation {
   }
 
   /** Returns what Beni heard, empty when the question could not be transcribed. */
-  async #transcribe(recording: Recording): Promise<Heard> {
-    const audio = await recording.stop();
-    if (!audio.ok) {
-      this.#reportProblem('recording', audio.error);
+  async #transcribe({ recording, frames }: QuestionAudio): Promise<Heard> {
+    const stopped = await recording.stop();
+    if (!stopped.ok) {
+      this.#reportProblem('recording', stopped.error);
       return { text: '', transcriptionMs: null };
     }
+    // The recording has handed out its last frame by now, so the WAV holds the whole question.
+    const wav = encodeFramesAsWav(frames);
     const started = this.#ports.clock.now();
     const transcription = await this.#unlessStopped(
-      this.#ports.transcriber.transcribe(audio.wav, this.#settings.language),
+      this.#ports.transcriber.transcribe(wav, this.#settings.language),
       { ok: false, error: CUT_SHORT_REASON },
     );
     const transcriptionMs = computeDurationMs(started, this.#ports.clock.now());
