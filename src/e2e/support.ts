@@ -33,6 +33,7 @@ import type {
   VoiceDetector,
   VoiceProvider,
 } from '../conversation/ports.ts';
+import type { SourceName } from '../conversation/sources.ts';
 import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
 import { computeTextLength, SPOKEN_LIMITS } from '../conversation/spoken-answer.ts';
 import { isRecord } from '../json.ts';
@@ -41,6 +42,13 @@ import { isRecord } from '../json.ts';
 
 /** The repository root, where beni-voice runs and finds its config file. */
 export const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+
+/** The sources whose servers the Twake launcher starts, which the tests of Twake read. */
+export const TWAKE_SOURCE_NAMES = [
+  'calendar',
+  'mail',
+  'chat',
+] as const satisfies readonly SourceName[];
 
 /** The name of every temporary folder a test makes, unlike those of beni-voice itself. */
 export const TEST_TEMP_DIR_PREFIX = 'beni-voice-e2e-';

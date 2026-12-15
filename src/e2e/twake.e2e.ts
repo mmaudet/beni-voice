@@ -6,10 +6,16 @@ import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeBrainSettings } from '../config.ts';
 import { computeOfferedName, makeChatBrain } from '../conversation/chat-brain.ts';
 import type { Answer, Brain } from '../conversation/ports.ts';
-import { SOURCE_NAMES, SOURCES, selectSources, type Source } from '../conversation/sources.ts';
+import { SOURCES, selectSources, type Source } from '../conversation/sources.ts';
 import { isRecord } from '../json.ts';
 import { fetchInboxLookup, type InboxLookup } from '../startup.ts';
-import { fetchLlmKey, fetchTestConfig, findSpeechProblems, makeTestChatModel } from './support.ts';
+import {
+  fetchLlmKey,
+  fetchTestConfig,
+  findSpeechProblems,
+  makeTestChatModel,
+  TWAKE_SOURCE_NAMES,
+} from './support.ts';
 
 // End-to-end tests of Beni with the Twake services, against their live MCP servers, which
 // mcp-twake-ai starts on its own sessions with Twake, and the real language model's API. As in
@@ -19,7 +25,7 @@ import { fetchLlmKey, fetchTestConfig, findSpeechProblems, makeTestChatModel } f
 
 const TODAY_QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
 
-const ALL_SOURCES = selectSources(SOURCE_NAMES);
+const TWAKE_SOURCES = selectSources(TWAKE_SOURCE_NAMES);
 
 /** How much of the newest unread mail the tests list, the most that search_emails gives. */
 const UNREAD_MAIL_LISTED = 100;
@@ -73,8 +79,8 @@ beforeAll(async () => {
   const config = await fetchTestConfig();
   const apiKey = await fetchLlmKey();
   const [forBeni, forTests] = await Promise.all([
-    startSourceServers(ALL_SOURCES, config.tools.timeoutMs),
-    startSourceServers(ALL_SOURCES, READ_TIMEOUT_MS),
+    startSourceServers(TWAKE_SOURCES, config.tools.timeoutMs),
+    startSourceServers(TWAKE_SOURCES, READ_TIMEOUT_MS),
   ]);
   servers = forBeni.started;
   readers = forTests.started;
@@ -106,7 +112,7 @@ afterAll(async () => {
 });
 
 describe('the live MCP servers of the Twake services', () => {
-  it.each(ALL_SOURCES.map((source) => [source.displayName, source] as const))(
+  it.each(TWAKE_SOURCES.map((source) => [source.displayName, source] as const))(
     'list each allowed tool of %s, as only reading',
     (_name, source) => {
       const listed = new Map(servers.get(source)?.tools.map((tool) => [tool.name, tool.readOnly]));
@@ -267,7 +273,7 @@ function hasRead(answer: Answer, source: Source, toolName: string): boolean {
 }
 
 function isAllowedTool(offeredName: string): boolean {
-  return ALL_SOURCES.some((source) =>
+  return TWAKE_SOURCES.some((source) =>
     source.tools.some((name) => offeredName === computeOfferedName(source.serverName, name)),
   );
 }
