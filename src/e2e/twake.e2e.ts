@@ -12,6 +12,7 @@ import { fetchInboxLookup, type InboxLookup } from '../startup.ts';
 import {
   fetchLlmKey,
   fetchTestConfig,
+  fetchTestSecret,
   findSpeechProblems,
   makeTestChatModel,
   TWAKE_SOURCE_NAMES,
@@ -79,13 +80,19 @@ beforeAll(async () => {
   const config = await fetchTestConfig();
   const apiKey = await fetchLlmKey();
   const [forBeni, forTests] = await Promise.all([
-    startSourceServers(TWAKE_SOURCES, config.tools.timeoutMs),
-    startSourceServers(TWAKE_SOURCES, READ_TIMEOUT_MS),
+    startSourceServers(TWAKE_SOURCES, {
+      callTimeoutMs: config.tools.timeoutMs,
+      fetchKey: fetchTestSecret,
+    }),
+    startSourceServers(TWAKE_SOURCES, {
+      callTimeoutMs: READ_TIMEOUT_MS,
+      fetchKey: fetchTestSecret,
+    }),
   ]);
   servers = forBeni.started;
   readers = forTests.started;
   const failures = [...forBeni.failures, ...forTests.failures].map(
-    ([source, error]) => `${source.displayName}: ${error}`,
+    ([source, { reason }]) => `${source.displayName}: ${reason}`,
   );
   if (failures.length > 0) {
     throw new Error(`these tests need the servers of the Twake services: ${failures.join('; ')}`);

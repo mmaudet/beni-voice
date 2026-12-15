@@ -239,10 +239,10 @@ describe('the place setting', () => {
 });
 
 describe('the sources setting', () => {
-  it('is the calendar, the mail and the chat, in the shipped config', async () => {
+  it('is the calendar, the mail, the chat and the weather, in the shipped config', async () => {
     const loaded = await fetchConfig(SHIPPED_CONFIG, {});
 
-    expect(loaded.ok && loaded.config.sources).toEqual(['calendar', 'mail', 'chat']);
+    expect(loaded.ok && loaded.config.sources).toEqual(['calendar', 'mail', 'chat', 'weather']);
   });
 
   it('is overridden by the environment, with names separated by commas', async () => {

@@ -1,12 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { describeAddCommand, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
+import { describeAddCommand, describeHowToAddKey, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
 import type { OpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { runProcess } from './adapters/processes.ts';
 import { hasSayVoice, MANAGE_VOICES_PATH } from './adapters/say-voice.ts';
 import {
   describeLoginCommand,
   describeStartCommand,
+  type SourceFailure,
   type SourceServers,
 } from './adapters/source-servers.ts';
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
@@ -82,14 +83,14 @@ export interface StartupWarning {
 export function findSourceWarnings(sourceServers: SourceServers): StartupWarning[] {
   const unavailableSources = SOURCE_NAMES.flatMap((name): StartupWarning[] => {
     const source = SOURCES[name];
-    const reason = sourceServers.failures.get(source);
-    return reason === undefined
+    const failure = sourceServers.failures.get(source);
+    return failure === undefined
       ? []
       : [
           {
-            line: describeUnavailableSource(source, reason),
+            line: describeUnavailableSource(source, failure),
             event: 'source_unavailable',
-            fields: { source: name, reason },
+            fields: { source: name, reason: failure.reason },
           },
         ];
   });
@@ -105,11 +106,17 @@ export function findSourceWarnings(sourceServers: SourceServers): StartupWarning
 
 /**
  * What the presenter reads of a source whose server did not start: why, on one line, and how to
- * fix it. The launcher signs in to Twake with its own session, which the presenter opens; a server
- * that signs in to nothing has nothing to add to why.
+ * fix it. A key is added to the Keychain. The launcher signs in to Twake with its own session,
+ * which the presenter opens; a server that signs in to nothing has nothing to add to why.
  */
-function describeUnavailableSource(source: Source, reason: string): string {
-  const said = ensureFullStop(normalizeToOneLine(reason));
+function describeUnavailableSource(source: Source, failure: SourceFailure): string {
+  const said = ensureFullStop(normalizeToOneLine(failure.reason));
+  if (failure.kind === 'key') {
+    return (
+      `${source.displayName} is off, as its key could not be read from the Keychain: ${said} ` +
+      describeHowToAddKey(failure.item)
+    );
+  }
   const why =
     `${source.displayName} is off, as its MCP server did not start with ` +
     `${describeStartCommand(source)}: ${said}`;

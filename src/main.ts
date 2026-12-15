@@ -164,7 +164,10 @@ async function main(): Promise<number> {
   // The model is offered the tools of each active source as its server lists them when it starts.
   // A source whose server does not start is left out as one that is not active is, and warned of
   // once the checks have passed: Beni starts with the others, or with none.
-  const sourceServers = await startSourceServers(sources, config.tools.timeoutMs);
+  const sourceServers = await startSourceServers(sources, {
+    callTimeoutMs: config.tools.timeoutMs,
+    fetchKey: (item) => fetchKeychainSecret(item, session.signal),
+  });
   const toolServers = [...sourceServers.started.values()];
   // The brain's persona gives the model the inbox's id, so the id is looked up before the brain is
   // built. Beni starts without it when the lookup fails, and the warning comes with the others.

@@ -14,6 +14,7 @@ import {
   fetchKeychainSecret,
   GRADIUM_API_KEY_ITEM,
   type KeychainItem,
+  type KeychainSecret,
   LLM_API_KEY_ITEM,
 } from '../adapters/keychain.ts';
 import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
@@ -71,15 +72,16 @@ const QUESTION_SILENCE_MS = '5000';
  * The services and voices of the tests: the transcription service and the Phonon server that the
  * end-to-end setup started, or that BENI_TRANSCRIPTION_URL and BENI_PHONON_URL named, and Phonon's
  * voice from the config file, whatever BENI_PHONON_VOICE_FR says, as the tests' server has none of
- * the presenter's own voices. The sources are the config file's too, whatever BENI_SOURCES says, as
- * the tests read every source.
+ * the presenter's own voices. The sources are those of Twake, whatever the config file and
+ * BENI_SOURCES say: these tests read Twake, and need no key for the weather, which has tests of
+ * its own.
  */
 function makeTestServiceEnv(): NodeJS.ProcessEnv {
   return {
     BENI_TRANSCRIPTION_URL: inject('transcriptionUrl'),
     BENI_PHONON_URL: inject('phononUrl'),
     BENI_PHONON_VOICE_FR: undefined,
-    BENI_SOURCES: undefined,
+    BENI_SOURCES: TWAKE_SOURCE_NAMES.join(','),
   };
 }
 
@@ -108,10 +110,18 @@ export function fetchLlmKey(): Promise<string> {
   return fetchTestKey(LLM_API_KEY_ITEM, "the language model's key");
 }
 
-async function fetchTestKey(item: KeychainItem, what: string): Promise<string> {
+/** A key from the Keychain, as beni-voice reads it. */
+export async function fetchTestSecret(item: KeychainItem): Promise<KeychainSecret> {
   const session = new AbortController();
-  const secret = await fetchKeychainSecret(item, session.signal);
-  session.abort();
+  try {
+    return await fetchKeychainSecret(item, session.signal);
+  } finally {
+    session.abort();
+  }
+}
+
+async function fetchTestKey(item: KeychainItem, what: string): Promise<string> {
+  const secret = await fetchTestSecret(item);
   if (!secret.ok) {
     throw new Error(`this test needs ${what} in the Keychain: ${secret.error}`);
   }

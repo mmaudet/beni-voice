@@ -70,6 +70,8 @@ function callTheTool(name: unknown, args: unknown): Reply {
       };
     case 'reads_the_environment':
       return { result: { content: [{ type: 'text', text: readVariable(args) }] } };
+    case 'reads_the_arguments':
+      return { result: { content: [{ type: 'text', text: process.argv.slice(1).join(' ') }] } };
     case 'never_answers':
       return 'no answer';
     case 'answers_late':

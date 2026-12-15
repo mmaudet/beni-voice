@@ -1,11 +1,9 @@
 import { fileURLToPath } from 'node:url';
 
 import type { Source, SourceLaunch } from '../conversation/sources.ts';
-import {
-  startMcpToolServer,
-  type RunningToolServer,
-  type ToolServerStart,
-} from './mcp-tool-server.ts';
+import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
+import { type KeychainItem, type KeychainSecret, makeKeychainItem } from './keychain.ts';
+import { startMcpToolServer, type RunningToolServer } from './mcp-tool-server.ts';
 
 /** Where the scripts of beni-voice's own servers are. */
 const SERVERS_FOLDER = new URL('../servers/', import.meta.url);
@@ -19,12 +17,29 @@ const START_TIMEOUT_MS = 15_000;
  */
 const START_ATTEMPTS = 2;
 
+/** Why the server of a source did not start. */
+export type SourceFailure =
+  | {
+      /** The key that the server needs could not be read, so its server was not started. */
+      readonly kind: 'key';
+      readonly item: KeychainItem;
+      readonly reason: string;
+    }
+  | { readonly kind: 'start'; readonly reason: string };
+
 /** The servers of some sources, once each has started or failed to. */
 export interface SourceServers {
   /** The servers that started, by source, in the order of the sources. */
   readonly started: ReadonlyMap<Source, RunningToolServer>;
   /** Why each of the other servers did not start, by source. */
-  readonly failures: ReadonlyMap<Source, string>;
+  readonly failures: ReadonlyMap<Source, SourceFailure>;
+}
+
+export interface SourceServerSettings {
+  /** How long a call of a tool may take. */
+  readonly callTimeoutMs: number;
+  /** Reads the key that the server of a source needs, from where it is kept. */
+  readonly fetchKey: (item: KeychainItem) => Promise<KeychainSecret>;
 }
 
 /** A command with its arguments. */
@@ -56,39 +71,57 @@ export function describeLoginCommand(source: Source): string | null {
 }
 
 /**
- * Starts the sources' MCP servers at once, each as its source declares. A server that does not
- * start leaves the others running.
+ * Starts the sources' MCP servers at once, each as its source declares, with the key that its
+ * source needs. A server that does not start leaves the others running.
  */
 export async function startSourceServers(
   sources: readonly Source[],
-  callTimeoutMs: number,
+  settings: SourceServerSettings,
 ): Promise<SourceServers> {
   const starts = await Promise.all(
-    sources.map(async (source) => ({
-      source,
-      start: await startSourceServer(source, callTimeoutMs),
-    })),
+    sources.map(async (source) => ({ source, start: await startSourceServer(source, settings) })),
   );
   const started = new Map<Source, RunningToolServer>();
-  const failures = new Map<Source, string>();
+  const failures = new Map<Source, SourceFailure>();
   for (const { source, start } of starts) {
     if (start.ok) {
       started.set(source, start.server);
     } else {
-      failures.set(source, start.error);
+      failures.set(source, start.failure);
     }
   }
   return { started, failures };
 }
 
-function startSourceServer(source: Source, callTimeoutMs: number): Promise<ToolServerStart> {
-  const { command, args } = makeStartCommand(source.launch);
-  return startMcpToolServer({
+type SourceStart =
+  | { readonly ok: true; readonly server: RunningToolServer }
+  | { readonly ok: false; readonly failure: SourceFailure };
+
+async function startSourceServer(
+  source: Source,
+  settings: SourceServerSettings,
+): Promise<SourceStart> {
+  const { launch } = source;
+  // What an own server needs reaches it through its environment only: the arguments of a process
+  // can be listed.
+  let env: Readonly<Record<string, string>> = {};
+  if (launch.kind === 'own') {
+    const item = makeKeychainItem(launch.keyAccount);
+    const key = await settings.fetchKey(item);
+    if (!key.ok) {
+      return { ok: false, failure: { kind: 'key', item, reason: key.error } };
+    }
+    env = { [API_KEY_ENV]: key.secret, [TOOL_TIMEOUT_ENV]: String(settings.callTimeoutMs) };
+  }
+  const { command, args } = makeStartCommand(launch);
+  const start = await startMcpToolServer({
     name: source.serverName,
     command,
     args,
+    env,
     startTimeoutMs: START_TIMEOUT_MS,
     startAttempts: START_ATTEMPTS,
-    callTimeoutMs,
+    callTimeoutMs: settings.callTimeoutMs,
   });
+  return start.ok ? start : { ok: false, failure: { kind: 'start', reason: start.error } };
 }

@@ -67,6 +67,8 @@ export type SourceLaunch =
       readonly kind: 'own';
       /** Its script in src/servers, such as weather-server.ts. */
       readonly script: string;
+      /** The account, in beni-voice's service of the Keychain, that holds the key it needs. */
+      readonly keyAccount: string;
     };
 
 /**
@@ -235,7 +237,7 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
   weather: {
     serverName: 'open-meteo',
     displayName: 'Open-Meteo',
-    launch: { kind: 'own', script: 'weather-server.ts' },
+    launch: { kind: 'own', script: 'weather-server.ts', keyAccount: 'open-meteo.com' },
     tools: ['get_weather'],
     acknowledgements: { fr: 'Je regarde la météo.', en: 'Let me check the weather.' },
     persona: {

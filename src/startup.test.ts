@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { RunningToolServer } from './adapters/mcp-tool-server.ts';
-import type { SourceServers } from './adapters/source-servers.ts';
+import type { SourceFailure, SourceServers } from './adapters/source-servers.ts';
 import type { ToolDescription, ToolResult } from './conversation/ports.ts';
 import { type Source, SOURCES } from './conversation/sources.ts';
 import { describeStartupChecks, fetchInboxLookup, findSourceWarnings } from './startup.ts';
@@ -96,14 +96,25 @@ function makeMailServer(
   return { server, calls };
 }
 
-/** What the servers of some sources came to: those that started, and why the others did not. */
+/**
+ * What the servers of some sources came to: those that started, and why the others did not. A
+ * reason alone says that the server did not start.
+ */
 interface Outcomes {
   readonly started?: readonly (readonly [Source, RunningToolServer])[];
-  readonly failures?: readonly (readonly [Source, string])[];
+  readonly failures?: readonly (readonly [Source, string | SourceFailure])[];
 }
 
 function makeSourceServers({ started = [], failures = [] }: Outcomes): SourceServers {
-  return { started: new Map(started), failures: new Map(failures) };
+  return {
+    started: new Map(started),
+    failures: new Map(
+      failures.map(([source, failure]): [Source, SourceFailure] => [
+        source,
+        typeof failure === 'string' ? { kind: 'start', reason: failure } : failure,
+      ]),
+    ),
+  };
 }
 
 describe('what the startup warns of in the sources', () => {
@@ -194,6 +205,26 @@ describe('what the startup warns of in the sources', () => {
         'mcp-twake-ai run chat --agent beni-voice: Connection closed. It said: Matrix device ' +
         'not found. beni-voice reads Twake through mcp-twake-ai: check that it is installed, ' +
         'and log in to Twake with: mcp-twake-ai login --chat --agent beni-voice',
+    ]);
+  });
+
+  it('names a source whose key could not be read, why, and how to add it, and logs the same', () => {
+    const reason =
+      'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.';
+    const item = { service: 'beni-voice', account: 'open-meteo.com' };
+    const servers = makeSourceServers({
+      failures: [[SOURCES.weather, { kind: 'key', item, reason }]],
+    });
+
+    expect(findSourceWarnings(servers)).toEqual([
+      {
+        line:
+          `Open-Meteo is off, as its key could not be read from the Keychain: ${reason} ` +
+          'Add it with this command, which prompts for the key: ' +
+          'security add-generic-password -U -s beni-voice -a open-meteo.com -w',
+        event: 'source_unavailable',
+        fields: { source: 'weather', reason },
+      },
     ]);
   });
 
