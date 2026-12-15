@@ -2,7 +2,7 @@
   "name": "beni-voice",
   "version": "0.1.0",
   "private": true,
-  "description": "Voice assistant for the Twake.ai workplace, embodied by the Beni robot.",
+  "description": "A French and English voice assistant embodied by the Mondo Beni robot.",
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
