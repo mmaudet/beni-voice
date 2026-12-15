@@ -12,8 +12,11 @@ export interface QuestionSettings {
   readonly limitMs: number;
 }
 
-/** How a question ended on its own, as the voice detector heard it. */
-export type QuestionEnd = 'silence';
+/**
+ * How a question ended on its own, as the voice detector heard it: silence after speech, or no
+ * speech at all in the time that Beni waits for it.
+ */
+export type QuestionEnd = 'silence' | 'no-speech';
 
 export interface QuestionListeningOptions {
   /** The voice detection of this question alone. */
@@ -43,11 +46,14 @@ export class QuestionListening {
   readonly #onFailure: (message: string) => void;
   readonly #logFailure: (error: unknown) => void;
   readonly #silenceFrames: number;
+  readonly #noSpeechFrames: number;
   /** The frames in turn, each given to the detector once the verdict on the one before is in. */
   #queue: Promise<void> = Promise.resolve();
   #over = false;
   /** Whether the detector has failed, after which it is not asked again. */
   #cannotTell = false;
+  /** The frames that the detector has judged so far. */
+  #judgedFrames = 0;
   #hasSpoken = false;
   /** The frames of silence since the last of speech. */
   #quietFrames = 0;
@@ -58,6 +64,7 @@ export class QuestionListening {
     this.#onFailure = options.onFailure;
     this.#logFailure = makeFailureLogger(options.logger, 'question_listening_failed');
     this.#silenceFrames = computeFrameCount(options.settings.silenceMs);
+    this.#noSpeechFrames = computeFrameCount(options.settings.noSpeechMs);
   }
 
   /**
@@ -107,6 +114,7 @@ export class QuestionListening {
   }
 
   #count(activity: VoiceActivity): void {
+    this.#judgedFrames += 1;
     if (activity === 'speech') {
       this.#hasSpoken = true;
       this.#quietFrames = 0;
@@ -115,6 +123,8 @@ export class QuestionListening {
     }
     if (this.#hasSpoken && this.#quietFrames >= this.#silenceFrames) {
       this.#end('silence');
+    } else if (!this.#hasSpoken && this.#judgedFrames >= this.#noSpeechFrames) {
+      this.#end('no-speech');
     }
   }
 

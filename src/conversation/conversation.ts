@@ -66,7 +66,8 @@ export interface ConversationSettings {
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   idle: ['opening'],
   opening: ['listening', 'idle'],
-  listening: ['transcribing'],
+  // A question that nobody speaks is given up, with no turn.
+  listening: ['transcribing', 'idle'],
   // A turn that the presenter stops goes back to idle from wherever it is.
   transcribing: ['thinking', 'speaking', 'idle'],
   thinking: ['speaking', 'idle'],
@@ -493,8 +494,12 @@ export class Conversation {
       detection: this.#ports.voiceDetector.start(),
       settings: this.#settings.question,
       logger: this.#ports.logger,
-      onEnd: () => {
-        this.#answerTheEndedQuestionAndForget();
+      onEnd: (how) => {
+        if (how === 'no-speech') {
+          this.#giveUpTheQuestionAndForget();
+        } else {
+          this.#answerTheEndedQuestionAndForget();
+        }
       },
       onFailure: (message) => {
         this.#reportTheEndOfTheQuestionCannotBeHeard(message);
@@ -513,6 +518,33 @@ export class Conversation {
   #answerTheEndedQuestionAndForget(): void {
     this.#turnUnderWay = this.#answerTheQuestion();
     this.#turnUnderWay.catch(makeFailureLogger(this.#ports.logger, 'turn_failed'));
+  }
+
+  /** There is no turn to tell of a failure, so it is logged here. */
+  #giveUpTheQuestionAndForget(): void {
+    this.#giveUpTheQuestion().catch(
+      makeFailureLogger(this.#ports.logger, 'question_given_up_failed'),
+    );
+  }
+
+  /**
+   * Nobody spoke: the question is dropped, with the audio that it holds, and Beni goes back to
+   * idle, where the next press of the talk key starts listening again. No turn begins, so nothing
+   * is transcribed and no timings show. The microphone is let go of before idle, so that the
+   * next question finds it free.
+   */
+  async #giveUpTheQuestion(): Promise<void> {
+    const questionAudio = this.#takeTheQuestion();
+    if (questionAudio === null) {
+      return;
+    }
+    try {
+      await questionAudio.recording.discard();
+    } finally {
+      if (!this.#closed) {
+        this.#enter('idle');
+      }
+    }
   }
 
   /**

@@ -1465,6 +1465,76 @@ describe('a question that ends in silence', () => {
   });
 });
 
+describe('a question that nobody speaks', () => {
+  it('is given up after 5 s without speech: no turn begins, and Beni goes back to idle', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(157));
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(phasesOf(beni)).toEqual(['opening', 'listening', 'idle']);
+    expect(beni.transcribed).toEqual([]);
+    expect(beni.logs.map(({ event }) => event)).not.toContain('turn');
+  });
+
+  it('is listened to through 156 frames of silence, which make less than 5 s, and given up with the 157th', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(156));
+    await settle();
+    const beforeTheLastFrame = [...beni.microphone];
+    beni.hear(SILENCE);
+    await settle();
+
+    expect(beforeTheLastFrame).toEqual(['start']);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('is not given up once somebody has spoken within the 5 s, whatever follows', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(150), SPEECH, ...silence(10));
+    await settle();
+
+    expect(beni.microphone).toEqual(['start']);
+    expect(phasesOf(beni)).toEqual(['opening', 'listening']);
+  });
+
+  it('leaves the next press of the talk key a new question, whose 5 s count from nothing', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(157));
+    await settle();
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(156));
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard', 'start']);
+    expect(phasesOf(beni)).toEqual(['opening', 'listening', 'idle', 'opening', 'listening']);
+  });
+
+  it('turns the robot LEDs off, as for any return to idle', async () => {
+    const beni = setUp({ output: 'robot' });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(157));
+    await settle();
+
+    expect(beni.timeline).toEqual([
+      'phase opening',
+      'phase listening',
+      'lightLeds blue',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+  });
+});
+
 describe('a voice detector that cannot tell', () => {
   it('shows the problem once, and leaves the end of the question to the talk key', async () => {
     const beni = setUp({ voiceDetection: { failure: 'the model could not run', failsAtFrame: 2 } });
