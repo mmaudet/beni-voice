@@ -5,11 +5,12 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
-import type { Config } from '../config.ts';
+import { type Config, makeConversationSettings } from '../config.ts';
 import { type BrainTools, makeChatBrain } from '../conversation/chat-brain.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { TurnEvent } from '../conversation/ports.ts';
+import type { ToolServer, TurnEvent } from '../conversation/ports.ts';
+import { type Source, selectSources } from '../conversation/sources.ts';
 import {
   BeniVoiceProcess,
   fetchLlmKey,
@@ -32,6 +33,9 @@ const KEY_LIKE = /sk-[\w-]{6,}/;
 
 /** These tests are about the persona's answers, which need no tool. */
 const NO_TOOLS: BrainTools = { servers: [], maxRounds: 0 };
+
+/** What Beni says of what it cannot consult. */
+const CANNOT_CONSULT = /ne (peux|pouvez) pas|pas accès|impossible/i;
 
 let config: Config;
 let apiKey: string;
@@ -65,6 +69,25 @@ describe("Beni's answers from the real language model", () => {
 
     expect(answer).not.toMatch(/\d/);
     expect(findSpeechProblems(answer)).toEqual([]);
+  });
+});
+
+// With the mail turned off, the model hears of the calendar and the chat only, and is offered
+// their tools, which read nothing here.
+describe("Beni's answers with the mail turned off", () => {
+  it('say that Beni cannot consult the mail, and call no tool', async () => {
+    const tools: BrainTools = {
+      servers: selectSources(['calendar', 'chat']).map(makeIdleServer),
+      maxRounds: config.tools.maxRounds,
+    };
+    const brain = makeChatBrain(makeTestChatModel(config, apiKey), 'fr', tools, SYSTEM_CLOCK);
+
+    const answer = await brain.answer("Est-ce que j'ai des mails importants non lus ?", []);
+
+    expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
+    expect(answer.toolUses).toEqual([]);
+    expect(answer.ok && CANNOT_CONSULT.test(answer.text)).toBe(true);
+    expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
   });
 });
 
@@ -130,6 +153,20 @@ describe('the beni-voice command', () => {
   });
 });
 
+/** A server that lists the source's allowed tools as only reading, and reads nothing. */
+function makeIdleServer(source: Source): ToolServer {
+  return {
+    name: source.serverName,
+    tools: source.tools.map((name) => ({
+      name,
+      description: `The ${name} tool of ${source.displayName}.`,
+      inputSchema: { type: 'object', properties: {} },
+      readOnly: true,
+    })),
+    callTool: () => Promise.resolve({ ok: true, content: 'Nothing.' }),
+  };
+}
+
 /** Asks the brain a question as text, at the start of a session. */
 async function fetchBrainAnswer(language: SessionLanguage, question: string): Promise<string> {
   const brain = makeChatBrain(makeTestChatModel(config, apiKey), language, NO_TOOLS, SYSTEM_CLOCK);
@@ -180,7 +217,7 @@ async function fetchAnsweredSession(
         },
         logger: logs.logger,
       },
-      { language, historyExchanges: config.history.exchanges },
+      makeConversationSettings(config, language),
     );
     let unasked = questions.length;
     while (unasked > 0) {

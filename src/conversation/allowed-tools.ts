@@ -1,42 +1,15 @@
-import type { ReadService, ToolDescription, ToolServer } from './ports.ts';
-
-/** The tools that Beni may call on a server, and the Twake service whose data they read. */
-export interface AllowedTools {
-  readonly service: ReadService;
-  readonly tools: readonly string[];
-}
+import type { ToolDescription, ToolServer } from './ports.ts';
 
 /**
- * The tools Beni may call, by server. Beni only reads the presenter's data: a tool is offered to
- * the model only when it is listed here and its server says that it only reads.
+ * The tools that Beni may call on a server. Beni only reads the presenter's data: a tool is offered
+ * to the model only when it is allowed here and its server says that it only reads. Each source
+ * declares its own.
  */
-export const ALLOWED_TOOLS: Readonly<Record<string, AllowedTools>> = {
-  'twake-dav': {
-    service: 'calendar',
-    tools: [
-      'get_todays_schedule',
-      'get_events_in_range',
-      'get_next_event',
-      'search_events',
-      'list_calendars',
-    ],
-  },
-  'twake-mail': {
-    service: 'mail',
-    tools: ['search_emails', 'get_email', 'get_thread', 'get_thread_emails', 'list_mailboxes'],
-  },
-  'twake-chat': {
-    service: 'chat',
-    tools: [
-      'get_mentions',
-      'get_unread',
-      'get_messages',
-      'get_thread',
-      'list_rooms',
-      'get_room_info',
-    ],
-  },
-};
+export interface AllowedTools {
+  /** The name of the server, such as twake-chat. */
+  readonly serverName: string;
+  readonly tools: readonly string[];
+}
 
 /**
  * Why Beni does not offer an allowed tool to the model: its server does not list it, or lists it
@@ -67,11 +40,11 @@ export function isOffered(allowed: AllowedTools, tool: ToolDescription): boolean
  * allowed tools has none.
  */
 export function findUnavailableTools(
-  allowedByServer: Readonly<Record<string, AllowedTools>>,
+  allowedTools: readonly AllowedTools[],
   servers: readonly ToolServer[],
 ): UnavailableTool[] {
   return servers.flatMap((server) => {
-    const allowed = allowedByServer[server.name];
+    const allowed = allowedTools.find(({ serverName }) => serverName === server.name);
     if (allowed === undefined) {
       return [];
     }

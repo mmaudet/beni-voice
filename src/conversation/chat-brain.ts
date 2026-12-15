@@ -1,9 +1,9 @@
 import { isRecord } from '../json.ts';
 import { hasWords } from '../text.ts';
-import { ALLOWED_TOOLS, isOffered } from './allowed-tools.ts';
+import { isOffered } from './allowed-tools.ts';
 import { computeDurationMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
-import { PERSONAS } from './persona.ts';
+import { computePersona } from './persona.ts';
 import type {
   Answer,
   Brain,
@@ -12,7 +12,6 @@ import type {
   ChatTool,
   Clock,
   ModelCall,
-  ReadService,
   ToolCall,
   ToolCallOptions,
   ToolDescription,
@@ -20,13 +19,14 @@ import type {
   ToolUse,
   Warmth,
 } from './ports.ts';
+import { findSourceOfServer, SOURCES, type SourceName } from './sources.ts';
 import { computeSpokenAnswer } from './spoken-answer.ts';
 
 /**
  * The name of the tool that the brain keeps warm: Twake Chat's get_mentions answers slowly while
  * the agent's shared chat server is cold, and a cheaper call, such as list_rooms, leaves it cold.
  */
-const WARMED_TOOL_NAME = computeOfferedName('twake-chat', 'get_mentions');
+const WARMED_TOOL_NAME = computeOfferedName(SOURCES.chat.serverName, 'get_mentions');
 
 /** The coldest call measured took 10.4 s, more than the model's calls get. */
 const KEEP_WARM_TIMEOUT_MS = 15_000;
@@ -37,11 +37,11 @@ export interface BrainTools {
   readonly maxRounds: number;
 }
 
-/** An allowed tool, with the server that runs it and the Twake service whose data it reads. */
+/** An allowed tool, with the server that runs it and the source whose data it reads. */
 interface OfferedTool {
   readonly server: ToolServer;
   readonly tool: ToolDescription;
-  readonly service: ReadService;
+  readonly source: SourceName;
 }
 
 /**
@@ -62,9 +62,10 @@ type CallPlan =
   | { readonly runs: false; readonly report: CallReport };
 
 /**
- * A brain that answers with a chat model, in Beni's persona and the session's language. The model
- * may call the allowed tools for a few rounds; then it must answer with what it has read. When
- * Twake Chat's get_mentions is offered, the brain keeps it warm.
+ * A brain that answers with a chat model, in Beni's persona and the session's language. The
+ * persona tells the model of the sources whose servers the brain is given, and of those only. The
+ * model may call the allowed tools for a few rounds; then it must answer with what it has read.
+ * When Twake Chat's get_mentions is offered, the brain keeps it warm.
  */
 export function makeChatBrain(
   model: ChatModel,
@@ -72,7 +73,10 @@ export function makeChatBrain(
   tools: BrainTools,
   clock: Clock,
 ): Brain {
-  const persona: ChatMessage = { role: 'system', content: PERSONAS[language] };
+  const persona: ChatMessage = {
+    role: 'system',
+    content: computePersona(language, findActiveSources(tools.servers)),
+  };
   const offered = findOfferedTools(tools.servers);
   const chatTools = [...offered].map(([name, { tool }]): ChatTool => ({
     name,
@@ -131,7 +135,7 @@ export function makeChatBrain(
           const plan = computeCallPlan(offered, call);
           if (plan.runs && !hasRead) {
             hasRead = true;
-            options.onFirstRead?.(plan.target.service);
+            options.onFirstRead?.(plan.target.source);
           }
           const started = clock.now();
           const report = plan.runs ? await runCall(plan.target, plan.args) : plan.report;
@@ -150,19 +154,24 @@ export function makeChatBrain(
   };
 }
 
+/** The sources that the servers run the tools of: the ones that the model may read. */
+function findActiveSources(servers: readonly ToolServer[]): SourceName[] {
+  return servers.flatMap((server) => findSourceOfServer(server.name) ?? []);
+}
+
 /** The allowed tools that their server says only read, by the name the model calls them. */
 function findOfferedTools(servers: readonly ToolServer[]): ReadonlyMap<string, OfferedTool> {
   return new Map(
     servers.flatMap((server) => {
-      const allowed = ALLOWED_TOOLS[server.name];
-      if (allowed === undefined) {
+      const source = findSourceOfServer(server.name);
+      if (source === null) {
         return [];
       }
       return server.tools
-        .filter((tool) => isOffered(allowed, tool))
+        .filter((tool) => isOffered(SOURCES[source], tool))
         .map((tool): [string, OfferedTool] => [
           computeOfferedName(server.name, tool.name),
-          { server, tool, service: allowed.service },
+          { server, tool, source },
         ]);
     }),
   );

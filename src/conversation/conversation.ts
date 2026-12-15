@@ -18,7 +18,6 @@ import type {
   OutputTarget,
   Phase,
   PlayingAudio,
-  ReadService,
   Recorder,
   Recording,
   RobotBody,
@@ -33,6 +32,7 @@ import type {
   TurnTimings,
   VoiceProvider,
 } from './ports.ts';
+import { SOURCES, type SourceName } from './sources.ts';
 import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
 
@@ -52,6 +52,8 @@ export interface ConversationSettings {
   readonly language: SessionLanguage;
   /** How many of the session's last exchanges the brain gets with each question; 0 for none. */
   readonly historyExchanges: number;
+  /** The sources that the brain reads, whose phrases Beni says as it starts to read them. */
+  readonly sources: readonly SourceName[];
 }
 
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
@@ -368,27 +370,27 @@ export class Conversation {
   }
 
   /**
-   * Renders the phrases that Beni says as the brain starts to read Twake, in the session language,
-   * one after the other, so that a server on the Mac renders each in time. Their audio is kept for
-   * the session, so that Beni says them at once. A phrase that no voice could render is not said,
-   * which the logs tell, as no turn is under way to show it: there is nothing to return.
+   * Renders the phrases that Beni says as the brain starts to read a source, for the sources that
+   * the brain reads and no others, in the session language, one after the other, so that a server
+   * on the Mac renders each in time. Their audio is kept for the session, so that Beni says them
+   * at once. A phrase that no voice could render is not said, which the logs tell, as no turn is
+   * under way to show it: there is nothing to return.
    */
   async renderAcknowledgements(): Promise<void> {
-    const renderedWith = {
-      calendar: await this.#renderAcknowledgement('calendar'),
-      mail: await this.#renderAcknowledgement('mail'),
-      chat: await this.#renderAcknowledgement('chat'),
-    } satisfies Record<ReadService, string | null>;
+    const renderedWith: Partial<Record<SourceName, string | null>> = {};
+    for (const source of this.#settings.sources) {
+      renderedWith[source] = await this.#renderAcknowledgement(source);
+    }
     this.#ports.logger.info('acknowledgements_ready', renderedWith);
   }
 
   /**
-   * Renders the phrase of the service with the first voice of the chain that can, and returns the
+   * Renders the phrase of the source with the first voice of the chain that can, and returns the
    * name of that voice, or null when none could.
    */
-  async #renderAcknowledgement(service: ReadService): Promise<string | null> {
+  async #renderAcknowledgement(source: SourceName): Promise<string | null> {
     const { language } = this.#settings;
-    const text = this.#acknowledgementOf(service);
+    const text = this.#acknowledgementOf(source);
     const reasons: string[] = [];
     for (const voice of this.#ports.voices) {
       const speech = await gatherSpeech(askForSpeech(voice, text, language));
@@ -398,7 +400,7 @@ export class Conversation {
       }
       reasons.push(`${voice.name}: ${speech.error}`);
     }
-    this.#ports.logger.warn('acknowledgement_unrendered', { service, reasons: reasons.join('; ') });
+    this.#ports.logger.warn('acknowledgement_unrendered', { source, reasons: reasons.join('; ') });
     return null;
   }
 
@@ -544,8 +546,8 @@ export class Conversation {
     this.#show({ type: 'heard', text: heard.text });
     let acknowledging: Promise<number | null> = Promise.resolve(null);
     const thought: Thought = hasWords(heard.text)
-      ? await this.#think(heard.text, (service) => {
-          acknowledging = this.#acknowledge(service);
+      ? await this.#think(heard.text, (source) => {
+          acknowledging = this.#acknowledge(source);
         })
       : {
           text: SPOKEN_MESSAGES[this.#settings.language].notUnderstood,
@@ -701,19 +703,19 @@ export class Conversation {
     this.#history = history.slice(Math.max(0, history.length - historyExchanges));
   }
 
-  /** The phrase that Beni says as the brain starts to read the service, in the session language. */
-  #acknowledgementOf(service: ReadService): string {
-    return SPOKEN_MESSAGES[this.#settings.language].acknowledgements[service];
+  /** The phrase that Beni says as the brain starts to read the source, in the session language. */
+  #acknowledgementOf(source: SourceName): string {
+    return SOURCES[source].acknowledgements[this.#settings.language];
   }
 
   /**
-   * Says the phrase of the service that the brain starts to read, from the audio rendered at
+   * Says the phrase of the source that the brain starts to read, from the audio rendered at
    * startup, while the brain goes on. Resolves once Beni has said it, to when its audio began, or
    * to null when Beni did not say it. The phrase only fills the wait, so a failure is only logged:
    * the turn awaits this only once the brain has answered, so it never rejects.
    */
-  async #acknowledge(service: ReadService): Promise<number | null> {
-    const text = this.#acknowledgementOf(service);
+  async #acknowledge(source: SourceName): Promise<number | null> {
+    const text = this.#acknowledgementOf(source);
     const wav = this.#acknowledgementAudio.get(text);
     if (wav === undefined) {
       return null;
@@ -726,7 +728,7 @@ export class Conversation {
       }
       return null;
     }
-    this.#ports.logger.info('acknowledgement', { service });
+    this.#ports.logger.info('acknowledgement', { source });
     return said.startedAt;
   }
 

@@ -51,13 +51,15 @@ export const SILENT_PLAYBACK: { readonly SDL_AUDIODRIVER: string } = { SDL_AUDIO
  * The services and voices of the tests: the transcription service and the Phonon server that the
  * end-to-end setup started, or that BENI_TRANSCRIPTION_URL and BENI_PHONON_URL named, and Phonon's
  * voice from the config file, whatever BENI_PHONON_VOICE_FR says, as the tests' server has none of
- * the presenter's own voices.
+ * the presenter's own voices. The sources are the config file's too, whatever BENI_SOURCES says, as
+ * the tests read every source.
  */
 function makeTestServiceEnv(): NodeJS.ProcessEnv {
   return {
     BENI_TRANSCRIPTION_URL: inject('transcriptionUrl'),
     BENI_PHONON_URL: inject('phononUrl'),
     BENI_PHONON_VOICE_FR: undefined,
+    BENI_SOURCES: undefined,
   };
 }
 
@@ -387,8 +389,8 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
       },
       logger: logs.logger,
     },
-    // The echo brain says the question back, so it has no use for the history.
-    { language: 'fr', historyExchanges: 0 },
+    // The echo brain says the question back, so it has no use for the history, and reads nothing.
+    { language: 'fr', historyExchanges: 0, sources: [] },
   );
   await conversation.pushToTalk();
   await sleep(SPEAKING_MS);

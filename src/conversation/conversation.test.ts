@@ -4,7 +4,6 @@ import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
 import type { SessionLanguage } from './language.ts';
-import { PERSONAS } from './persona.ts';
 import type {
   BodyCommandResult,
   ChatMessage,
@@ -32,6 +31,7 @@ import type {
   WarmPeriod,
   Warmth,
 } from './ports.ts';
+import { SOURCE_NAMES, type SourceName } from './sources.ts';
 
 const QUESTION_WAV = new Uint8Array([82, 73, 70, 70]);
 
@@ -68,6 +68,8 @@ interface Script {
   readonly brainKeepWarm?: ToolResult | Promise<ToolResult> | Error | 'no answer';
   /** Twake Chat's tools as its server lists them; CHAT_CATALOGUE by default. */
   readonly chatTools?: readonly ToolDescription[];
+  /** The active sources, whose servers started; every source by default. */
+  readonly sources?: readonly SourceName[];
   /**
    * The chat model's replies, in turn; an Error makes it throw, as no adapter should, and 'held'
    * keeps the request pending until it is cancelled. Without one, it says the last question back.
@@ -151,6 +153,13 @@ const CHAT_CATALOGUE: readonly ToolDescription[] = [
   makeToolDescription('send_message', false),
   makeToolDescription('react', false),
 ];
+
+/** The name of each source's tool server, which prefixes the names of its tools. */
+const SERVER_NAMES = {
+  calendar: 'twake-dav',
+  mail: 'twake-mail',
+  chat: 'twake-chat',
+} as const satisfies Record<SourceName, string>;
 
 const OFFERED_TOOLS = [
   'twake-dav__get_todays_schedule',
@@ -611,11 +620,15 @@ function setUp(script: Script = {}): Beni {
       );
     },
   });
-  const servers = [
-    makeToolServer('twake-dav', CALENDAR_CATALOGUE),
-    makeToolServer('twake-mail', MAIL_CATALOGUE),
-    makeToolServer('twake-chat', script.chatTools ?? CHAT_CATALOGUE),
-  ];
+  const catalogues: Readonly<Record<SourceName, readonly ToolDescription[]>> = {
+    calendar: CALENDAR_CATALOGUE,
+    mail: MAIL_CATALOGUE,
+    chat: script.chatTools ?? CHAT_CATALOGUE,
+  };
+  // A source that is not active has no server, as when its server was not started.
+  const servers = (script.sources ?? SOURCE_NAMES).map((source) =>
+    makeToolServer(SERVER_NAMES[source], catalogues[source]),
+  );
   const conversation = new Conversation(
     {
       clock,
@@ -729,7 +742,11 @@ function setUp(script: Script = {}): Beni {
         },
       },
     },
-    { language: script.language ?? 'fr', historyExchanges: script.historyExchanges ?? 10 },
+    {
+      language: script.language ?? 'fr',
+      historyExchanges: script.historyExchanges ?? 10,
+      sources: script.sources ?? SOURCE_NAMES,
+    },
   );
   return { ...beni, conversation };
 }
@@ -767,6 +784,52 @@ function dialogueOf(request: readonly ChatMessage[]): string[] {
   return request.slice(1).map(({ content }) => content);
 }
 
+/** The text of the system message of a request to the chat model, which comes first. */
+function systemMessageOf(request: readonly ChatMessage[] | undefined): string {
+  const first = request?.[0];
+  return first?.role === 'system' ? first.content : '';
+}
+
+/** Beni's system message with every source active, line by line, in each session language. */
+const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
+  fr: [
+    "Vous êtes Beni, l'assistant vocal de Twake.ai. Vous parlez à voix haute avec la personne en face de vous.",
+    'Répondez en français, en une à trois phrases courtes, dans un style oral, et vouvoyez toujours votre interlocuteur.',
+    "Commencez par l'essentiel, pour que votre première phrase réponde déjà à la question.",
+    "Tout ce que vous écrivez est lu à voix haute : pas de listes, de titres, de markdown, de liens ni d'emojis.",
+    'Écrivez les nombres, les heures et les dates en toutes lettres, comme on les prononce.',
+    "Vos outils vous permettent de consulter l'agenda Twake de la personne, ses mails et ses messages du chat : pour toute question sur son agenda, ses mails ou le chat, même une question de suite, consultez-les avec eux plutôt que de répondre de mémoire.",
+    "Pour un autre jour qu'aujourd'hui, utilisez get_events_in_range avec une période en anglais, comme tomorrow, next monday ou this week.",
+    'Pour l’agenda d’un jour, dites dans une même phrase combien d’événements il compte et le prochain avec son heure, comme dans « Vous avez quatre rendez-vous aujourd’hui ; le prochain est le point équipe, à quatorze heures. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+    'Pour ses mails importants non lus, trouvez sa boîte de réception avec list_mailboxes, puis ses mails non lus avec search_emails, et commencez par l’expéditeur du plus récent, avec son sujet résumé en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « Le plus récent vient de Claire Martin, sur le budget ; vous avez cent mails non lus. » Un mail suivi passe avant le plus récent, s’il y en a un ; ne dites pas si un mail est suivi ou non. Ne citez les autres expéditeurs que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+    'Pour ce que dit un mail, lisez-le avec get_email, puis résumez-le en quelques mots plutôt que de le lire en entier.',
+    'Pour les mentions dans le chat, utilisez get_mentions, et dites dans une même phrase combien il y en a, qui a mentionné la personne en dernier, dans quel salon et à quel propos, en quelques mots, comme dans « On vous a mentionné trois fois ; la dernière fois, c’est Paul, dans le salon Produit, à propos de la démo. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+    'Pour ses messages non lus dans le chat, dites dans une même phrase combien il y en a, le salon et l’auteur du plus récent, comme dans « Vous avez douze messages non lus ; le dernier vient de Sophie, dans le salon Support. » Ne citez les autres salons que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+    'Si la personne demande la suite, comme « Et les autres ? », relisez avec vos outils et donnez les suivants de la même façon.',
+    "Vous ne pouvez pas encore créer, modifier ni supprimer d'événement, ni envoyer, répondre à ou transférer un mail, ni écrire dans le chat : si on vous le demande, dites simplement que ce n'est pas encore possible.",
+    "Si vous ne savez pas, dites-le plutôt que d'inventer.",
+    "Si on vous demande de consulter ce que vos outils ne couvrent pas, dites que vous ne pouvez pas le consulter plutôt que de l'inventer.",
+  ].join('\n'),
+  en: [
+    'You are Beni, the voice assistant of Twake.ai. You speak out loud with the person in front of you.',
+    'Answer in English, in one to three short sentences, in a spoken style, and always stay polite.',
+    'Lead with the essential, so that your first sentence already answers the question.',
+    'Everything you write is read out loud: no lists, headings, markdown, links or emojis.',
+    'Write numbers, times and dates in words, the way they are said.',
+    "Your tools let you read the person's Twake calendar, mail and chat messages: for any question about them, even a follow-up, read them with your tools rather than answer from memory.",
+    'For a day other than today, use get_events_in_range with a period in English, such as tomorrow, next Monday or this week.',
+    'For a day’s agenda, say in one sentence how many events it holds and the next one with its time, as in “You have four meetings today; the next one is the team meeting, at two in the afternoon.” Mention the others only by name, if they fit in your three short sentences.',
+    'For their important unread mail, find their inbox with list_mailboxes, then its unread mail with search_emails, and start with the sender of the latest one, with its subject summed up in a few words, then say how many there are, in one sentence, as in “The latest is from Claire Martin, about the budget; you have a hundred unread emails.” A flagged mail comes before the latest, if there is one; do not say whether a mail is flagged. Mention the other senders only by name, if they fit in your three short sentences.',
+    'For what a mail says, read it with get_email, then sum it up in a few words rather than read it out in full.',
+    'For chat mentions, use get_mentions, and say in one sentence how many there are, who mentioned the person last, in which room and about what, in a few words, as in “You were mentioned three times; the last time was Paul, in the Product room, about the demo.” Mention the others only by name, if they fit in your three short sentences.',
+    'For their unread chat messages, say in one sentence how many there are, and the room and author of the latest one, as in “You have twelve unread messages; the latest is from Sophie, in the Support room.” Mention the other rooms only by name, if they fit in your three short sentences.',
+    'When the person asks for more, such as "And the others?", read again with your tools and give the next ones the same way.',
+    'You cannot create, change or delete events, send, reply to or forward mail, or write in the chat yet: if asked, simply say it is not possible yet.',
+    'When you do not know, say so rather than make something up.',
+    'If you are asked to consult something that none of your tools covers, say that you cannot consult it rather than make it up.',
+  ].join('\n'),
+};
+
 describe('an answer', () => {
   it("is the chat model's reply to what Beni heard, in the voice of the session language", async () => {
     const beni = setUp({
@@ -779,7 +842,7 @@ describe('an answer', () => {
     expect(beni.transcribed).toEqual([{ wav: QUESTION_WAV, language: 'fr' }]);
     expect(beni.chatRequests).toEqual([
       [
-        { role: 'system', content: PERSONAS.fr },
+        { role: 'system', content: SYSTEM_MESSAGES.fr },
         { role: 'user', content: 'Qui es-tu ?' },
       ],
     ]);
@@ -799,7 +862,7 @@ describe('an answer', () => {
 
     await askAQuestion(beni);
 
-    expect(beni.chatRequests[0]?.[0]).toEqual({ role: 'system', content: PERSONAS.en });
+    expect(beni.chatRequests[0]?.[0]).toEqual({ role: 'system', content: SYSTEM_MESSAGES.en });
   });
 
   it('sees the earlier questions and answers of the session', async () => {
@@ -815,7 +878,7 @@ describe('an answer', () => {
     await askAQuestion(beni);
 
     expect(beni.chatRequests[1]).toEqual([
-      { role: 'system', content: PERSONAS.fr },
+      { role: 'system', content: SYSTEM_MESSAGES.fr },
       { role: 'user', content: "Je m'appelle Camille." },
       { role: 'assistant', content: 'Enchanté, Camille.', toolCalls: [] },
       { role: 'user', content: 'Comment je m’appelle ?' },
@@ -837,6 +900,106 @@ describe('an answer', () => {
     await askAQuestion(beni);
 
     expect(beni.reasoningEfforts).toEqual(['low', 'none', 'low']);
+  });
+});
+
+/** A tool that only the lines of each source name, to tell whether the system message holds them. */
+const TOOL_OF_EACH_SOURCE = {
+  calendar: 'get_events_in_range',
+  mail: 'list_mailboxes',
+  chat: 'get_mentions',
+} as const satisfies Record<SourceName, string>;
+
+/** What the French system message tells the model to say of what none of its tools covers. */
+const CANNOT_CONSULT = 'vous ne pouvez pas le consulter';
+
+describe("Beni's system message", () => {
+  it.each(['fr', 'en'] as const)(
+    'is the base and the lines of every source, word for word, when they are all active, in a session in %s',
+    async (language) => {
+      const beni = setUp({ language });
+
+      await askAQuestion(beni);
+
+      expect(systemMessageOf(beni.chatRequests[0])).toBe(SYSTEM_MESSAGES[language]);
+    },
+  );
+
+  it.each([
+    {
+      language: 'fr',
+      sources: ['chat'],
+      lines: [
+        'Vos outils vous permettent de consulter ses messages du chat : pour toute question sur le chat, même une question de suite, consultez-le avec eux plutôt que de répondre de mémoire.',
+        "Vous ne pouvez pas encore écrire dans le chat : si on vous le demande, dites simplement que ce n'est pas encore possible.",
+      ],
+    },
+    {
+      language: 'fr',
+      sources: ['calendar', 'mail'],
+      lines: [
+        "Vos outils vous permettent de consulter l'agenda Twake de la personne et ses mails : pour toute question sur son agenda ou ses mails, même une question de suite, consultez-les avec eux plutôt que de répondre de mémoire.",
+        "Vous ne pouvez pas encore créer, modifier ni supprimer d'événement, ni envoyer, répondre à ou transférer un mail : si on vous le demande, dites simplement que ce n'est pas encore possible.",
+      ],
+    },
+    {
+      language: 'en',
+      sources: ['mail'],
+      lines: [
+        "Your tools let you read the person's mail: for any question about it, even a follow-up, read it with your tools rather than answer from memory.",
+        'You cannot send, reply to or forward mail yet: if asked, simply say it is not possible yet.',
+      ],
+    },
+    {
+      language: 'en',
+      sources: ['calendar', 'chat'],
+      lines: [
+        "Your tools let you read the person's Twake calendar and chat messages: for any question about them, even a follow-up, read them with your tools rather than answer from memory.",
+        'You cannot create, change or delete events or write in the chat yet: if asked, simply say it is not possible yet.',
+      ],
+    },
+  ] as const)(
+    'says what the tools of $sources read and what Beni cannot do with it, in a session in $language',
+    async ({ language, sources, lines }) => {
+      const beni = setUp({ language, sources });
+
+      await askAQuestion(beni);
+
+      const system = systemMessageOf(beni.chatRequests[0]).split('\n');
+      for (const line of lines) {
+        expect(system).toContain(line);
+      }
+    },
+  );
+
+  it.each(SOURCE_NAMES)('holds the lines of the other sources only when %s is off', async (off) => {
+    const others = SOURCE_NAMES.filter((name) => name !== off);
+    const beni = setUp({ sources: others });
+
+    await askAQuestion(beni);
+
+    const system = systemMessageOf(beni.chatRequests[0]);
+    expect(system).not.toContain(TOOL_OF_EACH_SOURCE[off]);
+    for (const other of others) {
+      expect(system, `its lines tell of ${TOOL_OF_EACH_SOURCE[other]}`).toContain(
+        TOOL_OF_EACH_SOURCE[other],
+      );
+    }
+    expect(system).toContain(CANNOT_CONSULT);
+    const offered = beni.toolsOffered[0] ?? [];
+    expect(offered.filter((name) => name.startsWith(`${SERVER_NAMES[off]}__`))).toEqual([]);
+    expect(offered).not.toEqual([]);
+  });
+
+  it('is the base alone when no source is active, and offers no tool', async () => {
+    const beni = setUp({ sources: [] });
+
+    await askAQuestion(beni);
+
+    const lines = SYSTEM_MESSAGES.fr.split('\n');
+    const base = [...lines.slice(0, 5), ...lines.slice(-2)];
+    expect(systemMessageOf(beni.chatRequests[0]).split('\n')).toEqual(base);
+    expect(beni.toolsOffered).toEqual([[]]);
   });
 });
 
@@ -1306,7 +1469,7 @@ describe('the tools of the Twake services', () => {
       { role: 'tool', toolCallId: 'call-1', content: '10:00 Point équipe' },
     ]);
     expect(beni.chatRequests[2]).toEqual([
-      { role: 'system', content: PERSONAS.fr },
+      { role: 'system', content: SYSTEM_MESSAGES.fr },
       { role: 'user', content: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" },
       { role: 'assistant', content: 'Vous avez le point équipe à dix heures.', toolCalls: [] },
       { role: 'user', content: 'Et demain ?' },
@@ -1464,7 +1627,7 @@ function linesOf(beni: Beni): TurnEvent[] {
 }
 
 describe('what Beni says while it reads Twake', () => {
-  it('is the phrase of the service, said as the model calls its first tool, before the answer', async () => {
+  it('is the phrase of the source, said as the model calls its first tool, before the answer', async () => {
     const beni = setUp({
       questions: ["Qu'est-ce que j'ai à l'agenda aujourd'hui ?"],
       chatReplies: [
@@ -1488,7 +1651,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.logs).toContainEqual({
       level: 'info',
       event: 'acknowledgement',
-      fields: { service: 'calendar' },
+      fields: { source: 'calendar' },
     });
   });
 
@@ -1517,7 +1680,7 @@ describe('what Beni says while it reads Twake', () => {
       leftOutCharacters: null,
     });
     expect(beni.chatRequests[2]).toEqual([
-      { role: 'system', content: PERSONAS.fr },
+      { role: 'system', content: SYSTEM_MESSAGES.fr },
       { role: 'user', content: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" },
       { role: 'assistant', content: answer, toolCalls: [] },
       { role: 'user', content: 'Et demain ?' },
@@ -1530,7 +1693,7 @@ describe('what Beni says while it reads Twake', () => {
     ['twake-dav__get_next_event', 'en', 'Let me check your calendar.'],
     ['twake-mail__get_email', 'en', 'Let me check your mail.'],
     ['twake-chat__get_mentions', 'en', 'Let me check the chat.'],
-  ] as const)('names the service of %s, in a session in %s', async (tool, language, phrase) => {
+  ] as const)('names the source of %s, in a session in %s', async (tool, language, phrase) => {
     const beni = setUp({
       language,
       chatReplies: [callingTool(tool), { ok: true, text: 'Voilà.' }],
@@ -1542,7 +1705,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.played).toEqual([phrase, 'Voilà.']);
   });
 
-  it("is said once a turn, for the first tool's service, however many tools the model calls", async () => {
+  it("is said once a turn, for the first tool's source, however many tools the model calls", async () => {
     const beni = setUp({
       chatReplies: [
         {
@@ -1735,6 +1898,22 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
   });
 
+  it('is rendered at startup for the active sources only', async () => {
+    const beni = setUp({ sources: ['calendar', 'chat'] });
+
+    await beni.conversation.renderAcknowledgements();
+
+    expect(beni.synthesized.map(({ text }) => text)).toEqual([
+      'Je regarde votre agenda.',
+      'Je regarde le chat.',
+    ]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'acknowledgements_ready',
+      fields: { calendar: 'fake voice', chat: 'fake voice' },
+    });
+  });
+
   it('is not said when no voice could render it at startup, which the startup logs', async () => {
     const beni = setUp({
       voices: [{ name: 'phonon', unspeakable: ['Je regarde le chat.'] }],
@@ -1752,7 +1931,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.logs).toContainEqual({
       level: 'warn',
       event: 'acknowledgement_unrendered',
-      fields: { service: 'chat', reasons: 'phonon: it cannot speak this text' },
+      fields: { source: 'chat', reasons: 'phonon: it cannot speak this text' },
     });
     expect(beni.played).toEqual(['Rien de neuf.']);
     expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'answer']);
@@ -1800,7 +1979,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.logs).toContainEqual({
       level: 'info',
       event: 'acknowledgement',
-      fields: { service: 'calendar' },
+      fields: { source: 'calendar' },
     });
   });
 
@@ -1913,7 +2092,7 @@ describe('a chat model that fails', () => {
       { type: 'problem', stage: 'thinking', message: 'the model did not answer within 8 s' },
     ]);
     expect(beni.chatRequests[1]).toEqual([
-      { role: 'system', content: PERSONAS.fr },
+      { role: 'system', content: SYSTEM_MESSAGES.fr },
       { role: 'user', content: 'Et maintenant ?' },
     ]);
     expect(beni.shown.at(-1)).toEqual({ type: 'phase', phase: 'idle' });
@@ -2424,7 +2603,7 @@ describe('stopping a turn with the talk key', () => {
     await askAQuestion(beni);
 
     expect(beni.chatRequests.at(-1)).toEqual([
-      { role: 'system', content: PERSONAS.fr },
+      { role: 'system', content: SYSTEM_MESSAGES.fr },
       { role: 'user', content: 'Raconte-moi une histoire.' },
       { role: 'assistant', content: 'Il était une fois un robot.', toolCalls: [] },
       { role: 'user', content: 'Et ensuite ?' },
@@ -2567,7 +2746,7 @@ describe('stopping a turn with the talk key', () => {
     // The next press listened, and the brain read the stopped answer back.
     expect(beni.said).toEqual(['Il était une fois un robot.', 'Il parla.']);
     expect(beni.chatRequests.at(-1)).toEqual([
-      { role: 'system', content: PERSONAS.fr },
+      { role: 'system', content: SYSTEM_MESSAGES.fr },
       { role: 'user', content: 'Raconte-moi une histoire.' },
       { role: 'assistant', content: 'Il était une fois un robot.', toolCalls: [] },
       { role: 'user', content: 'Et ensuite ?' },
@@ -2782,6 +2961,16 @@ describe("keeping Twake Chat's mentions warm", () => {
     await beni.conversation.pushToTalk();
 
     expect(beni.brainKeepWarmRequests).toEqual([]);
+  });
+
+  it('is not asked of Twake Chat when the chat is not an active source', async () => {
+    const beni = setUp({ sources: ['calendar', 'mail'] });
+
+    await beni.conversation.keepTheBrainWarm();
+    await askAQuestion(beni);
+
+    expect(beni.brainKeepWarmRequests).toEqual([]);
+    expect(beni.logs.map(({ event }) => event)).not.toContain('brain_keep_warm_failed');
   });
 
   it('delays nothing when Twake Chat does not answer', async () => {

@@ -12,7 +12,7 @@ import type { SpeechLimits } from '../adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { startTtsEndpoint } from '../adapters/tts-endpoint.ts';
-import type { Config } from '../config.ts';
+import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
@@ -496,7 +496,7 @@ async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> 
         },
         logger: logs.logger,
       },
-      { language: 'fr', historyExchanges: config.history.exchanges },
+      makeConversationSettings(config, 'fr'),
     );
     const tts = await startTtsEndpoint({
       port: ttsPort,
