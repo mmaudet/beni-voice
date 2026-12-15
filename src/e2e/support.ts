@@ -124,6 +124,9 @@ export function findSpeechProblems(answer: string): string[] {
   ];
 }
 
+/** The word that the transcription service has the model hear before a French question. */
+export const PRIMER_WORD = /^\s*bonjour\b/i;
+
 /** A brain that says the question back, for the tests of the voice chain around the brain. */
 export const ECHO_BRAIN: Brain = {
   answer: (question) =>
