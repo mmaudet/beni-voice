@@ -199,7 +199,7 @@ export function makeConversationSettings(
   config: Config,
   language: SessionLanguage = config.language,
 ): ConversationSettings {
-  return { language, historyExchanges: config.history.exchanges };
+  return { language, historyExchanges: config.history.exchanges, sources: config.sources };
 }
 
 function parseTools(

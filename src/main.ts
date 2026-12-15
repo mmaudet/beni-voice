@@ -48,9 +48,9 @@ import { makeChatBrain } from './conversation/chat-brain.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type { Logger, OutputTarget, VoiceProvider } from './conversation/ports.ts';
-import { type Source, SOURCE_NAMES, selectSources } from './conversation/sources.ts';
+import { type Source, selectSources } from './conversation/sources.ts';
 import { describeError } from './errors.ts';
-import { findStartupProblems } from './startup.ts';
+import { describeStartupChecks, findStartupProblems } from './startup.ts';
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
@@ -145,14 +145,14 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  const sources = selectSources(SOURCE_NAMES);
-  const robotChecks = config.output.kind === 'robot' ? ", the robot's daemon" : '';
-  process.stdout.write(
-    'Checking ffmpeg, the voices, the transcription service, the language model, ' +
-      `${sources.map(({ displayName }) => displayName).join(', ')}${robotChecks} ` +
-      'and the microphone…\n',
+  // The server of a source that is not active is neither started nor named.
+  const sources = selectSources(config.sources);
+  const checks = describeStartupChecks(
+    sources.map(({ displayName }) => displayName),
+    config.output.kind,
   );
-  // The model is offered the tools of each source as its server lists them when it starts.
+  process.stdout.write(`${checks}\n`);
+  // The model is offered the tools of each active source as its server lists them when it starts.
   const sourceServers = await startSourceServers(sources, config.tools.timeoutMs);
   const toolServers = [...sourceServers.started.values()];
   const recorder = makeFfmpegRecorder({

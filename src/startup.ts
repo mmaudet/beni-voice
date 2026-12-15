@@ -8,6 +8,7 @@ import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
 import { isDigitalSilence } from './audio/wav.ts';
 import type { Config } from './config.ts';
 import type { OutputTarget, Recorder } from './conversation/ports.ts';
+import { joinInEnglish } from './text.ts';
 
 const MICROPHONE_PROBE_MS = 500;
 
@@ -27,6 +28,27 @@ const AUDIO_TOOLS: Readonly<
     hint: 'beni-voice records audio with ffmpeg. Install it with: brew install ffmpeg',
   },
 };
+
+/**
+ * What beni-voice says that it checks as it starts, such as "Checking ffmpeg, the voices and the
+ * microphone…". The display names are those of the active sources: a source that is off is not
+ * named.
+ */
+export function describeStartupChecks(
+  displayNames: readonly string[],
+  output: OutputTarget['kind'],
+): string {
+  const checks = [
+    'ffmpeg',
+    'the voices',
+    'the transcription service',
+    'the language model',
+    ...displayNames,
+    ...(output === 'robot' ? ["the robot's daemon"] : []),
+    'the microphone',
+  ];
+  return `Checking ${joinInEnglish(checks)}…`;
+}
 
 export interface StartupDependencies {
   readonly config: Config;

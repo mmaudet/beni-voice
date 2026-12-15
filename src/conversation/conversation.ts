@@ -52,6 +52,8 @@ export interface ConversationSettings {
   readonly language: SessionLanguage;
   /** How many of the session's last exchanges the brain gets with each question; 0 for none. */
   readonly historyExchanges: number;
+  /** The sources that the brain reads, whose phrases Beni says as it starts to read them. */
+  readonly sources: readonly SourceName[];
 }
 
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
@@ -368,17 +370,17 @@ export class Conversation {
   }
 
   /**
-   * Renders the phrases that Beni says as the brain starts to read a source, in the session
-   * language, one after the other, so that a server on the Mac renders each in time. Their audio is
-   * kept for the session, so that Beni says them at once. A phrase that no voice could render is
-   * not said, which the logs tell, as no turn is under way to show it: there is nothing to return.
+   * Renders the phrases that Beni says as the brain starts to read a source, for the sources that
+   * the brain reads and no others, in the session language, one after the other, so that a server
+   * on the Mac renders each in time. Their audio is kept for the session, so that Beni says them
+   * at once. A phrase that no voice could render is not said, which the logs tell, as no turn is
+   * under way to show it: there is nothing to return.
    */
   async renderAcknowledgements(): Promise<void> {
-    const renderedWith = {
-      calendar: await this.#renderAcknowledgement('calendar'),
-      mail: await this.#renderAcknowledgement('mail'),
-      chat: await this.#renderAcknowledgement('chat'),
-    } satisfies Record<SourceName, string | null>;
+    const renderedWith: Partial<Record<SourceName, string | null>> = {};
+    for (const source of this.#settings.sources) {
+      renderedWith[source] = await this.#renderAcknowledgement(source);
+    }
     this.#ports.logger.info('acknowledgements_ready', renderedWith);
   }
 

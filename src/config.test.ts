@@ -339,12 +339,13 @@ describe('the history setting', () => {
 });
 
 describe("the conversation's settings", () => {
-  it('are the language and the history of the config', async () => {
+  it('are the language, the history and the active sources of the config', async () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'mac',
       language: 'en',
       history: { exchanges: 4 },
+      sources: ['mail'],
     });
 
     const loaded = await fetchConfig(path, {});
@@ -352,6 +353,7 @@ describe("the conversation's settings", () => {
     expect(loaded.ok && makeConversationSettings(loaded.config)).toEqual({
       language: 'en',
       historyExchanges: 4,
+      sources: ['mail'],
     });
   });
 

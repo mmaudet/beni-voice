@@ -742,7 +742,11 @@ function setUp(script: Script = {}): Beni {
         },
       },
     },
-    { language: script.language ?? 'fr', historyExchanges: script.historyExchanges ?? 10 },
+    {
+      language: script.language ?? 'fr',
+      historyExchanges: script.historyExchanges ?? 10,
+      sources: script.sources ?? SOURCE_NAMES,
+    },
   );
   return { ...beni, conversation };
 }
@@ -1894,6 +1898,22 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
   });
 
+  it('is rendered at startup for the active sources only', async () => {
+    const beni = setUp({ sources: ['calendar', 'chat'] });
+
+    await beni.conversation.renderAcknowledgements();
+
+    expect(beni.synthesized.map(({ text }) => text)).toEqual([
+      'Je regarde votre agenda.',
+      'Je regarde le chat.',
+    ]);
+    expect(beni.logs).toContainEqual({
+      level: 'info',
+      event: 'acknowledgements_ready',
+      fields: { calendar: 'fake voice', chat: 'fake voice' },
+    });
+  });
+
   it('is not said when no voice could render it at startup, which the startup logs', async () => {
     const beni = setUp({
       voices: [{ name: 'phonon', unspeakable: ['Je regarde le chat.'] }],
@@ -2941,6 +2961,16 @@ describe("keeping Twake Chat's mentions warm", () => {
     await beni.conversation.pushToTalk();
 
     expect(beni.brainKeepWarmRequests).toEqual([]);
+  });
+
+  it('is not asked of Twake Chat when the chat is not an active source', async () => {
+    const beni = setUp({ sources: ['calendar', 'mail'] });
+
+    await beni.conversation.keepTheBrainWarm();
+    await askAQuestion(beni);
+
+    expect(beni.brainKeepWarmRequests).toEqual([]);
+    expect(beni.logs.map(({ event }) => event)).not.toContain('brain_keep_warm_failed');
   });
 
   it('delays nothing when Twake Chat does not answer', async () => {
