@@ -3,7 +3,7 @@ import { hasWords } from '../text.ts';
 import { isOffered } from './allowed-tools.ts';
 import { computeDurationMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
-import { PERSONAS } from './persona.ts';
+import { computePersona } from './persona.ts';
 import type {
   Answer,
   Brain,
@@ -72,7 +72,7 @@ export function makeChatBrain(
   tools: BrainTools,
   clock: Clock,
 ): Brain {
-  const persona: ChatMessage = { role: 'system', content: PERSONAS[language] };
+  const persona: ChatMessage = { role: 'system', content: computePersona(language) };
   const offered = findOfferedTools(tools.servers);
   const chatTools = [...offered].map(([name, { tool }]): ChatTool => ({
     name,
