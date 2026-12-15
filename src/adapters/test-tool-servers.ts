@@ -32,6 +32,11 @@ export async function startToolServer(settings: TestServerSettings): Promise<Run
   return start.server;
 }
 
+/** Keeps servers that the test started by other means, to close them with the others. */
+export function keepToolServers(servers: Iterable<RunningToolServer>): void {
+  runningServers.push(...servers);
+}
+
 /** Closes the servers that the test started, which each test file does once the test is over. */
 export async function closeToolServers(): Promise<void> {
   await Promise.all(runningServers.splice(0).map((server) => server.close()));
