@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node src/main.ts",
+    "vad-model": "node src/fetch-vad-model.ts",
     "check": "npm run typecheck && npm run lint && npm test",
     "typecheck": "tsc",
     "lint": "eslint . && prettier --check .",

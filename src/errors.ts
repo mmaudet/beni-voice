@@ -10,6 +10,7 @@ export function describeTimeout(timeoutMs: number): string {
   return `did not answer within ${String(timeoutMs / 1000)} s`;
 }
 
-export function isMissingCommandError(error: unknown): boolean {
+/** Whether the error says that there is no such file, or no such command to run. */
+export function isNotFoundError(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
