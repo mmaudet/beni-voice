@@ -1,8 +1,9 @@
-import type { ReadService, ToolDescription, ToolServer } from './ports.ts';
+import type { ToolDescription, ToolServer } from './ports.ts';
+import type { SourceName } from './sources.ts';
 
-/** The tools that Beni may call on a server, and the Twake service whose data they read. */
+/** The tools that Beni may call on a server, and the source whose data they read. */
 export interface AllowedTools {
-  readonly service: ReadService;
+  readonly source: SourceName;
   readonly tools: readonly string[];
 }
 
@@ -12,7 +13,7 @@ export interface AllowedTools {
  */
 export const ALLOWED_TOOLS: Readonly<Record<string, AllowedTools>> = {
   'twake-dav': {
-    service: 'calendar',
+    source: 'calendar',
     tools: [
       'get_todays_schedule',
       'get_events_in_range',
@@ -22,11 +23,11 @@ export const ALLOWED_TOOLS: Readonly<Record<string, AllowedTools>> = {
     ],
   },
   'twake-mail': {
-    service: 'mail',
+    source: 'mail',
     tools: ['search_emails', 'get_email', 'get_thread', 'get_thread_emails', 'list_mailboxes'],
   },
   'twake-chat': {
-    service: 'chat',
+    source: 'chat',
     tools: [
       'get_mentions',
       'get_unread',

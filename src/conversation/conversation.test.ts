@@ -1464,7 +1464,7 @@ function linesOf(beni: Beni): TurnEvent[] {
 }
 
 describe('what Beni says while it reads Twake', () => {
-  it('is the phrase of the service, said as the model calls its first tool, before the answer', async () => {
+  it('is the phrase of the source, said as the model calls its first tool, before the answer', async () => {
     const beni = setUp({
       questions: ["Qu'est-ce que j'ai à l'agenda aujourd'hui ?"],
       chatReplies: [
@@ -1488,7 +1488,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.logs).toContainEqual({
       level: 'info',
       event: 'acknowledgement',
-      fields: { service: 'calendar' },
+      fields: { source: 'calendar' },
     });
   });
 
@@ -1530,7 +1530,7 @@ describe('what Beni says while it reads Twake', () => {
     ['twake-dav__get_next_event', 'en', 'Let me check your calendar.'],
     ['twake-mail__get_email', 'en', 'Let me check your mail.'],
     ['twake-chat__get_mentions', 'en', 'Let me check the chat.'],
-  ] as const)('names the service of %s, in a session in %s', async (tool, language, phrase) => {
+  ] as const)('names the source of %s, in a session in %s', async (tool, language, phrase) => {
     const beni = setUp({
       language,
       chatReplies: [callingTool(tool), { ok: true, text: 'Voilà.' }],
@@ -1542,7 +1542,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.played).toEqual([phrase, 'Voilà.']);
   });
 
-  it("is said once a turn, for the first tool's service, however many tools the model calls", async () => {
+  it("is said once a turn, for the first tool's source, however many tools the model calls", async () => {
     const beni = setUp({
       chatReplies: [
         {
@@ -1752,7 +1752,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.logs).toContainEqual({
       level: 'warn',
       event: 'acknowledgement_unrendered',
-      fields: { service: 'chat', reasons: 'phonon: it cannot speak this text' },
+      fields: { source: 'chat', reasons: 'phonon: it cannot speak this text' },
     });
     expect(beni.played).toEqual(['Rien de neuf.']);
     expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'answer']);
@@ -1800,7 +1800,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.logs).toContainEqual({
       level: 'info',
       event: 'acknowledgement',
-      fields: { service: 'calendar' },
+      fields: { source: 'calendar' },
     });
   });
 

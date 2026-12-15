@@ -1,12 +1,12 @@
 import type { SessionLanguage } from './language.ts';
-import type { ReadService } from './ports.ts';
+import type { SourceName } from './sources.ts';
 
 export interface SpokenMessages {
   readonly notUnderstood: string;
   /** When the brain could not answer. */
   readonly apology: string;
-  /** What Beni says as the brain starts to read each Twake service, before the answer. */
-  readonly acknowledgements: Readonly<Record<ReadService, string>>;
+  /** What Beni says as the brain starts to read each source, before the answer. */
+  readonly acknowledgements: Readonly<Record<SourceName, string>>;
 }
 
 export const SPOKEN_MESSAGES: Readonly<Record<SessionLanguage, SpokenMessages>> = {

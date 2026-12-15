@@ -12,7 +12,6 @@ import type {
   ChatTool,
   Clock,
   ModelCall,
-  ReadService,
   ToolCall,
   ToolCallOptions,
   ToolDescription,
@@ -20,6 +19,7 @@ import type {
   ToolUse,
   Warmth,
 } from './ports.ts';
+import type { SourceName } from './sources.ts';
 import { computeSpokenAnswer } from './spoken-answer.ts';
 
 /**
@@ -37,11 +37,11 @@ export interface BrainTools {
   readonly maxRounds: number;
 }
 
-/** An allowed tool, with the server that runs it and the Twake service whose data it reads. */
+/** An allowed tool, with the server that runs it and the source whose data it reads. */
 interface OfferedTool {
   readonly server: ToolServer;
   readonly tool: ToolDescription;
-  readonly service: ReadService;
+  readonly source: SourceName;
 }
 
 /**
@@ -131,7 +131,7 @@ export function makeChatBrain(
           const plan = computeCallPlan(offered, call);
           if (plan.runs && !hasRead) {
             hasRead = true;
-            options.onFirstRead?.(plan.target.service);
+            options.onFirstRead?.(plan.target.source);
           }
           const started = clock.now();
           const report = plan.runs ? await runCall(plan.target, plan.args) : plan.report;
@@ -162,7 +162,7 @@ function findOfferedTools(servers: readonly ToolServer[]): ReadonlyMap<string, O
         .filter((tool) => isOffered(allowed, tool))
         .map((tool): [string, OfferedTool] => [
           computeOfferedName(server.name, tool.name),
-          { server, tool, service: allowed.service },
+          { server, tool, source: allowed.source },
         ]);
     }),
   );

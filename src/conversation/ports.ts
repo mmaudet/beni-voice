@@ -1,4 +1,5 @@
 import type { SessionLanguage } from './language.ts';
+import type { SourceName } from './sources.ts';
 
 export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
@@ -174,9 +175,6 @@ export interface ToolServer {
   ): Promise<ToolResult>;
 }
 
-/** A Twake service whose data the brain reads with the tools of its server. */
-export type ReadService = 'calendar' | 'mail' | 'chat';
-
 /** A call that the brain made to the language model during a turn. */
 export interface ModelCall {
   /** From the request to the model's reply, or to its failure. */
@@ -225,10 +223,10 @@ export interface Exchange {
 }
 
 /**
- * Told as the brain is about to run the first call of an allowed tool in a turn, with the service
+ * Told as the brain is about to run the first call of an allowed tool in a turn, with the source
  * that the tool reads. Telling cannot fail the brain's answer, so there is nothing to return.
  */
-export type FirstReadListener = (service: ReadService) => void;
+export type FirstReadListener = (source: SourceName) => void;
 
 /** What the brain's caller asks of it with a question, besides the earlier exchanges. */
 export interface AnswerOptions {

@@ -4,8 +4,8 @@ import { type AllowedTools, findUnavailableTools } from './allowed-tools.ts';
 import type { ToolDescription, ToolServer } from './ports.ts';
 
 const ALLOWED: Readonly<Record<string, AllowedTools>> = {
-  'twake-chat': { service: 'chat', tools: ['get_mentions', 'get_unread'] },
-  'twake-mail': { service: 'mail', tools: ['search_emails', 'get_email'] },
+  'twake-chat': { source: 'chat', tools: ['get_mentions', 'get_unread'] },
+  'twake-mail': { source: 'mail', tools: ['search_emails', 'get_email'] },
 };
 
 /** A server that lists these tools, each with whether it says that the tool only reads. */
