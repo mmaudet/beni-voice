@@ -43,14 +43,13 @@ import {
   type VoiceProviderName,
   type VoiceSettings,
 } from './config.ts';
-import { findUnavailableTools, type UnavailableTool } from './conversation/allowed-tools.ts';
 import { makeChatBrain } from './conversation/chat-brain.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type { Logger, OutputTarget, VoiceProvider } from './conversation/ports.ts';
 import { type Source, selectSources } from './conversation/sources.ts';
 import { describeError } from './errors.ts';
-import { describeStartupChecks, findStartupProblems } from './startup.ts';
+import { describeStartupChecks, findSourceWarnings, findStartupProblems } from './startup.ts';
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
@@ -222,7 +221,7 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  warnAboutUnavailableTools(sourceServers, logger);
+  warnAboutSources(sourceServers, logger);
   process.stdout.write(
     `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
       `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
@@ -326,30 +325,15 @@ function describeSourceProblem(source: Source, error: string): string {
 }
 
 /**
- * Warns of each allowed tool that a server which started does not offer. Beni starts anyway, and
- * the model is offered the other tools. As Phonon's warning is, the line is for the presenter, on
- * stderr, and the log event carries the same. Warning cannot fail, so there is nothing to return.
+ * Warns of what the startup finds wrong in the sources. Beni starts anyway. As Phonon's warning
+ * is, the line is for the presenter, on stderr, and the log event carries the same. Warning cannot
+ * fail, so there is nothing to return.
  */
-function warnAboutUnavailableTools(sourceServers: SourceServers, logger: Logger): void {
-  for (const [source, server] of sourceServers.started) {
-    for (const unavailable of findUnavailableTools([source], [server])) {
-      process.stderr.write(`${describeUnavailableTool(source, unavailable)}\n`);
-      logger.warn('tool_unavailable', {
-        server: unavailable.server,
-        tool: unavailable.tool,
-        reason: unavailable.reason,
-      });
-    }
+function warnAboutSources(sourceServers: SourceServers, logger: Logger): void {
+  for (const warning of findSourceWarnings(sourceServers)) {
+    process.stderr.write(`${warning.line}\n`);
+    logger.warn(warning.event, warning.fields);
   }
-}
-
-/** What the presenter reads of an allowed tool that its server does not offer. */
-function describeUnavailableTool(source: Source, unavailable: UnavailableTool): string {
-  const why =
-    unavailable.reason === 'missing'
-      ? `does not list ${unavailable.tool}`
-      : `lists ${unavailable.tool} without saying that it only reads`;
-  return `${source.displayName}'s server ${why}, so Beni will not use it.`;
 }
 
 /** The daemon was started with this port in its BENI_TTS_URL, so moving it means a restart. */

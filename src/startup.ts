@@ -4,10 +4,13 @@ import { describeAddCommand, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
 import type { OpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { runProcess } from './adapters/processes.ts';
 import { hasSayVoice } from './adapters/say-voice.ts';
+import type { SourceServers } from './adapters/source-servers.ts';
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
 import { type AudioFrame, isDigitalSilence } from './audio/frames.ts';
 import type { Config } from './config.ts';
-import type { OutputTarget, Recorder } from './conversation/ports.ts';
+import { findUnavailableTools, type UnavailableTool } from './conversation/allowed-tools.ts';
+import type { LogFields, OutputTarget, Recorder } from './conversation/ports.ts';
+import type { Source } from './conversation/sources.ts';
 import { joinInEnglish } from './text.ts';
 
 const MICROPHONE_PROBE_MS = 500;
@@ -48,6 +51,41 @@ export function describeStartupChecks(
     'the microphone',
   ];
   return `Checking ${joinInEnglish(checks)}…`;
+}
+
+/**
+ * What the startup warns the presenter of before Beni is ready: a plain line for stderr, and the log
+ * event that carries the same.
+ */
+export interface StartupWarning {
+  /** The line for stderr, without its line break. */
+  readonly line: string;
+  readonly event: string;
+  readonly fields: LogFields;
+}
+
+/**
+ * What the startup warns of in the sources. Beni starts anyway, and the model is offered the tools
+ * that are left. Each allowed tool that the server of a source that started does not offer is
+ * warned of, whichever of the other sources started.
+ */
+export function findSourceWarnings(sourceServers: SourceServers): StartupWarning[] {
+  return [...sourceServers.started].flatMap(([source, server]) =>
+    findUnavailableTools([source], [server]).map((unavailable): StartupWarning => ({
+      line: describeUnavailableTool(source, unavailable),
+      event: 'tool_unavailable',
+      fields: { server: unavailable.server, tool: unavailable.tool, reason: unavailable.reason },
+    })),
+  );
+}
+
+/** What the presenter reads of an allowed tool that its server does not offer. */
+function describeUnavailableTool(source: Source, unavailable: UnavailableTool): string {
+  const why =
+    unavailable.reason === 'missing'
+      ? `does not list ${unavailable.tool}`
+      : `lists ${unavailable.tool} without saying that it only reads`;
+  return `${source.displayName}'s server ${why}, so Beni will not use it.`;
 }
 
 export interface StartupDependencies {
