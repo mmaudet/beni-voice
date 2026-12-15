@@ -23,7 +23,7 @@ import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
-import { Conversation } from '../conversation/conversation.ts';
+import { Conversation, type ConversationSettings } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type {
   Brain,
@@ -346,6 +346,60 @@ export function textsOf(
   return shown.flatMap((event) => (event.type === type ? [event.text] : []));
 }
 
+/** A tenth of a second of silence, as the microphone records it. */
+const SILENT_QUESTION = encodeWav(new Uint8Array(3_200), MICROPHONE_SAMPLE_RATE);
+
+/** What a test chooses of a conversation that is asked its question as text. */
+export interface TextConversationParts {
+  /** What the presenter says, as the transcription gives it. */
+  readonly text: string;
+  readonly brain: Brain;
+  readonly voices: readonly VoiceProvider[];
+  /** Where the Mac plays Beni's voice. */
+  readonly speaker: Speaker;
+  readonly settings: ConversationSettings;
+}
+
+/** A conversation asked its question as text, with what it showed and logged, to read back. */
+export interface TextConversation {
+  readonly conversation: Conversation;
+  /** The events that the conversation showed, in order. */
+  readonly shown: readonly TurnEvent[];
+  readonly logs: CapturedLogs;
+}
+
+/**
+ * A conversation on the Mac whose question is text already, in place of the microphone, Silero VAD
+ * and the transcription service, for the tests of what comes after them. The recording is silent
+ * and the voice detector hears speech all through it, so that the question ends at the talk key.
+ */
+export function makeTextConversation(parts: TextConversationParts): TextConversation {
+  const shown: TurnEvent[] = [];
+  const logs = makeCapturedLogs();
+  const conversation = new Conversation(
+    {
+      clock: SYSTEM_CLOCK,
+      recorder: makeReplayRecorder([SILENT_QUESTION]),
+      voiceDetector: ALWAYS_SPEAKING,
+      transcriber: {
+        keepWarm: () => Promise.resolve({ ok: true, opened: false }),
+        transcribe: () => Promise.resolve({ ok: true, text: parts.text }),
+      },
+      brain: parts.brain,
+      voices: parts.voices,
+      output: { kind: 'mac', speaker: parts.speaker },
+      display: {
+        show: (event) => {
+          shown.push(event);
+        },
+      },
+      logger: logs.logger,
+    },
+    parts.settings,
+  );
+  return { conversation, shown, logs };
+}
+
 export interface BeniVoiceOptions {
   /**
    * Whether the terminal may show what Twake holds, as Beni's answers to questions about it do:
@@ -492,8 +546,6 @@ const SPEAKING_MS = 1_000;
 export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promise<VoiceTurn> {
   const { question } = await fetchTestConfig();
   const writes: SpeakerWrite[] = [];
-  const shown: TurnEvent[] = [];
-  const logs = makeCapturedLogs();
   let askedAt = 0;
   const speaker: Speaker = {
     start: () => {
@@ -509,28 +561,14 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
       };
     },
   };
-  const conversation = new Conversation(
-    {
-      clock: SYSTEM_CLOCK,
-      recorder: makeReplayRecorder([encodeWav(new Uint8Array(3_200), 16_000)]),
-      voiceDetector: ALWAYS_SPEAKING,
-      transcriber: {
-        keepWarm: () => Promise.resolve({ ok: true, opened: false }),
-        transcribe: () => Promise.resolve({ ok: true, text }),
-      },
-      brain: ECHO_BRAIN,
-      voices: [voice],
-      output: { kind: 'mac', speaker },
-      display: {
-        show: (event) => {
-          shown.push(event);
-        },
-      },
-      logger: logs.logger,
-    },
+  const { conversation, shown, logs } = makeTextConversation({
+    text,
+    brain: ECHO_BRAIN,
+    voices: [voice],
+    speaker,
     // The echo brain says the question back, so it has no use for the history, and reads nothing.
-    { language: 'fr', historyExchanges: 0, sources: [], question },
-  );
+    settings: { language: 'fr', historyExchanges: 0, sources: [], question },
+  });
   await conversation.pushToTalk();
   await sleep(SPEAKING_MS);
   askedAt = performance.now();
