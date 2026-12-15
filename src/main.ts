@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -34,6 +33,7 @@ import {
 import type { SpeechLimits } from './adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
+import { type Key, readKeys } from './adapters/terminal-keys.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
 import {
@@ -75,6 +75,8 @@ const VOICE_PIECE_GAP_LIMIT_MS = 2_000;
 const VOICE_ROBOT_LIMIT_MS = 10_000;
 /** How long the exit waits for the turn under way to end as a quit. */
 const QUIT_GRACE_MS = 1_000;
+/** What quits from outside the terminal, as Ctrl-C does from inside it. */
+const QUIT_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
 async function main(): Promise<number> {
   const loaded = await fetchConfig(CONFIG_PATH, process.env);
@@ -364,20 +366,39 @@ function describeOutput(settings: OutputSettings): string {
     : "Beni speaks on the Mac's speaker.";
 }
 
-/** Enter is the talk key. Ctrl-C, or the end of the input, quits. */
-function waitUntilTheOperatorQuits(conversation: Conversation, logger: AppLogger): Promise<void> {
-  return new Promise((resolve) => {
-    const keys = createInterface({ input: process.stdin, terminal: false });
-    keys.on('line', () => {
+/**
+ * Enter is the talk key. Ctrl-C, Ctrl-D, a signal, or the end of the input quits. The signals are
+ * let go with the terminal, so that a second Ctrl-C ends an exit that hangs.
+ */
+async function waitUntilTheOperatorQuits(
+  conversation: Conversation,
+  logger: AppLogger,
+): Promise<void> {
+  const signalled = new AbortController();
+  const quit = (): void => {
+    signalled.abort();
+  };
+  for (const signal of QUIT_SIGNALS) {
+    process.once(signal, quit);
+  }
+  const actions: Readonly<Record<Key, () => void>> = {
+    enter: () => {
       pushToTalkAndForget(conversation, logger);
+    },
+  };
+  try {
+    await readKeys({
+      input: process.stdin,
+      signal: signalled.signal,
+      onKey: (key) => {
+        actions[key]();
+      },
     });
-    keys.once('close', resolve);
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-      process.once(signal, () => {
-        keys.close();
-      });
+  } finally {
+    for (const signal of QUIT_SIGNALS) {
+      process.off(signal, quit);
     }
-  });
+  }
 }
 
 function pushToTalkAndForget(conversation: Conversation, logger: AppLogger): void {
