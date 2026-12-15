@@ -215,7 +215,12 @@ export function makeConversationSettings(
   language: SessionLanguage = config.language,
   sources: readonly SourceName[] = config.sources,
 ): ConversationSettings {
-  return { language, historyExchanges: config.history.exchanges, sources };
+  return {
+    language,
+    historyExchanges: config.history.exchanges,
+    sources,
+    question: config.question,
+  };
 }
 
 /**

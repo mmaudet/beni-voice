@@ -14,6 +14,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
+  ALWAYS_SPEAKING,
   BeniVoiceProcess,
   ECHO_BRAIN,
   fetchSaidQuestion,
@@ -88,6 +89,7 @@ describe.each(QUESTIONS)(
           {
             clock: SYSTEM_CLOCK,
             recorder: makeReplayRecorder([said]),
+            voiceDetector: ALWAYS_SPEAKING,
             transcriber: makeTranscriptionClient({
               url: config.transcriptionUrl,
               signal: session.signal,
@@ -149,6 +151,7 @@ describe('a turn of silence in a French session, through the real transcription 
         {
           clock: SYSTEM_CLOCK,
           recorder: makeReplayRecorder([SECOND_OF_SILENCE]),
+          voiceDetector: ALWAYS_SPEAKING,
           transcriber: makeTranscriptionClient({
             url: config.transcriptionUrl,
             signal: session.signal,

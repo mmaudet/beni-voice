@@ -17,6 +17,7 @@ import { Conversation } from '../conversation/conversation.ts';
 import type { Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import {
+  ALWAYS_SPEAKING,
   BeniVoiceProcess,
   CALENDAR_READING_BRAIN,
   type CapturedLogs,
@@ -475,6 +476,7 @@ async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> 
       {
         clock: SYSTEM_CLOCK,
         recorder: makeReplayRecorder([said]),
+        voiceDetector: ALWAYS_SPEAKING,
         transcriber: makeTranscriptionClient({
           url: config.transcriptionUrl,
           signal: session.signal,

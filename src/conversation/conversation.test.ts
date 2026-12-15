@@ -29,11 +29,13 @@ import type {
   Transcription,
   TurnEvent,
   TurnTimings,
+  VoiceDetector,
   VoiceProvider,
   WallTime,
   WarmPeriod,
   Warmth,
 } from './ports.ts';
+import type { QuestionSettings } from './question-listening.ts';
 import { findActiveSources, SOURCE_NAMES, type SourceName } from './sources.ts';
 
 /** What a wall clock shows at an instant, written with its offset or as UTC, in a time zone. */
@@ -121,6 +123,8 @@ interface Script {
   readonly maxToolRounds?: number;
   /** How many of the session's last exchanges the model gets with each question; 10 by default. */
   readonly historyExchanges?: number;
+  /** How long a silence, a wait for speech and a question may last; 0.8 s, 5 s and 30 s by default. */
+  readonly question?: QuestionSettings;
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
@@ -610,6 +614,16 @@ function setUp(script: Script = {}): Beni {
   };
   const output: OutputTarget =
     script.output === 'robot' ? { kind: 'robot', body } : { kind: 'mac', speaker };
+  // Hears silence in a frame whose samples are all zero, and speech in any other.
+  const voiceDetector: VoiceDetector = {
+    start: () => ({
+      detect: (frame) =>
+        Promise.resolve({
+          ok: true,
+          activity: frame.every((sample) => sample === 0) ? 'silence' : 'speech',
+        }),
+    }),
+  };
   const questions = [...(script.questions ?? [])];
   const chatReplies = [...(script.chatReplies ?? [])];
   const chatModel: ChatModel = {
@@ -718,6 +732,7 @@ function setUp(script: Script = {}): Beni {
           });
         },
       },
+      voiceDetector,
       transcriber: {
         keepWarm: (): Promise<WarmPeriod> => {
           beni.keepWarmRequests.push([...beni.microphone]);
@@ -808,6 +823,7 @@ function setUp(script: Script = {}): Beni {
       historyExchanges: script.historyExchanges ?? 10,
       // The sources that Beni reads are those of the servers it was given, as in the command.
       sources: findActiveSources(servers),
+      question: script.question ?? { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
     },
   );
   return { ...beni, conversation };

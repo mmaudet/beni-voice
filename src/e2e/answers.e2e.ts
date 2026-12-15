@@ -12,6 +12,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import type { ToolServer, TurnEvent } from '../conversation/ports.ts';
 import { type Source, selectSources } from '../conversation/sources.ts';
 import {
+  ALWAYS_SPEAKING,
   BeniVoiceProcess,
   fetchLlmKey,
   fetchSaidQuestion,
@@ -253,6 +254,7 @@ async function fetchAnsweredSession(
       {
         clock: SYSTEM_CLOCK,
         recorder: makeReplayRecorder(said),
+        voiceDetector: ALWAYS_SPEAKING,
         transcriber: makeTranscriptionClient({
           url: config.transcriptionUrl,
           signal: session.signal,

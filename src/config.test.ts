@@ -479,13 +479,14 @@ describe('the question settings', () => {
 });
 
 describe("the conversation's settings", () => {
-  it('are the language, the history and the active sources of the config', async () => {
+  it('are the language, the history, the active sources and the question limits of the config', async () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'mac',
       language: 'en',
       history: { exchanges: 4 },
       sources: ['mail'],
+      question: { silenceMs: 600, noSpeechMs: 3000, limitMs: 20_000 },
     });
 
     const loaded = await fetchConfig(path, {});
@@ -494,6 +495,7 @@ describe("the conversation's settings", () => {
       language: 'en',
       historyExchanges: 4,
       sources: ['mail'],
+      question: { silenceMs: 600, noSpeechMs: 3000, limitMs: 20_000 },
     });
   });
 

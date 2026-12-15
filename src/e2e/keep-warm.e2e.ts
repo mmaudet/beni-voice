@@ -12,6 +12,7 @@ import { makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
+  ALWAYS_SPEAKING,
   ECHO_BRAIN,
   fetchTestConfig,
   makeReplayRecorder,
@@ -76,6 +77,7 @@ describe('questions asked after a pause', () => {
           {
             clock: SYSTEM_CLOCK,
             recorder: makeReplayRecorder(questions),
+            voiceDetector: ALWAYS_SPEAKING,
             transcriber,
             brain: ECHO_BRAIN,
             voices: [],

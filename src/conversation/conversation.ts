@@ -31,8 +31,10 @@ import type {
   Transcriber,
   TurnEvent,
   TurnTimings,
+  VoiceDetector,
   VoiceProvider,
 } from './ports.ts';
+import type { QuestionSettings } from './question-listening.ts';
 import { SOURCES, type SourceName } from './sources.ts';
 import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
@@ -40,6 +42,8 @@ import { computeTextLength } from './spoken-answer.ts';
 export interface ConversationPorts {
   readonly clock: Clock;
   readonly recorder: Recorder;
+  /** Tells speech from silence in the question, so that it ends when the presenter stops. */
+  readonly voiceDetector: VoiceDetector;
   readonly transcriber: Transcriber;
   readonly brain: Brain;
   /** The voice provider chain, tried in order. */
@@ -55,6 +59,8 @@ export interface ConversationSettings {
   readonly historyExchanges: number;
   /** The sources that the brain reads, whose phrases Beni says as it starts to read them. */
   readonly sources: readonly SourceName[];
+  /** How long a silence, a wait for speech and a question may last. */
+  readonly question: QuestionSettings;
 }
 
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
