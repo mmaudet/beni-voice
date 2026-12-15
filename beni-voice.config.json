@@ -32,6 +32,11 @@
   "history": {
     "exchanges": 10
   },
+  "question": {
+    "silenceMs": 800,
+    "noSpeechMs": 5000,
+    "limitMs": 30000
+  },
   "output": "mac",
   "robot": {
     "daemonUrl": "http://127.0.0.1:8770",

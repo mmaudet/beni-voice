@@ -22,6 +22,7 @@ const BASE_FILE = {
   sources: ['calendar', 'mail', 'chat'],
   tools: { maxRounds: 3, timeoutMs: 5000 },
   history: { exchanges: 10 },
+  question: { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
   logLevel: 'warn',
 };
 
@@ -388,6 +389,92 @@ describe('the history setting', () => {
       ok: false,
       errors: ['BENI_HISTORY_EXCHANGES must be a number of exchanges from 0 to 100, not "1.5"'],
     });
+  });
+});
+
+describe('the question settings', () => {
+  it('end a question after 0.8 s of silence, give up after 5 s without speech and cut it at 30 s, in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.question).toEqual({
+      silenceMs: 800,
+      noSpeechMs: 5000,
+      limitMs: 30_000,
+    });
+  });
+
+  it('are overridden by the environment', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, {
+      BENI_QUESTION_SILENCE_MS: '600',
+      BENI_QUESTION_NO_SPEECH_MS: '3000',
+      BENI_QUESTION_LIMIT_MS: '20000',
+    });
+
+    expect(loaded.ok && loaded.config.question).toEqual({
+      silenceMs: 600,
+      noSpeechMs: 3000,
+      limitMs: 20_000,
+    });
+  });
+
+  it('reject durations out of range in the config file', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      question: { silenceMs: 50, noSpeechMs: 500, limitMs: 500_000 },
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"question.silenceMs" in beni-voice.config.json must be a duration in milliseconds from ' +
+          '100 to 5000, not 50',
+        '"question.noSpeechMs" in beni-voice.config.json must be a duration in milliseconds ' +
+          'from 1000 to 30000, not 500',
+        '"question.limitMs" in beni-voice.config.json must be a duration in milliseconds from ' +
+          '5000 to 120000, not 500000',
+      ],
+    });
+  });
+
+  it('reject an override that is not a whole number of milliseconds, whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_QUESTION_SILENCE_MS: '0.8' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        'BENI_QUESTION_SILENCE_MS must be a duration in milliseconds from 100 to 5000, not "0.8"',
+      ],
+    });
+  });
+
+  it('reject a wait for speech that is longer than the question may last', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      question: { silenceMs: 800, noSpeechMs: 20_000, limitMs: 10_000 },
+    });
+
+    const fromTheFile = await fetchConfig(path, {});
+    const fromTheEnvironment = await fetchConfig(path, {
+      BENI_QUESTION_NO_SPEECH_MS: '5000',
+      BENI_QUESTION_LIMIT_MS: '5000',
+    });
+
+    expect(fromTheFile).toEqual({
+      ok: false,
+      errors: [
+        '"question.noSpeechMs" in beni-voice.config.json must be at most ' +
+          '"question.limitMs" in beni-voice.config.json (10000 ms), not 20000',
+      ],
+    });
+    expect(fromTheEnvironment.ok).toBe(true);
   });
 });
 
