@@ -4584,6 +4584,85 @@ describe('the voice chain', () => {
   });
 });
 
+describe('the log of how a question ended', () => {
+  /** The question_ended lines that were logged. */
+  function endsOf(beni: Beni): LogRecord[] {
+    return beni.logs.filter(({ event }) => event === 'question_ended');
+  }
+
+  it('says that it ended in silence, and how long Beni listened', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    await settle();
+    beni.clock.advance(3000);
+    beni.hear(...silence(25));
+    await settle();
+
+    expect(endsOf(beni)).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'silence', listeningMs: 3000 } },
+    ]);
+  });
+
+  it('says that it ended at the time limit', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.clock.advance(30_000);
+    beni.hear(...Array.from({ length: 938 }, () => SPEECH));
+    await settle();
+
+    expect(endsOf(beni)).toEqual([
+      {
+        level: 'info',
+        event: 'question_ended',
+        fields: { how: 'time-limit', listeningMs: 30_000 },
+      },
+    ]);
+  });
+
+  it('says that nobody spoke, though no turn follows', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.clock.advance(5000);
+    beni.hear(...silence(157));
+    await settle();
+
+    expect(endsOf(beni)).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'no-speech', listeningMs: 5000 } },
+    ]);
+  });
+
+  it('says that the presenter pressed Enter', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    beni.clock.advance(1500);
+    await beni.conversation.pushToTalk();
+
+    expect(endsOf(beni)).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'enter', listeningMs: 1500 } },
+    ]);
+  });
+
+  it('comes once per question, before its turn, and carries neither audio nor text', async () => {
+    const beni = setUp({ questions: ['Quel temps fait-il à Paris ?'] });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    const events = beni.logs.map(({ event }) => event);
+    expect(events.filter((event) => event === 'question_ended')).toHaveLength(1);
+    expect(events.indexOf('question_ended')).toBeLessThan(events.indexOf('turn'));
+    expect(JSON.stringify(endsOf(beni))).not.toContain('Paris');
+  });
+});
+
 describe('logs', () => {
   it('carry the phases, durations and outcome of a turn, never what was said', async () => {
     const beni = setUp({

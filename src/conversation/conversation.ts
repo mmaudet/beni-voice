@@ -34,7 +34,11 @@ import type {
   VoiceDetector,
   VoiceProvider,
 } from './ports.ts';
-import { QuestionListening, type QuestionSettings } from './question-listening.ts';
+import {
+  type QuestionEnd,
+  QuestionListening,
+  type QuestionSettings,
+} from './question-listening.ts';
 import { SOURCES, type SourceName } from './sources.ts';
 import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
@@ -299,7 +303,7 @@ export class Conversation {
         await this.#startListening();
         return;
       case 'listening':
-        this.#turnUnderWay = this.#answerTheQuestion();
+        this.#turnUnderWay = this.#answerTheQuestion('enter');
         await this.#turnUnderWay;
         return;
       case 'transcribing':
@@ -499,7 +503,7 @@ export class Conversation {
         if (how === 'no-speech') {
           this.#giveUpTheQuestionAndForget();
         } else {
-          this.#answerTheEndedQuestionAndForget();
+          this.#answerTheEndedQuestionAndForget(how);
         }
       },
       onFailure: (message) => {
@@ -516,8 +520,8 @@ export class Conversation {
    * The question ended on its own, so no press of the talk key asks for its answer, and the turn
    * has no caller to tell if it fails: the failure is logged here.
    */
-  #answerTheEndedQuestionAndForget(): void {
-    this.#turnUnderWay = this.#answerTheQuestion();
+  #answerTheEndedQuestionAndForget(how: 'silence' | 'time-limit'): void {
+    this.#turnUnderWay = this.#answerTheQuestion(how);
     this.#turnUnderWay.catch(makeFailureLogger(this.#ports.logger, 'turn_failed'));
   }
 
@@ -539,6 +543,7 @@ export class Conversation {
     if (questionAudio === null) {
       return;
     }
+    this.#logTheEndOfTheQuestion('no-speech', this.#ports.clock.now());
     try {
       await questionAudio.recording.discard();
     } finally {
@@ -637,13 +642,22 @@ export class Conversation {
     return questionAudio;
   }
 
-  async #answerTheQuestion(): Promise<void> {
+  /** Never the audio, nor what was said: only how the question ended, and how long it lasted. */
+  #logTheEndOfTheQuestion(how: QuestionEnd, endedAt: number): void {
+    this.#ports.logger.info('question_ended', {
+      how,
+      listeningMs: computeDurationMs(this.#listeningSince, endedAt),
+    });
+  }
+
+  async #answerTheQuestion(how: QuestionEnd): Promise<void> {
     const questionAudio = this.#takeTheQuestion();
     if (questionAudio === null) {
       return;
     }
     this.#turn = makeTurn();
     const endOfQuestion = this.#ports.clock.now();
+    this.#logTheEndOfTheQuestion(how, endOfQuestion);
     this.#enter('transcribing');
     const heard = await this.#transcribe(questionAudio);
     // A quit aborts the request under way, and a stop leaves it unheeded: what failed is not

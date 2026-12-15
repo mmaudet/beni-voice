@@ -13,10 +13,11 @@ export interface QuestionSettings {
 }
 
 /**
- * How a question ended on its own: silence after speech, no speech at all in the time that Beni
- * waits for it, or the time that a question may last.
+ * How a question ended: in silence after speech, with no speech at all in the time that Beni waits
+ * for it, at the time that a question may last, or with the talk key, which this listening never
+ * tells of, as the talk key closes it.
  */
-export type QuestionEnd = 'silence' | 'no-speech' | 'time-limit';
+export type QuestionEnd = 'silence' | 'no-speech' | 'time-limit' | 'enter';
 
 /**
  * How long after its limit the clock cuts a question that its frames did not. A microphone's audio
@@ -33,8 +34,8 @@ export interface QuestionListeningOptions {
   readonly clock: Pick<Clock, 'after'>;
   /** Where a failure of the frames' judging is logged, as no caller waits for it. */
   readonly logger: Logger;
-  /** Told once, never while a frame is being handed in, that the question has ended. */
-  readonly onEnd: (how: QuestionEnd) => void;
+  /** Told once, never while a frame is being handed in, that the question has ended on its own. */
+  readonly onEnd: (how: Exclude<QuestionEnd, 'enter'>) => void;
   /**
    * Told once, in the same way, that the detector could not tell. It is not asked again: the
    * question then ends only as the caller ends it, or at its time limit.
@@ -52,7 +53,7 @@ export interface QuestionListeningOptions {
  */
 export class QuestionListening {
   readonly #detection: VoiceDetection;
-  readonly #onEnd: (how: QuestionEnd) => void;
+  readonly #onEnd: (how: Exclude<QuestionEnd, 'enter'>) => void;
   readonly #onFailure: (message: string) => void;
   readonly #logFailure: (error: unknown) => void;
   readonly #cancelBackstop: () => void;
@@ -166,7 +167,7 @@ export class QuestionListening {
     }
   }
 
-  #end(how: QuestionEnd): void {
+  #end(how: Exclude<QuestionEnd, 'enter'>): void {
     this.#over = true;
     this.#cancelBackstop();
     this.#onEnd(how);
