@@ -63,6 +63,10 @@ Each item is a GitHub issue, and its spec says why and how.
 
 beni-voice only reads: sending, replying, creating or deleting stays out of scope, and so does moving the robot.
 
+## License
+
+beni-voice is licensed under the [Apache License 2.0](LICENSE). The models and voices that it downloads keep their own licenses, such as Phonon's French model, under CC BY-NC 4.0 (see [Phonon server](#phonon-server)).
+
 ## Layout
 
 - `src/`: the assistant, in TypeScript.
