@@ -1,12 +1,18 @@
 import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
-import { COMMERCIAL_GEOCODING_URL, type OpenMeteoSettings, type Reading } from './open-meteo.ts';
+import {
+  COMMERCIAL_FORECAST_URL,
+  COMMERCIAL_GEOCODING_URL,
+  type OpenMeteoSettings,
+  type Reading,
+} from './open-meteo.ts';
 
 /**
- * Where the weather server finds Open-Meteo's geocoding, if not at its commercial host. Only the
- * tests set it, to point the server at a fake one: beni-voice gives the server its key and the
- * limit of its calls, and nothing else.
+ * Where the weather server finds Open-Meteo's geocoding and forecast, if not at their commercial
+ * hosts. Only the tests set them, to point the server at fake ones: beni-voice gives the server
+ * its key and the limit of its calls, and nothing else.
  */
 export const GEOCODING_URL_ENV = 'OPEN_METEO_GEOCODING_URL';
+export const FORECAST_URL_ENV = 'OPEN_METEO_FORECAST_URL';
 
 /** The limit that beni-voice's config gives a call of a tool, when the server is not told. */
 const DEFAULT_TOOL_TIMEOUT_MS = 5_000;
@@ -37,8 +43,9 @@ export function readWeatherSettings(
     ok: true,
     value: {
       apiKey,
-      // A seam for the tests, which point the server at a fake host: beni-voice never sets it.
+      // Seams for the tests, which point the server at fake hosts: beni-voice never sets them.
       geocodingUrl: env[GEOCODING_URL_ENV] ?? COMMERCIAL_GEOCODING_URL,
+      forecastUrl: env[FORECAST_URL_ENV] ?? COMMERCIAL_FORECAST_URL,
       deadlineMs: computeDeadlineMs(env[TOOL_TIMEOUT_ENV]),
     },
   };

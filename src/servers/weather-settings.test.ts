@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
 import {
+  FORECAST_URL_ENV,
   GEOCODING_URL_ENV,
   readWeatherSettings,
   type WeatherSettings,
@@ -19,20 +20,24 @@ function readSettings(env: Readonly<Record<string, string>>): WeatherSettings {
 }
 
 describe('the settings of the weather server', () => {
-  it('call the commercial geocoding of Open-Meteo, and never its free one, by default', () => {
-    const { geocodingUrl } = readSettings({ [API_KEY_ENV]: KEY });
+  it('call the commercial hosts of Open-Meteo, and never its free ones, by default', () => {
+    const { geocodingUrl, forecastUrl } = readSettings({ [API_KEY_ENV]: KEY });
 
-    // The free API is geocoding-api.open-meteo.com, for non-commercial use only.
+    // The free hosts are geocoding-api.open-meteo.com and api.open-meteo.com, for non-commercial
+    // use only. The geocoding host follows the customer- prefix rule, and is not checked yet.
     expect(new URL(geocodingUrl).hostname).toBe('customer-geocoding-api.open-meteo.com');
+    expect(new URL(forecastUrl).hostname).toBe('customer-api.open-meteo.com');
   });
 
-  it('call another host when the environment says so, as the tests do', () => {
-    const { geocodingUrl } = readSettings({
+  it('call other hosts when the environment says so, as the tests do', () => {
+    const settings = readSettings({
       [API_KEY_ENV]: KEY,
       [GEOCODING_URL_ENV]: 'http://127.0.0.1:8080',
+      [FORECAST_URL_ENV]: 'http://127.0.0.1:8081',
     });
 
-    expect(geocodingUrl).toBe('http://127.0.0.1:8080');
+    expect(settings.geocodingUrl).toBe('http://127.0.0.1:8080');
+    expect(settings.forecastUrl).toBe('http://127.0.0.1:8081');
   });
 
   it('hold the key that beni-voice reads from the Keychain', () => {
