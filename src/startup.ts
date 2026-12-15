@@ -5,7 +5,7 @@ import type { OpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { runProcess } from './adapters/processes.ts';
 import { hasSayVoice } from './adapters/say-voice.ts';
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
-import { isDigitalSilence } from './audio/wav.ts';
+import { type AudioFrame, isDigitalSilence } from './audio/frames.ts';
 import type { Config } from './config.ts';
 import type { OutputTarget, Recorder } from './conversation/ports.ts';
 import { joinInEnglish } from './text.ts';
@@ -146,16 +146,19 @@ async function findLanguageModelProblem(
  * (not checked: the Mac this was built on had the permission).
  */
 async function findMicrophoneProblem(recorder: Recorder): Promise<string | null> {
-  const started = await recorder.start();
+  const frames: AudioFrame[] = [];
+  const started = await recorder.start((frame) => {
+    frames.push(frame);
+  });
   if (!started.ok) {
     return `The microphone did not start: ${started.error}. ${MICROPHONE_PERMISSION_HINT}`;
   }
   await sleep(MICROPHONE_PROBE_MS);
-  const audio = await started.recording.stop();
-  if (!audio.ok) {
-    return `The microphone stopped unexpectedly: ${audio.error}. ${MICROPHONE_PERMISSION_HINT}`;
+  const stopped = await started.recording.stop();
+  if (!stopped.ok) {
+    return `The microphone stopped unexpectedly: ${stopped.error}. ${MICROPHONE_PERMISSION_HINT}`;
   }
-  if (isDigitalSilence(audio.wav)) {
+  if (isDigitalSilence(frames)) {
     return (
       `The microphone sends only silence. ${MICROPHONE_PERMISSION_HINT} ` +
       'If it is allowed, check the input device and its level in System Settings > Sound.'

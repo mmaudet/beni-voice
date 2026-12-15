@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
 import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
@@ -10,13 +11,14 @@ import type {
   ChatModel,
   ChatReply,
   Clock,
+  FrameListener,
   LogFields,
   OutputTarget,
   Playback,
   PlayingAudio,
   ReasoningEffort,
-  RecordedAudio,
   RecorderStart,
+  RecordingStop,
   Speaker,
   SpeechPiece,
   SpeechSwayReading,
@@ -33,8 +35,6 @@ import type {
 } from './ports.ts';
 import { SOURCE_NAMES, type SourceName } from './sources.ts';
 
-const QUESTION_WAV = new Uint8Array([82, 73, 70, 70]);
-
 class FakeClock implements Clock {
   #now = 0;
 
@@ -50,6 +50,10 @@ class FakeClock implements Clock {
 interface Script {
   readonly language?: SessionLanguage;
   readonly microphoneError?: string;
+  /** The frames that the microphone hands out as it starts, before it says that audio flows. */
+  readonly framesAtStart?: readonly AudioFrame[];
+  /** The frames that it still holds when the question ends, and hands out as it stops. */
+  readonly framesAtStop?: readonly AudioFrame[];
   readonly stopError?: string;
   /** What the keep-warm request returns; 'no answer' leaves it pending forever. */
   readonly warmPeriod?: WarmPeriod | 'no answer';
@@ -382,6 +386,11 @@ interface ToolCallRecord {
 interface Beni {
   readonly conversation: Conversation;
   readonly clock: FakeClock;
+  /**
+   * The microphone hands out these frames while it records. A test that has it do so when it does
+   * not record is wrong, so this throws.
+   */
+  readonly hear: (...frames: AudioFrame[]) => void;
   readonly microphone: ('start' | 'stop' | 'discard')[];
   /** For each keep-warm request, the microphone events that came before it. */
   readonly keepWarmRequests: string[][];
@@ -425,8 +434,18 @@ interface Beni {
 
 function setUp(script: Script = {}): Beni {
   const clock = new FakeClock();
+  /** Who the microphone hands its frames to, while it records. */
+  const hearing: { listener: FrameListener | null } = { listener: null };
   const beni: Omit<Beni, 'conversation'> = {
     clock,
+    hear: (...frames) => {
+      if (hearing.listener === null) {
+        throw new Error('the microphone is not recording, so nothing hears these frames');
+      }
+      for (const frame of frames) {
+        hearing.listener(frame);
+      }
+    },
     microphone: [],
     keepWarmRequests: [],
     voiceKeepWarmRequests: [],
@@ -633,24 +652,33 @@ function setUp(script: Script = {}): Beni {
     {
       clock,
       recorder: {
-        start: (): Promise<RecorderStart> => {
+        start: (onFrame: FrameListener): Promise<RecorderStart> => {
           beni.microphone.push('start');
           if (script.microphoneError !== undefined) {
             return Promise.resolve({ ok: false, error: script.microphoneError });
           }
+          hearing.listener = onFrame;
+          for (const frame of script.framesAtStart ?? []) {
+            onFrame(frame);
+          }
           return Promise.resolve({
             ok: true,
             recording: {
-              stop: (): Promise<RecordedAudio> => {
+              stop: (): Promise<RecordingStop> => {
                 beni.microphone.push('stop');
+                for (const frame of script.framesAtStop ?? []) {
+                  onFrame(frame);
+                }
+                hearing.listener = null;
                 clock.advance(script.durations?.stop ?? 0);
                 if (script.stopError !== undefined) {
                   return Promise.resolve({ ok: false, error: script.stopError });
                 }
-                return Promise.resolve({ ok: true, wav: QUESTION_WAV });
+                return Promise.resolve({ ok: true });
               },
               discard: () => {
                 beni.microphone.push('discard');
+                hearing.listener = null;
                 return Promise.resolve();
               },
             },
@@ -830,6 +858,29 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
   ].join('\n'),
 };
 
+/** A frame of the microphone's audio whose samples all have the same value. */
+function makeFrame(value: number): AudioFrame {
+  return new Int16Array(FRAME_SAMPLES).fill(value);
+}
+
+/** What the header of a WAV of 16-bit mono PCM says, and its samples, read back from its bytes. */
+function readWav(wav: Uint8Array): {
+  sampleRate: number;
+  channels: number;
+  bitsPerSample: number;
+  samples: number[];
+} {
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  return {
+    sampleRate: view.getUint32(24, true),
+    channels: view.getUint16(22, true),
+    bitsPerSample: view.getUint16(34, true),
+    samples: Array.from({ length: (wav.length - WAV_HEADER_BYTES) / 2 }, (_, index) =>
+      view.getInt16(WAV_HEADER_BYTES + index * 2, true),
+    ),
+  };
+}
+
 describe('an answer', () => {
   it("is the chat model's reply to what Beni heard, in the voice of the session language", async () => {
     const beni = setUp({
@@ -839,7 +890,7 @@ describe('an answer', () => {
 
     await askAQuestion(beni);
 
-    expect(beni.transcribed).toEqual([{ wav: QUESTION_WAV, language: 'fr' }]);
+    expect(beni.transcribed.map(({ language }) => language)).toEqual(['fr']);
     expect(beni.chatRequests).toEqual([
       [
         { role: 'system', content: SYSTEM_MESSAGES.fr },
@@ -1000,6 +1051,75 @@ describe("Beni's system message", () => {
     const base = [...lines.slice(0, 5), ...lines.slice(-2)];
     expect(systemMessageOf(beni.chatRequests[0]).split('\n')).toEqual(base);
     expect(beni.toolsOffered).toEqual([[]]);
+  });
+});
+
+describe("a question's audio", () => {
+  it('is the frames that the microphone handed out from the start of the question to its end, as a 16 kHz mono WAV', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(1), makeFrame(2));
+    beni.hear(makeFrame(3));
+    await beni.conversation.pushToTalk();
+
+    expect(beni.transcribed.map(({ wav }) => readWav(wav))).toEqual([
+      {
+        sampleRate: 16_000,
+        channels: 1,
+        bitsPerSample: 16,
+        samples: [...makeFrame(1), ...makeFrame(2), ...makeFrame(3)],
+      },
+    ]);
+  });
+
+  it('holds the first frame, handed out as the microphone starts, and the last ones, handed out as it stops', async () => {
+    const beni = setUp({ framesAtStart: [makeFrame(1)], framesAtStop: [makeFrame(3)] });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(2));
+    await beni.conversation.pushToTalk();
+
+    expect(beni.transcribed.map(({ wav }) => readWav(wav).samples)).toEqual([
+      [...makeFrame(1), ...makeFrame(2), ...makeFrame(3)],
+    ]);
+  });
+
+  it('holds only the frames of its own question, not those of the question before', async () => {
+    const beni = setUp({ questions: ['Première question.', 'Deuxième question.'] });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(1));
+    await beni.conversation.pushToTalk();
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(2));
+    await beni.conversation.pushToTalk();
+
+    expect(beni.transcribed.map(({ wav }) => readWav(wav).samples)).toEqual([
+      [...makeFrame(1)],
+      [...makeFrame(2)],
+    ]);
+  });
+
+  it('holds nothing of the turn that the presenter stopped before it', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({ transcriptionGate: transcription.promise });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(1));
+    const answering = beni.conversation.pushToTalk();
+    await settle();
+    await beni.conversation.pushToTalk();
+    await answering;
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(2));
+    transcription.resolve(undefined);
+    await beni.conversation.pushToTalk();
+
+    expect(beni.transcribed.map(({ wav }) => readWav(wav).samples)).toEqual([
+      [...makeFrame(1)],
+      [...makeFrame(2)],
+    ]);
   });
 });
 

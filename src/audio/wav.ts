@@ -113,11 +113,6 @@ function findWavData(bytes: Uint8Array): WavData | null {
   return null;
 }
 
-/** True when every sample of a WAV made by encodeWav is exactly zero. */
-export function isDigitalSilence(wav: Uint8Array): boolean {
-  return wav.subarray(WAV_HEADER_BYTES).every((byte) => byte === 0);
-}
-
 /** Writes ASCII text into the header in place, so there is nothing to return. */
 function writeAscii(view: DataView, offset: number, text: string): void {
   for (let index = 0; index < text.length; index += 1) {

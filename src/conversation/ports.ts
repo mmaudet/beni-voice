@@ -1,3 +1,4 @@
+import type { AudioFrame } from '../audio/frames.ts';
 import type { SessionLanguage } from './language.ts';
 import type { SourceName } from './sources.ts';
 
@@ -66,18 +67,31 @@ export type RecorderStart =
   | { readonly ok: true; readonly recording: Recording }
   | { readonly ok: false; readonly error: string };
 
+/**
+ * Told of each frame of the microphone's audio, 32 ms of 16 kHz mono 16-bit samples, as the
+ * recorder hands it out. Telling cannot fail the capture, so there is nothing to return.
+ */
+export type FrameListener = (frame: AudioFrame) => void;
+
 export interface Recorder {
-  /** Starts capturing the microphone, and resolves once audio is flowing. */
-  start(): Promise<RecorderStart>;
+  /**
+   * Starts capturing the microphone, and resolves once audio is flowing: the listener has been told
+   * of the first frame by then. It goes on being told of each frame, whole and in order, until the
+   * recording ends.
+   */
+  start(onFrame: FrameListener): Promise<RecorderStart>;
 }
 
-export type RecordedAudio =
-  { readonly ok: true; readonly wav: Uint8Array } | { readonly ok: false; readonly error: string };
+export type RecordingStop = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 export interface Recording {
-  /** Stops capturing and returns the audio as 16 kHz mono 16-bit WAV. */
-  stop(): Promise<RecordedAudio>;
-  /** Stops capturing and drops the audio, so there is nothing to return. */
+  /**
+   * Stops capturing, once the listener has been told of the frames that the capture still held, the
+   * last one padded with zeros to a whole frame, so that none of the audio is lost. Fails when the
+   * capture had stopped on its own.
+   */
+  stop(): Promise<RecordingStop>;
+  /** Stops capturing at once, and drops what the capture still holds. */
   discard(): Promise<void>;
 }
 

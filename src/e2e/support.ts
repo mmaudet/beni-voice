@@ -19,8 +19,8 @@ import {
 import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
 import { runProcess } from '../adapters/processes.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
-import { MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
-import { computeWavAudioMs, encodeWav } from '../audio/wav.ts';
+import { FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
+import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
@@ -155,24 +155,57 @@ export function makeTestTempDir(): string {
   return mkdtempSync(join(tmpdir(), TEST_TEMP_DIR_PREFIX));
 }
 
-/** A recorder that hands over the given questions in turn, in place of the microphone. */
+/**
+ * A recorder that hands over the given questions in turn, in place of the microphone. Each is a
+ * WAV as the microphone records it, 16 kHz mono 16-bit, which the recorder hands out as the
+ * microphone does: the whole frames by the time it starts, so that a test that presses the talk key
+ * twice in a row still gets the whole question, and what is left of the last one, padded with
+ * zeros, as it stops. A question that is not as the microphone records it is refused at once, as
+ * the model would hear it too slow or too fast.
+ */
 export function makeReplayRecorder(questions: readonly Uint8Array[]): Recorder {
-  const pending = [...questions];
+  const pending = questions.map(getMicrophonePcm);
   return {
-    start: () => {
-      const wav = pending.shift();
-      if (wav === undefined) {
+    start: (onFrame) => {
+      const pcm = pending.shift();
+      if (pcm === undefined) {
         return Promise.resolve({ ok: false, error: 'the test has no question left to replay' });
+      }
+      const cutter = new FrameCutter();
+      for (const frame of cutter.push(pcm)) {
+        onFrame(frame);
       }
       return Promise.resolve({
         ok: true,
         recording: {
-          stop: () => Promise.resolve({ ok: true, wav }),
+          stop: () => {
+            for (const frame of cutter.flush()) {
+              onFrame(frame);
+            }
+            return Promise.resolve({ ok: true });
+          },
           discard: () => Promise.resolve(),
         },
       });
     },
   };
+}
+
+/**
+ * The samples of a question as the microphone records it. A WAV in another format, or without
+ * samples, is refused.
+ */
+function getMicrophonePcm(wav: Uint8Array): Uint8Array {
+  const pcm = findWavPcm(wav, MICROPHONE_SAMPLE_RATE);
+  if (pcm === null) {
+    throw new Error(
+      'the replayed question is not 16 kHz mono 16-bit, as the microphone records it',
+    );
+  }
+  if (pcm.length === 0) {
+    throw new Error('the replayed question holds no samples');
+  }
+  return pcm;
 }
 
 /** A speaker that plays nothing, for the tests that do not listen to Beni. */
