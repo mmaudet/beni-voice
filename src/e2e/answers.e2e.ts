@@ -37,6 +37,18 @@ const NO_TOOLS: BrainTools = { servers: [], maxRounds: 0 };
 /** What Beni says of what it cannot consult. */
 const CANNOT_CONSULT = /ne (peux|pouvez) pas|pas accès|impossible/i;
 
+/**
+ * The name of each weekday in each session language, from Sunday as Date#getDay counts. They are
+ * written out here, not read from Intl, which makes the line of the date that Beni tells the model.
+ */
+const WEEKDAYS: Readonly<Record<SessionLanguage, readonly string[]>> = {
+  fr: ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'],
+  en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+};
+
+/** How many days from today each of the days that the questions ask about is. */
+const DAYS_AHEAD = { today: 0, tomorrow: 1 } as const;
+
 let config: Config;
 let apiKey: string;
 
@@ -70,6 +82,24 @@ describe("Beni's answers from the real language model", () => {
     expect(answer).not.toMatch(/\d/);
     expect(findSpeechProblems(answer)).toEqual([]);
   });
+
+  // The model has no clock: it reads the day in the first line of its system message, and takes
+  // "demain" for the day after it.
+  it.each([
+    { language: 'fr', question: 'Quel jour sommes-nous ?', day: 'today' },
+    { language: 'en', question: 'What day is it?', day: 'today' },
+    { language: 'fr', question: 'Quel jour serons-nous demain ?', day: 'tomorrow' },
+  ] as const)(
+    'name the weekday of $day, asked "$question" in a session in $language',
+    async ({ language, question, day }) => {
+      const answer = await fetchBrainAnswer(language, question);
+
+      expect(answer).toMatch(
+        new RegExp(`(?<!\\p{L})${computeWeekdayName(language, day)}(?!\\p{L})`, 'iu'),
+      );
+      expect(findSpeechProblems(answer)).toEqual([]);
+    },
+  );
 });
 
 // With the mail turned off, the model hears of the calendar and the chat only, and is offered
@@ -170,6 +200,16 @@ function makeIdleServer(source: Source): ToolServer {
     })),
     callTool: () => Promise.resolve({ ok: true, content: 'Nothing.' }),
   };
+}
+
+/** The weekday of today or of tomorrow in the session language, by the Mac's own calendar. */
+function computeWeekdayName(language: SessionLanguage, day: keyof typeof DAYS_AHEAD): string {
+  const name =
+    WEEKDAYS[language][(new Date().getDay() + DAYS_AHEAD[day]) % WEEKDAYS[language].length];
+  if (name === undefined) {
+    throw new Error('Date#getDay gave no weekday');
+  }
+  return name;
 }
 
 /** Asks the brain a question as text, at the start of a session. */
