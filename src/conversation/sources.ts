@@ -3,7 +3,7 @@ import type { SessionLanguage } from './language.ts';
 import type { ToolServer } from './ports.ts';
 
 /** The sources that Beni reads, in the order of its system message. */
-export const SOURCE_NAMES = ['calendar', 'mail', 'chat'] as const;
+export const SOURCE_NAMES = ['calendar', 'mail', 'chat', 'weather'] as const;
 
 /** What the brain reads with the tools of a server, such as the presenter's calendar. */
 export type SourceName = (typeof SOURCE_NAMES)[number];
@@ -32,7 +32,7 @@ export interface FrenchPersonaPart {
   /** What a question about it is about, after "pour toute question sur": "ses mails". */
   readonly about: string;
   /** What stands for it after "consultez-" when the message names no other source. */
-  readonly pronoun: 'le' | 'les';
+  readonly pronoun: 'le' | 'la' | 'les';
   /** What Beni cannot do with it yet, after "Vous ne pouvez pas encore", or null if nothing. */
   readonly cannot: string | null;
 }
@@ -50,6 +50,26 @@ export interface EnglishPersonaPart {
 }
 
 /**
+ * How a source's server starts, as plain data: the adapter that starts it turns it into a process,
+ * so the conversation core knows no path and no Node.
+ */
+export type SourceLaunch =
+  | {
+      /** Started by the launcher of Twake's MCP servers, over stdio. */
+      readonly kind: 'twake';
+      readonly command: string;
+      readonly args: readonly string[];
+      /** The arguments of the same command that open the session its server uses, for a hint. */
+      readonly loginArgs: readonly string[];
+    }
+  | {
+      /** A server of beni-voice's own, run over stdio by the Node that runs beni-voice. */
+      readonly kind: 'own';
+      /** Its script in src/servers, such as weather-server.ts. */
+      readonly script: string;
+    };
+
+/**
  * What Beni knows of a source, declared once: how its server starts, the tools Beni may call on
  * it, what Beni says as it starts to read it, and what the model is told of it. The name of its
  * server and its tools come from AllowedTools.
@@ -57,11 +77,7 @@ export interface EnglishPersonaPart {
 export interface Source extends AllowedTools {
   /** Its name for the presenter, such as Twake Calendar, in what the startup says of it. */
   readonly displayName: string;
-  /** What starts its server over stdio: the command, with its arguments. */
-  readonly command: string;
-  readonly args: readonly string[];
-  /** The arguments of the same command that open the session its server uses, for a hint. */
-  readonly loginArgs: readonly string[];
+  readonly launch: SourceLaunch;
   /** What Beni says as the brain starts to read the source, before the answer. */
   readonly acknowledgements: Readonly<Record<SessionLanguage, string>>;
   /** What the model is told of the source, in each session language. */
@@ -72,7 +88,7 @@ export interface Source extends AllowedTools {
 }
 
 /** The launcher of Twake's MCP servers, which signs in to Twake with its own sessions. */
-const TWAKE_LAUNCHER = 'mcp-twake-ai';
+export const TWAKE_LAUNCHER = 'mcp-twake-ai';
 
 /** The agent for which the launcher keeps beni-voice's own sessions with Twake. */
 const TWAKE_AGENT = 'beni-voice';
@@ -102,14 +118,17 @@ function computeEnglishUnreadMailLine({ inboxId }: SourceFacts): string {
     : `For their important unread mail, find their unread mail with search_emails, always passing mailboxId "${inboxId}", which is their inbox, ${ENGLISH_UNREAD_MAIL_ANSWER}`;
 }
 
-/** Every source, by name: the presenter's Twake Calendar, Mail and Chat. */
+/** Every source, by name: the presenter's Twake Calendar, Mail and Chat, and the weather. */
 export const SOURCES: Readonly<Record<SourceName, Source>> = {
   calendar: {
     serverName: 'twake-dav',
     displayName: 'Twake Calendar',
-    command: TWAKE_LAUNCHER,
-    args: ['run', 'dav', '--agent', TWAKE_AGENT],
-    loginArgs: ['login'],
+    launch: {
+      kind: 'twake',
+      command: TWAKE_LAUNCHER,
+      args: ['run', 'dav', '--agent', TWAKE_AGENT],
+      loginArgs: ['login'],
+    },
     tools: [
       'get_todays_schedule',
       'get_events_in_range',
@@ -143,9 +162,12 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
   mail: {
     serverName: 'twake-mail',
     displayName: 'Twake Mail',
-    command: TWAKE_LAUNCHER,
-    args: ['run', 'mail', '--agent', TWAKE_AGENT],
-    loginArgs: ['login'],
+    launch: {
+      kind: 'twake',
+      command: TWAKE_LAUNCHER,
+      args: ['run', 'mail', '--agent', TWAKE_AGENT],
+      loginArgs: ['login'],
+    },
     tools: ['search_emails', 'get_email', 'get_thread', 'get_thread_emails', 'list_mailboxes'],
     acknowledgements: { fr: 'Je regarde vos mails.', en: 'Let me check your mail.' },
     persona: {
@@ -173,9 +195,12 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
   chat: {
     serverName: 'twake-chat',
     displayName: 'Twake Chat',
-    command: TWAKE_LAUNCHER,
-    args: ['run', 'chat', '--agent', TWAKE_AGENT],
-    loginArgs: ['login', '--chat', '--agent', TWAKE_AGENT],
+    launch: {
+      kind: 'twake',
+      command: TWAKE_LAUNCHER,
+      args: ['run', 'chat', '--agent', TWAKE_AGENT],
+      loginArgs: ['login', '--chat', '--agent', TWAKE_AGENT],
+    },
     tools: [
       'get_mentions',
       'get_unread',
@@ -204,6 +229,36 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
         reads: 'chat messages',
         pronoun: 'them',
         cannot: 'write in the chat',
+      },
+    },
+  },
+  weather: {
+    serverName: 'open-meteo',
+    displayName: 'Open-Meteo',
+    launch: { kind: 'own', script: 'weather-server.ts' },
+    tools: ['get_weather'],
+    acknowledgements: { fr: 'Je regarde la météo.', en: 'Let me check the weather.' },
+    persona: {
+      fr: {
+        lines: [
+          'Pour la météo, utilisez get_weather avec le lieu demandé, ou avec la ville par défaut de la personne, donnée dans la première ligne, si aucun lieu n’est cité, avec language fr, et days pour le nombre de jours, compté à partir d’aujourd’hui : pour demain, demandez deux jours et ne parlez que du second.',
+          'Pour la météo d’un jour, dites dans une même phrase le ciel, la température la plus basse et la plus haute, et le risque de pluie, comme dans « Aujourd’hui à Lyon, le ciel sera dégagé, entre douze et vingt-trois degrés, avec dix pour cent de risque de pluie. » Pour plusieurs jours, dites une phrase par jour en nommant le jour, et ne donnez les jours suivants que s’ils tiennent dans vos trois phrases courtes.',
+          'Pour le temps qu’il fait maintenant, ou la météo d’aujourd’hui, dites d’abord les conditions du moment, le ciel et la température actuelle, dans une même phrase, comme dans « À Lyon, il fait onze degrés, sous un ciel couvert. », puis donnez la journée.',
+        ],
+        reads: 'la météo',
+        about: 'la météo',
+        pronoun: 'la',
+        cannot: null,
+      },
+      en: {
+        lines: [
+          'For the weather, use get_weather with the place asked for, or with the person’s default city, given in the first line, when no place is named, with language en, and days for how many days it covers, counted from today: for tomorrow, ask for two days and speak only of the second.',
+          'For a day’s weather, say in one sentence the sky, the lowest and the highest temperature, and the chance of rain, as in “In Lyon today, the sky will be clear, between twelve and twenty-three degrees, with a ten percent chance of rain.” For several days, say one sentence per day, naming the day, and give the following days only if they fit in your three short sentences.',
+          'For what the weather is like now, or today, first say the current conditions, the sky and the current temperature, in one sentence, as in “In Lyon, it is eleven degrees, under an overcast sky.” Then give the day.',
+        ],
+        reads: 'local weather',
+        pronoun: 'it',
+        cannot: null,
       },
     },
   },

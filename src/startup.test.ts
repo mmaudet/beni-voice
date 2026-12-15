@@ -143,6 +143,7 @@ describe('what the startup warns of in the sources', () => {
         [SOURCES.calendar, makeServer(SOURCES.calendar)],
         [SOURCES.mail, makeServer(SOURCES.mail)],
         [SOURCES.chat, makeServer(SOURCES.chat)],
+        [SOURCES.weather, makeServer(SOURCES.weather)],
       ],
     });
 
@@ -196,6 +197,18 @@ describe('what the startup warns of in the sources', () => {
     ]);
   });
 
+  it('gives no Twake login for a source that does not read Twake', () => {
+    const reason = 'Connection closed. It said: Cannot find module';
+    const servers = makeSourceServers({ failures: [[SOURCES.weather, reason]] });
+
+    const [warning] = findSourceWarnings(servers);
+
+    expect(warning?.line).toMatch(
+      /^Open-Meteo is off, as its MCP server did not start with .*weather-server\.ts: Connection closed\. It said: Cannot find module\.$/,
+    );
+    expect(warning?.fields).toEqual({ source: 'weather', reason });
+  });
+
   it('puts what the server said on one line, and logs the reason as it was given', () => {
     const reason =
       'Connection closed. It said: Loading module 1…\nLoading module 2…\n' +
@@ -230,6 +243,7 @@ describe('what the startup warns of in the sources', () => {
   it('names each source that did not start, in the order of the sources', () => {
     const servers = makeSourceServers({
       failures: [
+        [SOURCES.weather, 'Connection closed.'],
         [SOURCES.chat, 'mcp-twake-ai is not installed'],
         [SOURCES.calendar, 'mcp-twake-ai is not installed'],
         [SOURCES.mail, 'mcp-twake-ai is not installed'],
@@ -240,6 +254,7 @@ describe('what the startup warns of in the sources', () => {
       'calendar',
       'mail',
       'chat',
+      'weather',
     ]);
   });
 

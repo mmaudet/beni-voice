@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { SOURCES, type SourceName } from '../conversation/sources.ts';
+import { SOURCES, type SourceName, TWAKE_LAUNCHER } from '../conversation/sources.ts';
 import {
   BeniVoiceProcess,
   findFreePort,
@@ -15,9 +15,6 @@ import {
 // command are. They need no Twake: its launcher is put out of reach. The command then runs with
 // the PATH that it has here, but for the folders that hold the launcher, so ffmpeg must not live
 // in one of them. Nothing on the machine moves.
-
-/** The launcher that the three Twake sources start their servers with. */
-const TWAKE_LAUNCHER = SOURCES.calendar.command;
 
 /** Why each of their servers does not start, when the launcher is not found. */
 const LAUNCHER_NOT_FOUND = `${TWAKE_LAUNCHER} is not installed`;

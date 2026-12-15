@@ -105,15 +105,19 @@ export function findSourceWarnings(sourceServers: SourceServers): StartupWarning
 
 /**
  * What the presenter reads of a source whose server did not start: why, on one line, and how to
- * fix it. The launcher signs in to Twake with its own session, which the presenter opens.
+ * fix it. The launcher signs in to Twake with its own session, which the presenter opens; a server
+ * that signs in to nothing has nothing to add to why.
  */
 function describeUnavailableSource(source: Source, reason: string): string {
-  return (
+  const said = ensureFullStop(normalizeToOneLine(reason));
+  const why =
     `${source.displayName} is off, as its MCP server did not start with ` +
-    `${describeStartCommand(source)}: ${ensureFullStop(normalizeToOneLine(reason))} ` +
-    'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in to ' +
-    `Twake with: ${describeLoginCommand(source)}`
-  );
+    `${describeStartCommand(source)}: ${said}`;
+  const login = describeLoginCommand(source);
+  return login === null
+    ? why
+    : `${why} beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in ` +
+        `to Twake with: ${login}`;
 }
 
 /** What the presenter reads of an allowed tool that its server does not offer. */

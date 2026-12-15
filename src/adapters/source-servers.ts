@@ -1,9 +1,14 @@
-import type { Source } from '../conversation/sources.ts';
+import { fileURLToPath } from 'node:url';
+
+import type { Source, SourceLaunch } from '../conversation/sources.ts';
 import {
   startMcpToolServer,
   type RunningToolServer,
   type ToolServerStart,
 } from './mcp-tool-server.ts';
+
+/** Where the scripts of beni-voice's own servers are. */
+const SERVERS_FOLDER = new URL('../servers/', import.meta.url);
 
 /** The launcher and the server it starts listed their tools in 2 to 3 s. */
 const START_TIMEOUT_MS = 15_000;
@@ -22,14 +27,32 @@ export interface SourceServers {
   readonly failures: ReadonlyMap<Source, string>;
 }
 
-/** The command that starts the source's server, as the presenter would type it. */
-export function describeStartCommand(source: Source): string {
-  return [source.command, ...source.args].join(' ');
+/** A command with its arguments. */
+interface Command {
+  readonly command: string;
+  readonly args: readonly string[];
 }
 
-/** The command that opens the session of the source's server, as the presenter would type it. */
-export function describeLoginCommand(source: Source): string {
-  return [source.command, ...source.loginArgs].join(' ');
+/** What starts a server: Twake's launcher for Twake's, and Node for beni-voice's own scripts. */
+function makeStartCommand(launch: SourceLaunch): Command {
+  return launch.kind === 'twake'
+    ? { command: launch.command, args: launch.args }
+    : { command: process.execPath, args: [fileURLToPath(new URL(launch.script, SERVERS_FOLDER))] };
+}
+
+/** The command that starts the source's server, as the presenter would type it. */
+export function describeStartCommand(source: Source): string {
+  const { command, args } = makeStartCommand(source.launch);
+  return [command, ...args].join(' ');
+}
+
+/**
+ * The command that opens the session of the source's server, as the presenter would type it, or
+ * null for a server that signs in to nothing.
+ */
+export function describeLoginCommand(source: Source): string | null {
+  const { launch } = source;
+  return launch.kind === 'twake' ? [launch.command, ...launch.loginArgs].join(' ') : null;
 }
 
 /**
@@ -59,10 +82,11 @@ export async function startSourceServers(
 }
 
 function startSourceServer(source: Source, callTimeoutMs: number): Promise<ToolServerStart> {
+  const { command, args } = makeStartCommand(source.launch);
   return startMcpToolServer({
     name: source.serverName,
-    command: source.command,
-    args: source.args,
+    command,
+    args,
     startTimeoutMs: START_TIMEOUT_MS,
     startAttempts: START_ATTEMPTS,
     callTimeoutMs,
