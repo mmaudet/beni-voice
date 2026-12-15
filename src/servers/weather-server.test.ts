@@ -1,5 +1,8 @@
+import type { Stream } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -103,6 +106,53 @@ function readQuery(fake: FakeHttpServer): Record<string, string> {
   }
   const { searchParams } = new URL(request.route.replace(/^GET /, ''), 'http://localhost');
   return Object.fromEntries(searchParams);
+}
+
+/** What a stream says until it ends. */
+function collectText(stream: Stream | null): Promise<string> {
+  return new Promise((resolve) => {
+    if (stream === null) {
+      resolve('');
+      return;
+    }
+    let text = '';
+    stream.on('data', (chunk: Buffer) => {
+      text += chunk.toString('utf8');
+    });
+    stream.on('end', () => {
+      resolve(text);
+    });
+  });
+}
+
+/**
+ * Starts the weather server against this host for both of Open-Meteo's, asks it for the weather of
+ * Lyon, and returns all that it said: its answer on stdout and what it wrote on stderr. It uses a
+ * client of its own, as beni-voice's keeps the server's stderr only while the server starts.
+ */
+async function callAndHearAll(host: FakeHttpServer): Promise<string> {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [WEATHER_SERVER],
+    env: { [API_KEY_ENV]: KEY, [GEOCODING_URL_ENV]: host.url, [FORECAST_URL_ENV]: host.url },
+    stderr: 'pipe',
+  });
+  const stderr = collectText(transport.stderr);
+  const client = new Client(
+    { name: 'weather-server-test', version: '0.1.0' },
+    { capabilities: {} },
+  );
+  let answer: unknown;
+  try {
+    await client.connect(transport, { timeout: 5_000 });
+    answer = await client.callTool(
+      { name: 'get_weather', arguments: { place: 'Lyon' } },
+      { timeout: 5_000 },
+    );
+  } finally {
+    await client.close();
+  }
+  return `${JSON.stringify(answer)}\n${await stderr}`;
 }
 
 /** A JSON answer that comes after this long, as a slow Open-Meteo gives it. */
@@ -252,6 +302,49 @@ describe('the weather server, when it cannot read the weather', () => {
     });
   });
 
+  it('tells the status that a host answers with, and not what it said with it', async () => {
+    const { server, geocoding } = await startTheServer();
+    geocoding.changeAnswer({ status: 401, body: { error: true, reason: 'Unknown key' } });
+
+    expect(await server.callTool('get_weather', { place: 'Lyon' })).toEqual({
+      ok: true,
+      content: "Error: Open-Meteo's geocoding answered HTTP 401.",
+    });
+  });
+
+  it('tells that the forecast failed when its host answers with an error', async () => {
+    const { server, forecast } = await startTheServer();
+    forecast.changeAnswer({ status: 500, body: { error: true, reason: 'Internal error' } });
+
+    expect(await server.callTool('get_weather', { place: 'Lyon' })).toEqual({
+      ok: true,
+      content: "Error: Open-Meteo's forecast answered HTTP 500.",
+    });
+  });
+
+  it('tells that a host answered something other than JSON', async () => {
+    const { server, geocoding } = await startTheServer();
+    geocoding.changeAnswer({
+      status: 200,
+      bytes: new TextEncoder().encode('<html>Bad gateway</html>'),
+      contentType: 'text/html',
+    });
+
+    expect(await server.callTool('get_weather', { place: 'Lyon' })).toEqual({
+      ok: true,
+      content: "Error: Open-Meteo's geocoding did not answer with JSON.",
+    });
+  });
+
+  it('tells that a host is not there to answer', async () => {
+    const { server, forecast } = await startTheServer();
+    await forecast.close();
+
+    const result = await server.callTool('get_weather', { place: 'Lyon' });
+
+    expect(result.ok && result.content).toMatch(/^Error: Open-Meteo's forecast did not answer: /);
+  });
+
   it.each([
     ['no place', {}, 'place must be the name of a place.'],
     ['a blank place', { place: '  ' }, 'place must be the name of a place.'],
@@ -302,5 +395,29 @@ describe('the weather server, when it cannot read the weather', () => {
     const result = await server.callTool('get_weather', { place: 'Lyon' }, { timeoutMs: 2_000 });
 
     expect(result.ok && result.content).toMatch(/^Error: Open-Meteo's forecast did not answer: /);
+  });
+});
+
+describe('the weather server, with its key', () => {
+  it('says nothing of it when Open-Meteo answers with an error that echoes it', async () => {
+    const host = await startFakeHttpServer({
+      status: 401,
+      body: { error: true, reason: `Unknown key ${KEY}` },
+    });
+
+    const said = await callAndHearAll(host);
+
+    expect(said).toContain('answered HTTP 401');
+    expect(said).not.toContain(KEY);
+  });
+
+  it('says nothing of it when Open-Meteo cannot be reached', async () => {
+    const host = await startFakeHttpServer({ status: 200, body: {} });
+    await host.close();
+
+    const said = await callAndHearAll(host);
+
+    expect(said).toContain('did not answer');
+    expect(said).not.toContain(KEY);
   });
 });

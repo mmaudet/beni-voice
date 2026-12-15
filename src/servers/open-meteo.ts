@@ -1,4 +1,4 @@
-import { fetchServiceAnswer, makeServiceUrl } from '../http.ts';
+import { fetchServiceAnswer, isSuccess, makeServiceUrl } from '../http.ts';
 import {
   CURRENT_VARIABLES,
   DAILY_VARIABLES,
@@ -99,7 +99,10 @@ export class OpenMeteo {
       : { ok: true, value: forecast };
   }
 
-  /** Asks one of the hosts, with the key, and reads its JSON answer. */
+  /**
+   * Asks one of the hosts, with the key, and reads its JSON answer. An error status is told without
+   * what the host said with it, which may echo the key.
+   */
   async #fetchJson(
     host: Host,
     path: string,
@@ -117,6 +120,14 @@ export class OpenMeteo {
         service: host.name,
       },
     );
-    return answer.ok ? { ok: true, value: answer.body } : answer;
+    if (!answer.ok) {
+      return answer;
+    }
+    if (!isSuccess(answer.status)) {
+      return { ok: false, error: `${host.name} answered HTTP ${String(answer.status)}.` };
+    }
+    return answer.body === null
+      ? { ok: false, error: `${host.name} did not answer with JSON.` }
+      : { ok: true, value: answer.body };
   }
 }
