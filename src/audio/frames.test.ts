@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { type AudioFrame, encodeFramesAsWav, FRAME_SAMPLES, FrameCutter } from './frames.ts';
+import {
+  type AudioFrame,
+  encodeFramesAsWav,
+  FRAME_SAMPLES,
+  FrameCutter,
+  isDigitalSilence,
+} from './frames.ts';
 import { computeWavAudioMs, WAV_HEADER_BYTES } from './wav.ts';
 
 /** 16-bit little-endian PCM, as ffmpeg writes it, of the samples given. */
@@ -108,5 +114,18 @@ describe('the WAV of frames', () => {
     expect(
       Array.from({ length: 2 * FRAME_SAMPLES }, (_, i) => samples.getInt16(i * 2, true)),
     ).toEqual([...makeFrame(1), ...makeFrame(-2)]);
+  });
+});
+
+describe('digital silence', () => {
+  it('is frames whose samples are all exactly zero, as a muted input sends', () => {
+    expect(isDigitalSilence([makeFrame(0), makeFrame(0)])).toBe(true);
+  });
+
+  it('is not frames in which a single sample is not zero', () => {
+    const noisy = makeFrame(0);
+    noisy[FRAME_SAMPLES - 1] = 1;
+
+    expect(isDigitalSilence([makeFrame(0), noisy])).toBe(false);
   });
 });

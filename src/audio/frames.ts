@@ -61,6 +61,11 @@ function decodeFrame(bytes: Uint8Array, offset: number): AudioFrame {
   return frame;
 }
 
+/** True when every sample of the frames is exactly zero, as a muted input sends. */
+export function isDigitalSilence(frames: readonly AudioFrame[]): boolean {
+  return frames.every((frame) => frame.every((sample) => sample === 0));
+}
+
 /** Wraps the frames, in order, in a WAV header, in memory. */
 export function encodeFramesAsWav(frames: readonly AudioFrame[]): Uint8Array {
   const pcm = new Uint8Array(frames.length * FRAME_BYTES);
