@@ -1,6 +1,7 @@
 import { isRecord } from '../json.ts';
 import { hasWords } from '../text.ts';
 import { isOffered } from './allowed-tools.ts';
+import { computeContextLine } from './context-line.ts';
 import { computeDurationMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { computePersona } from './persona.ts';
@@ -30,6 +31,13 @@ const WARMED_TOOL_NAME = computeOfferedName(SOURCES.chat.serverName, 'get_mentio
 
 /** The coldest call measured took 10.4 s, more than the model's calls get. */
 const KEEP_WARM_TIMEOUT_MS = 15_000;
+
+/** What the brain takes of the config: the session's language, and where the presenter is. */
+export interface BrainSettings {
+  readonly language: SessionLanguage;
+  /** The presenter's default city, such as Paris. */
+  readonly place: string;
+}
 
 /** The servers whose tools the model may call, and how many rounds of calls a turn may take. */
 export interface BrainTools {
@@ -63,20 +71,19 @@ type CallPlan =
 
 /**
  * A brain that answers with a chat model, in Beni's persona and the session's language. The
- * persona tells the model of the sources whose servers the brain is given, and of those only. The
- * model may call the allowed tools for a few rounds; then it must answer with what it has read.
- * When Twake Chat's get_mentions is offered, the brain keeps it warm.
+ * persona tells the model of the sources whose servers the brain is given, and of those only, and
+ * a line above it tells the date, the time and the default city, as the clock shows them with each
+ * question. The model may call the allowed tools for a few rounds; then it must answer with what
+ * it has read. When Twake Chat's get_mentions is offered, the brain keeps it warm.
  */
 export function makeChatBrain(
   model: ChatModel,
-  language: SessionLanguage,
+  settings: BrainSettings,
   tools: BrainTools,
   clock: Clock,
 ): Brain {
-  const persona: ChatMessage = {
-    role: 'system',
-    content: computePersona(language, findActiveSources(tools.servers)),
-  };
+  const { language, place } = settings;
+  const persona = computePersona(language, findActiveSources(tools.servers));
   const offered = findOfferedTools(tools.servers);
   const chatTools = [...offered].map(([name, { tool }]): ChatTool => ({
     name,
@@ -87,9 +94,15 @@ export function makeChatBrain(
   return {
     ...(warmedTool === undefined ? {} : { keepWarm: () => keepToolWarm(warmedTool) }),
     answer: async (question, history, options = {}): Promise<Answer> => {
+      // The date and the time move on from one question to the next, so the line that tells them
+      // is read from the clock at each one, while the persona below it stays the same.
+      const system: ChatMessage = {
+        role: 'system',
+        content: `${computeContextLine(language, clock.wallTime(), place)}\n${persona}`,
+      };
       // The history keeps the answers only: what the tools read stays in its own turn.
       const messages: ChatMessage[] = [
-        persona,
+        system,
         ...history.flatMap(({ question: asked, answer }): ChatMessage[] => [
           { role: 'user', content: asked },
           { role: 'assistant', content: answer, toolCalls: [] },

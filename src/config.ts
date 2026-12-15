@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 
 import { LOG_LEVELS, type LogLevel } from './adapters/json-logger.ts';
+import type { BrainSettings } from './conversation/chat-brain.ts';
 import type { ConversationSettings } from './conversation/conversation.ts';
 import {
   SESSION_LANGUAGES,
@@ -208,6 +209,17 @@ export function makeConversationSettings(
   sources: readonly SourceName[] = config.sources,
 ): ConversationSettings {
   return { language, historyExchanges: config.history.exchanges, sources };
+}
+
+/**
+ * What the brain takes of the config, for the config's session language unless the caller gives
+ * another, as the end-to-end tests do.
+ */
+export function makeBrainSettings(
+  config: Config,
+  language: SessionLanguage = config.language,
+): BrainSettings {
+  return { language, place: config.place };
 }
 
 function parseTools(

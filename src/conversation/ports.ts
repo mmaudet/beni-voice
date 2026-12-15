@@ -58,9 +58,19 @@ export type TurnEvent =
   | { readonly type: 'timings'; readonly timings: TurnTimings }
   | { readonly type: 'problem'; readonly stage: Stage; readonly message: string };
 
-/** A monotonic clock, in milliseconds. */
+/** What the Mac's wall clock shows: the moment, and the time zone that the Mac reads it in. */
+export interface WallTime {
+  readonly moment: Date;
+  /** The name of the time zone in the IANA database, such as Europe/Paris. */
+  readonly timeZone: string;
+}
+
+/** The Mac's clocks: a monotonic one, for durations, and the wall clock, for dates. */
 export interface Clock {
+  /** A monotonic reading, in milliseconds, whose differences are durations. */
   now(): number;
+  /** What the wall clock shows now, which tells the date and the time of day. */
+  wallTime(): WallTime;
 }
 
 export type RecorderStart =

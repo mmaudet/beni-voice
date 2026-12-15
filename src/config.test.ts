@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { fetchConfig, makeConversationSettings } from './config.ts';
+import { fetchConfig, makeBrainSettings, makeConversationSettings } from './config.ts';
 
 const SHIPPED_CONFIG = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 
@@ -426,6 +426,27 @@ describe("the conversation's settings", () => {
     expect(loaded.ok && makeConversationSettings(loaded.config, 'fr', ['chat']).sources).toEqual([
       'chat',
     ]);
+  });
+});
+
+describe("the brain's settings", () => {
+  it('are the language and the default city of the config', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', language: 'en', place: 'Lyon' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && makeBrainSettings(loaded.config)).toEqual({
+      language: 'en',
+      place: 'Lyon',
+    });
+  });
+
+  it('can be for another session language than the config, as the tests need', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', language: 'en' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && makeBrainSettings(loaded.config, 'fr').language).toBe('fr');
   });
 });
 

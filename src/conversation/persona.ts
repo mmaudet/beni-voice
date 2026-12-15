@@ -98,8 +98,9 @@ function composeEnglishLines(parts: readonly EnglishPersonaPart[]): string[] {
 /**
  * Who Beni is and how it speaks, then what the active sources add, in the order of SOURCE_NAMES
  * whatever the order they come in, then what it does when it cannot answer: the system message of
- * each chat with the language model. A source that is not active adds nothing, so the model is
- * never told of a tool that it does not have.
+ * each chat with the language model, under the line that tells the date (see computeContextLine).
+ * A source that is not active adds nothing, so the model is never told of a tool that it does not
+ * have.
  */
 export function computePersona(language: SessionLanguage, active: readonly SourceName[]): string {
   const { opening, closing } = PERSONA_BASES[language];

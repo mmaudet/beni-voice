@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RunningToolServer } from '../adapters/mcp-tool-server.ts';
 import { startSourceServers } from '../adapters/source-servers.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
+import { makeBrainSettings } from '../config.ts';
 import { computeOfferedName, makeChatBrain } from '../conversation/chat-brain.ts';
 import type { Answer, Brain } from '../conversation/ports.ts';
 import { SOURCE_NAMES, SOURCES, selectSources, type Source } from '../conversation/sources.ts';
@@ -75,7 +76,12 @@ beforeAll(async () => {
     throw new Error(`these tests need the servers of the Twake services: ${failures.join('; ')}`);
   }
   const tools = { servers: [...servers.values()], maxRounds: config.tools.maxRounds };
-  brain = makeChatBrain(makeTestChatModel(config, apiKey), 'fr', tools, SYSTEM_CLOCK);
+  brain = makeChatBrain(
+    makeTestChatModel(config, apiKey),
+    makeBrainSettings(config, 'fr'),
+    tools,
+    SYSTEM_CLOCK,
+  );
 });
 
 afterAll(async () => {
