@@ -17,7 +17,9 @@ import {
   LLM_API_KEY_ITEM,
 } from '../adapters/keychain.ts';
 import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
+import { runProcess } from '../adapters/processes.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
+import { MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { computeWavAudioMs, encodeWav } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
@@ -182,7 +184,10 @@ export const SILENT_SPEAKER: Speaker = {
   }),
 };
 
-/** The presenter's question as the voice says it, to replay in place of the microphone. */
+/**
+ * The presenter's question as the voice says it, to replay in place of the microphone: as the
+ * microphone records it, at 16 kHz, whatever rate the voice speaks at.
+ */
 export async function fetchSaidQuestion(
   voice: VoiceProvider,
   question: string,
@@ -192,7 +197,31 @@ export async function fetchSaidQuestion(
   if (!said.ok) {
     throw new Error(`say could not speak the question: ${said.error}`);
   }
-  return said.wav;
+  return convertToMicrophoneWav(said.wav);
+}
+
+/**
+ * Has ffmpeg resample a WAV to 16 kHz mono 16-bit, as the transcription service does for any other
+ * WAV, so that the model hears the same audio.
+ */
+async function convertToMicrophoneWav(wav: Uint8Array): Promise<Uint8Array> {
+  const session = new AbortController();
+  try {
+    const converted = await runProcess(
+      'ffmpeg',
+      [
+        ...['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0'],
+        ...['-ac', '1', '-ar', String(MICROPHONE_SAMPLE_RATE), '-f', 's16le', 'pipe:1'],
+      ],
+      { input: wav, signal: session.signal },
+    );
+    if (!converted.ok) {
+      throw new Error(`ffmpeg could not convert the question: ${converted.error}`);
+    }
+    return encodeWav(converted.stdout, MICROPHONE_SAMPLE_RATE);
+  } finally {
+    session.abort();
+  }
 }
 
 /** A JSON logger whose lines a test reads back. */
