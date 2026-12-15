@@ -23,6 +23,11 @@ export interface QuestionListeningOptions {
   readonly logger: Logger;
   /** Told once, never while a frame is being handed in, that the question has ended. */
   readonly onEnd: (how: QuestionEnd) => void;
+  /**
+   * Told once, in the same way, that the detector could not tell. It is not asked again: the
+   * question then ends only as the caller ends it.
+   */
+  readonly onFailure: (message: string) => void;
 }
 
 /**
@@ -35,11 +40,14 @@ export interface QuestionListeningOptions {
 export class QuestionListening {
   readonly #detection: VoiceDetection;
   readonly #onEnd: (how: QuestionEnd) => void;
+  readonly #onFailure: (message: string) => void;
   readonly #logFailure: (error: unknown) => void;
   readonly #silenceFrames: number;
   /** The frames in turn, each given to the detector once the verdict on the one before is in. */
   #queue: Promise<void> = Promise.resolve();
   #over = false;
+  /** Whether the detector has failed, after which it is not asked again. */
+  #cannotTell = false;
   #hasSpoken = false;
   /** The frames of silence since the last of speech. */
   #quietFrames = 0;
@@ -47,6 +55,7 @@ export class QuestionListening {
   constructor(options: QuestionListeningOptions) {
     this.#detection = options.detection;
     this.#onEnd = options.onEnd;
+    this.#onFailure = options.onFailure;
     this.#logFailure = makeFailureLogger(options.logger, 'question_listening_failed');
     this.#silenceFrames = computeFrameCount(options.settings.silenceMs);
   }
@@ -73,11 +82,16 @@ export class QuestionListening {
   }
 
   async #judge(frame: AudioFrame): Promise<void> {
-    if (this.#isOver()) {
+    if (this.#isOver() || this.#cannotTell) {
       return;
     }
     const reading = await this.#detect(frame);
-    if (this.#isOver() || !reading.ok) {
+    if (this.#isOver()) {
+      return;
+    }
+    if (!reading.ok) {
+      this.#cannotTell = true;
+      this.#onFailure(reading.error);
       return;
     }
     this.#count(reading.activity);

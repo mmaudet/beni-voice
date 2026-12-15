@@ -31,6 +31,7 @@ import type {
   TurnTimings,
   VoiceDetector,
   VoiceProvider,
+  VoiceReading,
   WallTime,
   WarmPeriod,
   Warmth,
@@ -129,7 +130,16 @@ interface Script {
   readonly voiceDetection?: {
     /** The first question's verdicts wait for this promise. */
     readonly firstVerdictsGate?: Promise<unknown>;
+    /**
+     * Why it cannot tell: a string is the error that it gives, an Error is what it throws, as no
+     * adapter should.
+     */
+    readonly failure?: string | Error;
+    /** The frame of each question, counted from 1, where it cannot tell; the first by default. */
+    readonly failsAtFrame?: number;
   };
+  /** What the display throws as it is shown a problem, as no display should. */
+  readonly displayFailure?: Error;
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
@@ -631,13 +641,22 @@ function setUp(script: Script = {}): Beni {
     start: () => {
       beni.detected.questions += 1;
       const gate = beni.detected.questions === 1 ? script.voiceDetection?.firstVerdictsGate : null;
+      let frames = 0;
       return {
-        detect: async (frame) => {
+        detect: async (frame): Promise<VoiceReading> => {
           beni.detected.frames.push(frame[0] ?? 0);
           atOnce += 1;
           beni.detected.mostAtOnce = Math.max(beni.detected.mostAtOnce, atOnce);
           await gate;
           atOnce -= 1;
+          frames += 1;
+          const failure = script.voiceDetection?.failure;
+          if (failure !== undefined && frames === (script.voiceDetection?.failsAtFrame ?? 1)) {
+            if (failure instanceof Error) {
+              throw failure;
+            }
+            return { ok: false, error: failure };
+          }
           return {
             ok: true,
             activity: frame.every((sample) => sample === 0) ? 'silence' : 'speech',
@@ -828,6 +847,9 @@ function setUp(script: Script = {}): Beni {
           beni.shown.push(event);
           if (event.type === 'phase') {
             beni.timeline.push(`phase ${event.phase}`);
+          }
+          if (event.type === 'problem' && script.displayFailure !== undefined) {
+            throw script.displayFailure;
           }
         },
       },
@@ -1439,6 +1461,75 @@ describe('a question that ends in silence', () => {
       level: 'error',
       event: 'turn_failed',
       fields: { message: 'the transcriber broke' },
+    });
+  });
+});
+
+describe('a voice detector that cannot tell', () => {
+  it('shows the problem once, and leaves the end of the question to the talk key', async () => {
+    const beni = setUp({ voiceDetection: { failure: 'the model could not run', failsAtFrame: 2 } });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, SPEECH, ...silence(30));
+    await settle();
+    const whileListening = [...beni.microphone];
+    await beni.conversation.pushToTalk();
+
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'voice detection', message: 'the model could not run' },
+    ]);
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'problem',
+      fields: { stage: 'voice detection', message: 'the model could not run' },
+    });
+    expect(beni.detected.frames).toHaveLength(2);
+    expect(whileListening).toEqual(['start']);
+    expect(beni.microphone).toEqual(['start', 'stop']);
+    expect(beni.transcribed).toHaveLength(1);
+  });
+
+  it('is told of the same way when it throws, as no adapter should', async () => {
+    const beni = setUp({ voiceDetection: { failure: new Error('onnxruntime crashed') } });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    await settle();
+
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'voice detection', message: 'onnxruntime crashed' },
+    ]);
+  });
+
+  it('is shown even after a turn that the presenter stopped', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      voiceDetection: { failure: 'the model could not run' },
+      playbacks: [{ gate: playing.promise }],
+    });
+
+    await askThenStop(beni);
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    await settle();
+
+    expect(problemsOf(beni)).toHaveLength(1);
+  });
+
+  it('is logged as a failure of the listening when showing its problem throws', async () => {
+    const beni = setUp({
+      voiceDetection: { failure: 'the model could not run' },
+      displayFailure: new Error('the terminal is gone'),
+    });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    await settle();
+
+    expect(beni.logs).toContainEqual({
+      level: 'error',
+      event: 'question_listening_failed',
+      fields: { message: 'the terminal is gone' },
     });
   });
 });

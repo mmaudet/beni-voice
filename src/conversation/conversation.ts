@@ -496,6 +496,9 @@ export class Conversation {
       onEnd: () => {
         this.#answerTheEndedQuestionAndForget();
       },
+      onFailure: (message) => {
+        this.#reportTheEndOfTheQuestionCannotBeHeard(message);
+      },
     });
     for (const frame of frames) {
       listening.hearAndForget(frame);
@@ -510,6 +513,18 @@ export class Conversation {
   #answerTheEndedQuestionAndForget(): void {
     this.#turnUnderWay = this.#answerTheQuestion();
     this.#turnUnderWay.catch(makeFailureLogger(this.#ports.logger, 'turn_failed'));
+  }
+
+  /**
+   * A voice detector that cannot tell is not asked again, so the presenter must know that the
+   * question can no longer end on silence. The turn last under way stays the current one until
+   * this question is answered, and its having been stopped must not hide the problem: only the
+   * quit does.
+   */
+  #reportTheEndOfTheQuestionCannotBeHeard(message: string): void {
+    if (!this.#closed) {
+      this.#showProblem('voice detection', message);
+    }
   }
 
   /** A brain that stays cold only costs latency, so the turn never waits for it. */
@@ -1169,6 +1184,10 @@ export class Conversation {
     if (this.#isCutShort()) {
       return;
     }
+    this.#showProblem(stage, message);
+  }
+
+  #showProblem(stage: Stage, message: string): void {
     this.#show({ type: 'problem', stage, message });
     this.#ports.logger.warn('problem', { stage, message });
   }

@@ -4,7 +4,14 @@ import type { SourceName } from './sources.ts';
 
 export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
-export type Stage = 'recording' | 'transcription' | 'thinking' | 'synthesis' | 'playback' | 'robot';
+export type Stage =
+  | 'recording'
+  | 'voice detection'
+  | 'transcription'
+  | 'thinking'
+  | 'synthesis'
+  | 'playback'
+  | 'robot';
 
 /** A voice provider's attempt at the audio of an answer. */
 export interface SynthesisAttempt {

@@ -20,6 +20,7 @@ const PHASE_LINES: Readonly<Record<Phase, string>> = {
 
 const STAGE_NAMES: Readonly<Record<Stage, string>> = {
   recording: 'recording',
+  'voice detection': 'voice detection',
   transcription: 'transcription',
   thinking: 'the language model',
   synthesis: 'synthesis',
