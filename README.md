@@ -1,6 +1,71 @@
 # beni-voice
 
-A voice assistant for the Twake.ai workplace, embodied by the Beni robot. The spec is issue #1.
+beni-voice is a French and English voice assistant embodied by the Mondo Beni robot. Beni answers free questions out loud, in one to three short sentences, and reads the presenter's sources when a question is about them: today the presenter's Twake.ai calendar, mail and chat, which it only reads, and next the date and time, the weather and the web. beni-voice runs on a Mac next to the robot: the speech is transcribed on the Mac, the answers come from Qwen, which Scaleway serves in the EU, and Beni speaks through the robot's speaker or the Mac's.
+
+The specs are GitHub issues: [#1](https://github.com/mmaudet/beni-voice/issues/1) for v1, [#81](https://github.com/mmaudet/beni-voice/issues/81) for the general assistant and [#82](https://github.com/mmaudet/beni-voice/issues/82) for hands-free listening. The first sections below say what beni-voice does with the robot, where it stands and what comes next; the rest is the reference, from the layout of the code to the self-test.
+
+## How it works
+
+A question goes through these steps. The recording, the transcription, Phonon and the playback run on the Mac; the language model, Gradium and the Twake services are online.
+
+1. The presenter presses Enter and speaks. ffmpeg records the Mac's microphone into memory, in frames of 32 ms.
+2. The transcription service transcribes the question with parakeet-mlx. The audio never leaves the Mac and is never written to disk.
+3. The language model, Qwen through LINAGORA's OpenAI-compatible API, answers, and reads the active sources through their tools when the question is about them. Twake Calendar, Mail and Chat are read through their MCP servers, which mcp-twake-ai starts, and only with the tools that beni-voice allows, each of which its server marks as read-only.
+4. beni-voice keeps what Beni can say: whole sentences, at most three and 200 characters.
+5. The first voice that can renders the answer: Phonon, a local speech server, then Gradium's API, then macOS `say`.
+6. Beni says it on the Mac's speaker, or on the robot, whose daemon fetches the audio from beni-voice.
+
+```mermaid
+flowchart LR
+  mic[Mac microphone] --> stt[Transcription, on the Mac]
+  stt --> llm[Qwen on Scaleway]
+  llm <--> sources[Sources: Twake Calendar, Mail and Chat, read only]
+  llm --> voices[Voices: Phonon, Gradium, say]
+  voices --> speaker[Mac speaker or Beni's speaker]
+```
+
+## Beni and beni-voice
+
+beni-voice drives the robot through the [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) daemon's local HTTP API, and uses only the robot's voice and LEDs: it never moves the robot. It calls six routes:
+
+- `POST /api/voice/say`, with the daemon's `http` TTS provider: the daemon fetches the answer's WAV from beni-voice's TTS endpoint and plays it on the robot's speaker.
+- `POST /api/voice/cancel`, when the presenter stops Beni while it speaks.
+- `POST /api/led/pixels`, blue while Beni listens and amber while it thinks, and `POST /api/led/preset`, `auto` while Beni speaks, which hands the LEDs to the daemon's voice animations, and `off` at idle.
+- `POST /api/safety`, which turns off the speech body sway before each answer, and `GET /api/state`, which reads that setting back and the body's mode: while the robot is paused or faulted, beni-voice leaves its LEDs alone.
+
+So far, beni-voice has run against the daemon's mock robot only (see [Robot output](#robot-output)).
+
+## What beni-voice needs from the robot
+
+To run on the real Beni, and to listen hands-free next to it, beni-voice needs:
+
+- Test access to the SDK, with the matching test builds of the Mondo app and of the firmware, to run beni-voice on the real robot ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
+- A stream of the robot's microphone. Beni listens with the Mac's microphone today, so the presenter has to stay near the Mac.
+- Echo cancellation of the robot's own speaker, so that "Hé Beni" can interrupt Beni while it speaks through the robot, without Beni's own voice waking it ([#93](https://github.com/mmaudet/beni-voice/issues/93)).
+- A soft LED color or animation that reads as waiting, to show that Beni waits for "Hé Beni" ([#92](https://github.com/mmaudet/beni-voice/issues/92)).
+
+## Status
+
+As of 2026-12-15:
+
+- The whole turn works on the Mac, in French and in English: the transcription, the answers, the three voices, and the read-only Twake Calendar, Mail and Chat, which the config turns on and off one by one (v1, [#1](https://github.com/mmaudet/beni-voice/issues/1)).
+- The robot output works against the daemon's mock robot. The real robot waits for the SDK's test access ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
+- For hands-free listening, the microphone's audio comes in frames of 32 ms, the terminal reads keys one by one, and the wake word engine is chosen: livekit-wakeword, run in Node, trained on synthetic voices only ([#90](https://github.com/mmaudet/beni-voice/issues/90)).
+
+## Roadmap
+
+Each item is a GitHub issue, and its spec says why and how.
+
+- **General assistant ([#81](https://github.com/mmaudet/beni-voice/issues/81)):** start without a source whose server fails ([#84](https://github.com/mmaudet/beni-voice/issues/84)), know the date, the time and the default city ([#85](https://github.com/mmaudet/beni-voice/issues/85)), answer the weather from Open-Meteo ([#86](https://github.com/mmaudet/beni-voice/issues/86)), and search the web with Staan ([#87](https://github.com/mmaudet/beni-voice/issues/87)). The weather and the web search each run through a small MCP server of beni-voice's own, and wait for their API keys.
+- **Hands-free listening ([#82](https://github.com/mmaudet/beni-voice/issues/82)):** end the question after 0.8 s of silence ([#89](https://github.com/mmaudet/beni-voice/issues/89)), start listening on "Hé Beni" and mute that with the M key ([#92](https://github.com/mmaudet/beni-voice/issues/92)), then interrupt Beni with "Hé Beni" ([#93](https://github.com/mmaudet/beni-voice/issues/93)). Enter keeps working throughout. Everything runs on the Mac, and the audio heard before the wake word is neither kept nor sent.
+- **Closing v1 ([#1](https://github.com/mmaudet/beni-voice/issues/1)):** the presenter's acceptance run on the Mac, with the real Twake account ([#9](https://github.com/mmaudet/beni-voice/issues/9)), and the check of the robot output next to the real robot, once the SDK's test access is granted ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
+- **Later:** follow-up questions without the wake word; Apple's echo cancellation on the Mac, if false wake-ups stay too frequent; the twake-harness assistant over Matrix, as v2.
+
+beni-voice only reads: sending, replying, creating or deleting stays out of scope, and so does moving the robot.
+
+## License
+
+beni-voice is licensed under the [Apache License 2.0](LICENSE). The models and voices that it downloads keep their own licenses, such as Phonon's French model, under CC BY-NC 4.0 (see [Phonon server](#phonon-server)).
 
 ## Layout
 
