@@ -62,9 +62,10 @@ type CallPlan =
   | { readonly runs: false; readonly report: CallReport };
 
 /**
- * A brain that answers with a chat model, in Beni's persona and the session's language. The model
- * may call the allowed tools for a few rounds; then it must answer with what it has read. When
- * Twake Chat's get_mentions is offered, the brain keeps it warm.
+ * A brain that answers with a chat model, in Beni's persona and the session's language. The
+ * persona tells the model of the sources whose servers the brain is given, and of those only. The
+ * model may call the allowed tools for a few rounds; then it must answer with what it has read.
+ * When Twake Chat's get_mentions is offered, the brain keeps it warm.
  */
 export function makeChatBrain(
   model: ChatModel,
@@ -72,7 +73,10 @@ export function makeChatBrain(
   tools: BrainTools,
   clock: Clock,
 ): Brain {
-  const persona: ChatMessage = { role: 'system', content: computePersona(language) };
+  const persona: ChatMessage = {
+    role: 'system',
+    content: computePersona(language, findActiveSources(tools.servers)),
+  };
   const offered = findOfferedTools(tools.servers);
   const chatTools = [...offered].map(([name, { tool }]): ChatTool => ({
     name,
@@ -148,6 +152,11 @@ export function makeChatBrain(
       }
     },
   };
+}
+
+/** The sources that the servers run the tools of: the ones that the model may read. */
+function findActiveSources(servers: readonly ToolServer[]): SourceName[] {
+  return servers.flatMap((server) => findSourceOfServer(server.name) ?? []);
 }
 
 /** The allowed tools that their server says only read, by the name the model calls them. */

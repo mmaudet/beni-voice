@@ -3,8 +3,8 @@ import type { SessionLanguage } from './language.ts';
 import {
   type EnglishPersonaPart,
   type FrenchPersonaPart,
-  SOURCE_NAMES,
   selectSources,
+  type SourceName,
 } from './sources.ts';
 
 /** The lines of the system message that come before and after what the sources add. */
@@ -24,7 +24,10 @@ const PERSONA_BASES: Readonly<Record<SessionLanguage, PersonaBase>> = {
       "Tout ce que vous écrivez est lu à voix haute : pas de listes, de titres, de markdown, de liens ni d'emojis.",
       'Écrivez les nombres, les heures et les dates en toutes lettres, comme on les prononce.',
     ],
-    closing: ["Si vous ne savez pas, dites-le plutôt que d'inventer."],
+    closing: [
+      "Si vous ne savez pas, dites-le plutôt que d'inventer.",
+      "Si on vous demande de consulter ce que vos outils ne couvrent pas, dites que vous ne pouvez pas le consulter plutôt que de l'inventer.",
+    ],
   },
   en: {
     opening: [
@@ -34,7 +37,10 @@ const PERSONA_BASES: Readonly<Record<SessionLanguage, PersonaBase>> = {
       'Everything you write is read out loud: no lists, headings, markdown, links or emojis.',
       'Write numbers, times and dates in words, the way they are said.',
     ],
-    closing: ['When you do not know, say so rather than make something up.'],
+    closing: [
+      'When you do not know, say so rather than make something up.',
+      'If you are asked to consult something that none of your tools covers, say that you cannot consult it rather than make it up.',
+    ],
   },
 };
 
@@ -90,12 +96,14 @@ function composeEnglishLines(parts: readonly EnglishPersonaPart[]): string[] {
 }
 
 /**
- * Who Beni is and how it speaks, then what each source adds, in the order of SOURCE_NAMES, then
- * what it does when it cannot answer: the system message of each chat with the language model.
+ * Who Beni is and how it speaks, then what the active sources add, in the order of SOURCE_NAMES
+ * whatever the order they come in, then what it does when it cannot answer: the system message of
+ * each chat with the language model. A source that is not active adds nothing, so the model is
+ * never told of a tool that it does not have.
  */
-export function computePersona(language: SessionLanguage): string {
+export function computePersona(language: SessionLanguage, active: readonly SourceName[]): string {
   const { opening, closing } = PERSONA_BASES[language];
-  const sources = selectSources(SOURCE_NAMES);
+  const sources = selectSources(active);
   const lines =
     language === 'fr'
       ? composeFrenchLines(sources.map((source) => source.persona.fr))
