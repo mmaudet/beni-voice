@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   describeAddCommand,
+  describeHowToAddKey,
   fetchKeychainSecret,
   GRADIUM_API_KEY_ITEM,
   type KeychainItem,
@@ -28,6 +29,13 @@ describe('the Keychain items of the keys', () => {
   it('are stored with a command that prompts for the key', () => {
     expect(describeAddCommand(LLM_API_KEY_ITEM)).toBe(
       'security add-generic-password -U -s beni-voice -a ai.linagora.com -w',
+    );
+  });
+
+  it('are given to the presenter with that command, as a line to follow', () => {
+    expect(describeHowToAddKey(GRADIUM_API_KEY_ITEM)).toBe(
+      'Add it with this command, which prompts for the key: ' +
+        'security add-generic-password -U -s beni-voice -a gradium.ai -w',
     );
   });
 });

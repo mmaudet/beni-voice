@@ -66,3 +66,8 @@ export async function fetchKeychainSecret(
 export function describeAddCommand(item: KeychainItem): string {
   return `security add-generic-password -U -s ${item.service} -a ${item.account} -w`;
 }
+
+/** What the presenter reads of a key that could not be read: the command that adds it. */
+export function describeHowToAddKey(item: KeychainItem): string {
+  return `Add it with this command, which prompts for the key: ${describeAddCommand(item)}`;
+}

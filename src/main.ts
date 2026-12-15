@@ -10,10 +10,9 @@ import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
 import { makeGradiumVoice } from './adapters/gradium-voice.ts';
 import { makeJsonLogger } from './adapters/json-logger.ts';
 import {
-  describeAddCommand,
+  describeHowToAddKey,
   fetchKeychainSecret,
   GRADIUM_API_KEY_ITEM,
-  type KeychainItem,
   LLM_API_KEY_ITEM,
 } from './adapters/keychain.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
@@ -263,11 +262,6 @@ async function main(): Promise<number> {
   await closeServers();
   process.stdout.write('\nBye.\n');
   return 0;
-}
-
-/** The command to add a key, which prompts for it so that it stays out of the shell's history. */
-function describeHowToAddKey(item: KeychainItem): string {
-  return `Add it with this command, which prompts for the key: ${describeAddCommand(item)}`;
 }
 
 /** What the presenter can do about each thing that keeps Phonon from speaking. */
