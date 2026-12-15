@@ -1,18 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { RunningToolServer } from '../adapters/mcp-tool-server.ts';
+import { startSourceServers } from '../adapters/source-servers.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
-import {
-  startTwakeServers,
-  TWAKE_CALENDAR,
-  TWAKE_CHAT,
-  TWAKE_MAIL,
-  TWAKE_SERVICES,
-  type TwakeService,
-} from '../adapters/twake-servers.ts';
-import { ALLOWED_TOOLS } from '../conversation/allowed-tools.ts';
 import { computeOfferedName, makeChatBrain } from '../conversation/chat-brain.ts';
 import type { Answer, Brain } from '../conversation/ports.ts';
+import { SOURCE_NAMES, SOURCES, selectSources, type Source } from '../conversation/sources.ts';
 import { isRecord } from '../json.ts';
 import { fetchLlmKey, fetchTestConfig, findSpeechProblems, makeTestChatModel } from './support.ts';
 
@@ -23,6 +16,8 @@ import { fetchLlmKey, fetchTestConfig, findSpeechProblems, makeTestChatModel } f
 // failure prints what the services hold.
 
 const TODAY_QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
+
+const ALL_SOURCES = selectSources(SOURCE_NAMES);
 
 /** How much of the newest unread mail the tests list, the most that search_emails gives. */
 const UNREAD_MAIL_LISTED = 100;
@@ -59,22 +54,22 @@ interface ListedChatMessage {
   readonly roomWords: readonly string[];
 }
 
-let servers: ReadonlyMap<TwakeService, RunningToolServer> = new Map();
+let servers: ReadonlyMap<Source, RunningToolServer> = new Map();
 /** The servers that the tests read through, apart from Beni's. */
-let readers: ReadonlyMap<TwakeService, RunningToolServer> = new Map();
+let readers: ReadonlyMap<Source, RunningToolServer> = new Map();
 let brain: Brain;
 
 beforeAll(async () => {
   const config = await fetchTestConfig();
   const apiKey = await fetchLlmKey();
   const [forBeni, forTests] = await Promise.all([
-    startTwakeServers(TWAKE_SERVICES, config.tools.timeoutMs),
-    startTwakeServers(TWAKE_SERVICES, READ_TIMEOUT_MS),
+    startSourceServers(ALL_SOURCES, config.tools.timeoutMs),
+    startSourceServers(ALL_SOURCES, READ_TIMEOUT_MS),
   ]);
   servers = forBeni.started;
   readers = forTests.started;
   const failures = [...forBeni.failures, ...forTests.failures].map(
-    ([service, error]) => `${service.displayName}: ${error}`,
+    ([source, error]) => `${source.displayName}: ${error}`,
   );
   if (failures.length > 0) {
     throw new Error(`these tests need the servers of the Twake services: ${failures.join('; ')}`);
@@ -89,13 +84,13 @@ afterAll(async () => {
 });
 
 describe('the live MCP servers of the Twake services', () => {
-  it.each(TWAKE_SERVICES.map((service) => [service.displayName, service] as const))(
+  it.each(ALL_SOURCES.map((source) => [source.displayName, source] as const))(
     'list each allowed tool of %s, as only reading',
-    (_name, service) => {
-      const listed = new Map(servers.get(service)?.tools.map((tool) => [tool.name, tool.readOnly]));
+    (_name, source) => {
+      const listed = new Map(servers.get(source)?.tools.map((tool) => [tool.name, tool.readOnly]));
 
-      expect(findAllowedTools(service)).not.toEqual([]);
-      for (const name of findAllowedTools(service)) {
+      expect(source.tools).not.toEqual([]);
+      for (const name of source.tools) {
         expect(listed.get(name), `${name} is listed as only reading`).toBe(true);
       }
     },
@@ -108,9 +103,9 @@ describe('the live MCP servers of the Twake services', () => {
     }
 
     const reads = await Promise.all([
-      fetchToolContent(TWAKE_MAIL, 'get_email', { emailId: newest.id }),
-      fetchToolContent(TWAKE_MAIL, 'get_thread', { threadId: newest.threadId }),
-      fetchToolContent(TWAKE_MAIL, 'get_thread_emails', { threadId: newest.threadId }),
+      fetchToolContent(SOURCES.mail, 'get_email', { emailId: newest.id }),
+      fetchToolContent(SOURCES.mail, 'get_thread', { threadId: newest.threadId }),
+      fetchToolContent(SOURCES.mail, 'get_thread_emails', { threadId: newest.threadId }),
     ]);
     const unreadAfter = await fetchUnreadMail({});
 
@@ -126,10 +121,10 @@ describe('the live MCP servers of the Twake services', () => {
     }
 
     const reads = await Promise.all([
-      fetchToolContent(TWAKE_CHAT, 'get_unread', {}),
-      fetchToolContent(TWAKE_CHAT, 'get_mentions', {}),
-      fetchToolContent(TWAKE_CHAT, 'get_messages', { room }),
-      fetchToolContent(TWAKE_CHAT, 'get_room_info', { room }),
+      fetchToolContent(SOURCES.chat, 'get_unread', {}),
+      fetchToolContent(SOURCES.chat, 'get_mentions', {}),
+      fetchToolContent(SOURCES.chat, 'get_messages', { room }),
+      fetchToolContent(SOURCES.chat, 'get_room_info', { room }),
     ]);
     const unreadAfter = new Set(await fetchUnreadRoomIds());
 
@@ -149,9 +144,9 @@ describe('Beni with the Twake services and the real language model', () => {
       expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
       expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
     }
-    expect(hasRead(today, TWAKE_CALENDAR, 'get_todays_schedule')).toBe(true);
+    expect(hasRead(today, SOURCES.calendar, 'get_todays_schedule')).toBe(true);
     // Today's schedule cannot tell tomorrow's.
-    expect(hasRead(tomorrow, TWAKE_CALENDAR, 'get_events_in_range')).toBe(true);
+    expect(hasRead(tomorrow, SOURCES.calendar, 'get_events_in_range')).toBe(true);
   });
 
   it('names who sent the important unread mail, and leaves it unread', async () => {
@@ -166,7 +161,7 @@ describe('Beni with the Twake services and the real language model', () => {
 
     expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
     expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
-    expect(hasRead(answer, TWAKE_MAIL, 'search_emails')).toBe(true);
+    expect(hasRead(answer, SOURCES.mail, 'search_emails')).toBe(true);
     const said = answer.ok ? normalizeWords(answer.text).join(' ') : '';
     const senderWords = inbox.slice(0, INBOX_MAIL_NAMED).flatMap(({ senderWords }) => senderWords);
     expect(senderWords.some((word) => said.includes(word))).toBe(true);
@@ -188,7 +183,7 @@ describe('Beni with the Twake services and the real language model', () => {
 
     expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
     expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
-    expect(hasRead(answer, TWAKE_CHAT, 'get_mentions')).toBe(true);
+    expect(hasRead(answer, SOURCES.chat, 'get_mentions')).toBe(true);
     const said = answer.ok ? normalizeWords(answer.text).join(' ') : '';
     const isSaid = (words: readonly string[]): boolean => words.some((word) => said.includes(word));
     expect(mentions.some(({ senderWords }) => isSaid(senderWords))).toBe(true);
@@ -208,7 +203,7 @@ describe('Beni with the Twake services and the real language model', () => {
 
     expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
     expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
-    expect(['get_unread', 'list_rooms'].some((tool) => hasRead(answer, TWAKE_CHAT, tool))).toBe(
+    expect(['get_unread', 'list_rooms'].some((tool) => hasRead(answer, SOURCES.chat, tool))).toBe(
       true,
     );
     const said = answer.ok ? normalizeWords(answer.text).join(' ') : '';
@@ -239,28 +234,22 @@ describe('Beni with the Twake services and the real language model', () => {
   });
 });
 
-function findAllowedTools(service: TwakeService): readonly string[] {
-  return ALLOWED_TOOLS[service.serverName]?.tools ?? [];
-}
-
-/** Whether the brain answered after reading the service with this tool. */
-function hasRead(answer: Answer, service: TwakeService, toolName: string): boolean {
+/** Whether the brain answered after reading the source with this tool. */
+function hasRead(answer: Answer, source: Source, toolName: string): boolean {
   return answer.toolUses.some(
     ({ tool, outcome }) =>
-      outcome === 'succeeded' && tool === computeOfferedName(service.serverName, toolName),
+      outcome === 'succeeded' && tool === computeOfferedName(source.serverName, toolName),
   );
 }
 
 function isAllowedTool(offeredName: string): boolean {
-  return TWAKE_SERVICES.some((service) =>
-    findAllowedTools(service).some(
-      (name) => offeredName === computeOfferedName(service.serverName, name),
-    ),
+  return ALL_SOURCES.some((source) =>
+    source.tools.some((name) => offeredName === computeOfferedName(source.serverName, name)),
   );
 }
 
 async function fetchInboxId(): Promise<string> {
-  const mailboxes = await fetchToolJson(TWAKE_MAIL, 'list_mailboxes', { role: 'inbox' });
+  const mailboxes = await fetchToolJson(SOURCES.mail, 'list_mailboxes', { role: 'inbox' });
   const inbox: unknown = Array.isArray(mailboxes)
     ? mailboxes.find((mailbox: unknown) => isRecord(mailbox) && mailbox.role === 'inbox')
     : null;
@@ -273,7 +262,7 @@ async function fetchInboxId(): Promise<string> {
 /** The newest unread mail, in a mailbox or in all of them, as Twake Mail's server lists it. */
 async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<ListedMail[]> {
   const args = { ...where, unreadOnly: true, limit: UNREAD_MAIL_LISTED };
-  const listed = await fetchToolJson(TWAKE_MAIL, 'search_emails', args);
+  const listed = await fetchToolJson(SOURCES.mail, 'search_emails', args);
   const emails: unknown = isRecord(listed) ? listed.emails : null;
   if (!Array.isArray(emails)) {
     throw new Error('Twake Mail gave no list of unread mail');
@@ -292,7 +281,7 @@ async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<
 
 /** The presenter's latest mentions in the chat, as get_mentions gives them by default. */
 async function fetchMentions(): Promise<ListedChatMessage[]> {
-  const listed = await fetchToolJson(TWAKE_CHAT, 'get_mentions', {});
+  const listed = await fetchToolJson(SOURCES.chat, 'get_mentions', {});
   const mentions: unknown = isRecord(listed) ? listed.mentions : null;
   if (!Array.isArray(mentions)) {
     throw new Error('Twake Chat gave no list of mentions');
@@ -308,7 +297,7 @@ async function fetchMentions(): Promise<ListedChatMessage[]> {
 
 /** The unread chat messages, room by room, as get_unread gives them by default. */
 async function fetchUnreadChatMessages(): Promise<ListedChatMessage[]> {
-  const listed = await fetchToolJson(TWAKE_CHAT, 'get_unread', {});
+  const listed = await fetchToolJson(SOURCES.chat, 'get_unread', {});
   const rooms: unknown = isRecord(listed) ? listed.rooms : null;
   if (!Array.isArray(rooms)) {
     throw new Error('Twake Chat gave no list of unread rooms');
@@ -334,7 +323,7 @@ function computeSenderWords(message: Readonly<Record<string, unknown>>): string[
 /** The ids of the chat rooms with unread messages, most recent activity first. */
 async function fetchUnreadRoomIds(): Promise<string[]> {
   const args = { unread_only: true, limit: ROOMS_LISTED };
-  const listed = await fetchToolJson(TWAKE_CHAT, 'list_rooms', args);
+  const listed = await fetchToolJson(SOURCES.chat, 'list_rooms', args);
   const rooms: unknown = isRecord(listed) ? listed.rooms : null;
   if (!Array.isArray(rooms)) {
     throw new Error('Twake Chat gave no list of rooms');
@@ -344,31 +333,31 @@ async function fetchUnreadRoomIds(): Promise<string[]> {
   );
 }
 
-/** What a tool of the service's server gives, with the error it reports, if any. */
+/** What a tool of the source's server gives, with the error it reports, if any. */
 async function fetchToolContent(
-  service: TwakeService,
+  source: Source,
   tool: string,
   args: Readonly<Record<string, unknown>>,
 ): Promise<string> {
-  const result = await readers.get(service)?.callTool(tool, args);
+  const result = await readers.get(source)?.callTool(tool, args);
   if (!result?.ok) {
-    throw new Error(`${service.displayName}'s ${tool} failed: ${result?.error ?? 'no server'}`);
+    throw new Error(`${source.displayName}'s ${tool} failed: ${result?.error ?? 'no server'}`);
   }
   return result.content;
 }
 
-/** What a tool of the service's server gives, read as JSON. */
+/** What a tool of the source's server gives, read as JSON. */
 async function fetchToolJson(
-  service: TwakeService,
+  source: Source,
   tool: string,
   args: Readonly<Record<string, unknown>>,
 ): Promise<unknown> {
-  const content = await fetchToolContent(service, tool, args);
+  const content = await fetchToolContent(source, tool, args);
   try {
     return JSON.parse(content);
   } catch {
-    // The parser's own error would quote what the service holds.
-    throw new Error(`${service.displayName}'s ${tool} did not give JSON`);
+    // The parser's own error would quote what the source holds.
+    throw new Error(`${source.displayName}'s ${tool} did not give JSON`);
   }
 }
 

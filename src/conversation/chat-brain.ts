@@ -1,6 +1,6 @@
 import { isRecord } from '../json.ts';
 import { hasWords } from '../text.ts';
-import { ALLOWED_TOOLS, isOffered } from './allowed-tools.ts';
+import { isOffered } from './allowed-tools.ts';
 import { computeDurationMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { PERSONAS } from './persona.ts';
@@ -19,14 +19,14 @@ import type {
   ToolUse,
   Warmth,
 } from './ports.ts';
-import type { SourceName } from './sources.ts';
+import { findSourceOfServer, SOURCES, type SourceName } from './sources.ts';
 import { computeSpokenAnswer } from './spoken-answer.ts';
 
 /**
  * The name of the tool that the brain keeps warm: Twake Chat's get_mentions answers slowly while
  * the agent's shared chat server is cold, and a cheaper call, such as list_rooms, leaves it cold.
  */
-const WARMED_TOOL_NAME = computeOfferedName('twake-chat', 'get_mentions');
+const WARMED_TOOL_NAME = computeOfferedName(SOURCES.chat.serverName, 'get_mentions');
 
 /** The coldest call measured took 10.4 s, more than the model's calls get. */
 const KEEP_WARM_TIMEOUT_MS = 15_000;
@@ -154,15 +154,15 @@ export function makeChatBrain(
 function findOfferedTools(servers: readonly ToolServer[]): ReadonlyMap<string, OfferedTool> {
   return new Map(
     servers.flatMap((server) => {
-      const allowed = ALLOWED_TOOLS[server.name];
-      if (allowed === undefined) {
+      const source = findSourceOfServer(server.name);
+      if (source === null) {
         return [];
       }
       return server.tools
-        .filter((tool) => isOffered(allowed, tool))
+        .filter((tool) => isOffered(SOURCES[source], tool))
         .map((tool): [string, OfferedTool] => [
           computeOfferedName(server.name, tool.name),
-          { server, tool, source: allowed.source },
+          { server, tool, source },
         ]);
     }),
   );

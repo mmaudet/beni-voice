@@ -25,34 +25,29 @@ import {
   type PhononVoiceOptions,
 } from './adapters/phonon-voice.ts';
 import { makeSayVoice } from './adapters/say-voice.ts';
+import {
+  describeLoginCommand,
+  describeStartCommand,
+  type SourceServers,
+  startSourceServers,
+} from './adapters/source-servers.ts';
 import type { SpeechLimits } from './adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
 import {
-  describeTwakeCommand,
-  describeTwakeLogin,
-  startTwakeServers,
-  TWAKE_SERVICES,
-  type TwakeService,
-  type TwakeServers,
-} from './adapters/twake-servers.ts';
-import {
   fetchConfig,
   type OutputSettings,
   type VoiceProviderName,
   type VoiceSettings,
 } from './config.ts';
-import {
-  ALLOWED_TOOLS,
-  findUnavailableTools,
-  type UnavailableTool,
-} from './conversation/allowed-tools.ts';
+import { findUnavailableTools, type UnavailableTool } from './conversation/allowed-tools.ts';
 import { makeChatBrain } from './conversation/chat-brain.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type { Logger, OutputTarget, VoiceProvider } from './conversation/ports.ts';
+import { type Source, SOURCE_NAMES, selectSources } from './conversation/sources.ts';
 import { describeError } from './errors.ts';
 import { findStartupProblems } from './startup.ts';
 
@@ -149,15 +144,16 @@ async function main(): Promise<number> {
     return 1;
   }
 
+  const sources = selectSources(SOURCE_NAMES);
   const robotChecks = config.output.kind === 'robot' ? ", the robot's daemon" : '';
   process.stdout.write(
     'Checking ffmpeg, the voices, the transcription service, the language model, ' +
-      `${TWAKE_SERVICES.map((service) => service.displayName).join(', ')}${robotChecks} ` +
+      `${sources.map(({ displayName }) => displayName).join(', ')}${robotChecks} ` +
       'and the microphone…\n',
   );
-  // The model is offered the tools of each service as its server lists them when it starts.
-  const twake = await startTwakeServers(TWAKE_SERVICES, config.tools.timeoutMs);
-  const twakeServers = [...twake.started.values()];
+  // The model is offered the tools of each source as its server lists them when it starts.
+  const sourceServers = await startSourceServers(sources, config.tools.timeoutMs);
+  const toolServers = [...sourceServers.started.values()];
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
@@ -175,7 +171,7 @@ async function main(): Promise<number> {
       brain: makeChatBrain(
         chatModel,
         config.language,
-        { servers: twakeServers, maxRounds: config.tools.maxRounds },
+        { servers: toolServers, maxRounds: config.tools.maxRounds },
         SYSTEM_CLOCK,
       ),
       voices,
@@ -197,7 +193,7 @@ async function main(): Promise<number> {
       : null;
   const ttsEndpoint = tts?.ok ? tts.endpoint : null;
   const closeServers = async (): Promise<void> => {
-    await Promise.all([ttsEndpoint?.close(), ...twakeServers.map((server) => server.close())]);
+    await Promise.all([ttsEndpoint?.close(), ...toolServers.map((server) => server.close())]);
   };
   // The phrases render, and the brain reads what is slow to read cold, while the checks run, so
   // that they add as little as they can to the startup.
@@ -213,7 +209,7 @@ async function main(): Promise<number> {
     conversation.keepTheBrainWarm(),
   ]);
   const problems = [
-    ...[...twake.failures].map(([service, error]) => describeTwakeProblem(service, error)),
+    ...[...sourceServers.failures].map(([source, error]) => describeSourceProblem(source, error)),
     ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
     ...startupProblems,
   ];
@@ -223,7 +219,7 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  warnAboutUnavailableTools(twake, logger);
+  warnAboutUnavailableTools(sourceServers, logger);
   process.stdout.write(
     `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
       `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
@@ -317,12 +313,12 @@ function makeOutputTarget(
 }
 
 /** The launcher signs in to Twake with its own session, which the presenter opens. */
-function describeTwakeProblem(service: TwakeService, error: string): string {
+function describeSourceProblem(source: Source, error: string): string {
   return (
-    `${service.displayName}'s MCP server did not start with ${describeTwakeCommand(service)}: ` +
+    `${source.displayName}'s MCP server did not start with ${describeStartCommand(source)}: ` +
     `${error}. ` +
     'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in to ' +
-    `Twake with: ${describeTwakeLogin(service)}`
+    `Twake with: ${describeLoginCommand(source)}`
   );
 }
 
@@ -331,10 +327,10 @@ function describeTwakeProblem(service: TwakeService, error: string): string {
  * the model is offered the other tools. As Phonon's warning is, the line is for the presenter, on
  * stderr, and the log event carries the same. Warning cannot fail, so there is nothing to return.
  */
-function warnAboutUnavailableTools(twake: TwakeServers, logger: Logger): void {
-  for (const [service, server] of twake.started) {
-    for (const unavailable of findUnavailableTools(ALLOWED_TOOLS, [server])) {
-      process.stderr.write(`${describeUnavailableTool(service, unavailable)}\n`);
+function warnAboutUnavailableTools(sourceServers: SourceServers, logger: Logger): void {
+  for (const [source, server] of sourceServers.started) {
+    for (const unavailable of findUnavailableTools([source], [server])) {
+      process.stderr.write(`${describeUnavailableTool(source, unavailable)}\n`);
       logger.warn('tool_unavailable', {
         server: unavailable.server,
         tool: unavailable.tool,
@@ -345,12 +341,12 @@ function warnAboutUnavailableTools(twake: TwakeServers, logger: Logger): void {
 }
 
 /** What the presenter reads of an allowed tool that its server does not offer. */
-function describeUnavailableTool(service: TwakeService, unavailable: UnavailableTool): string {
+function describeUnavailableTool(source: Source, unavailable: UnavailableTool): string {
   const why =
     unavailable.reason === 'missing'
       ? `does not list ${unavailable.tool}`
       : `lists ${unavailable.tool} without saying that it only reads`;
-  return `${service.displayName}'s server ${why}, so Beni will not use it.`;
+  return `${source.displayName}'s server ${why}, so Beni will not use it.`;
 }
 
 /** The daemon was started with this port in its BENI_TTS_URL, so moving it means a restart. */

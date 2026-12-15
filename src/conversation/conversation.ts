@@ -32,7 +32,7 @@ import type {
   TurnTimings,
   VoiceProvider,
 } from './ports.ts';
-import type { SourceName } from './sources.ts';
+import { SOURCES, type SourceName } from './sources.ts';
 import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
 
@@ -703,7 +703,7 @@ export class Conversation {
 
   /** The phrase that Beni says as the brain starts to read the source, in the session language. */
   #acknowledgementOf(source: SourceName): string {
-    return SPOKEN_MESSAGES[this.#settings.language].acknowledgements[source];
+    return SOURCES[source].acknowledgements[this.#settings.language];
   }
 
   /**
