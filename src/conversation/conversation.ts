@@ -1,6 +1,6 @@
 import { type AudioFrame, encodeFramesAsWav } from '../audio/frames.ts';
 import { computeWavAudioMs, isPlayableWav } from '../audio/wav.ts';
-import { describeError } from '../errors.ts';
+import { describeError, makeFailureLogger } from '../errors.ts';
 import { hasWords } from '../text.ts';
 import { computeDurationMs, computeTotalMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
@@ -34,7 +34,7 @@ import type {
   VoiceDetector,
   VoiceProvider,
 } from './ports.ts';
-import type { QuestionSettings } from './question-listening.ts';
+import { QuestionListening, type QuestionSettings } from './question-listening.ts';
 import { SOURCES, type SourceName } from './sources.ts';
 import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
@@ -85,6 +85,8 @@ interface Heard {
 interface QuestionAudio {
   readonly recording: Recording;
   readonly frames: AudioFrame[];
+  /** Listens for the end of the question in the frames; closed once the question has ended. */
+  readonly listening: QuestionListening;
 }
 
 /** How a turn went, for the logs. */
@@ -369,9 +371,7 @@ export class Conversation {
     this.#closed = true;
     this.#quitDuring = this.#phase;
     this.#turn.cancellation.abort();
-    const questionAudio = this.#questionAudio;
-    this.#questionAudio = null;
-    await questionAudio?.recording.discard();
+    await this.#takeTheQuestion()?.recording.discard();
     if (this.#ports.output.kind === 'robot') {
       this.#showOnTheLedsAndForget(this.#ports.output.body, 'off');
       await this.#ledChanges;
@@ -458,10 +458,12 @@ export class Conversation {
   async #startListening(): Promise<void> {
     this.#enter('opening');
     // The recorder hands out its first frame before it says that audio flows, so the frames are
-    // kept from the moment it starts.
+    // kept from the moment it starts, and the voice detector hears them once it has started too.
     const frames: AudioFrame[] = [];
+    let listening: QuestionListening | null = null;
     const started = await this.#ports.recorder.start((frame) => {
       frames.push(frame);
+      listening?.hearAndForget(frame);
     });
     if (!started.ok) {
       this.#reportProblem('recording', started.error);
@@ -472,12 +474,42 @@ export class Conversation {
       await started.recording.discard();
       return;
     }
-    this.#questionAudio = { recording: started.recording, frames };
+    listening = this.#listenForTheEnd(frames);
+    this.#questionAudio = { recording: started.recording, frames, listening };
     this.#listeningSince = this.#ports.clock.now();
     this.#keepTranscriptionWarmAndForget();
     this.#keepVoicesWarmAndForget();
     this.#keepTheBrainWarmAndForget();
     this.#enter('listening');
+  }
+
+  /**
+   * Has the voice detector hear the question's frames, those handed out already and those to
+   * come, so that the question ends when the presenter stops speaking. The question then ends from
+   * a verdict, never while this runs.
+   */
+  #listenForTheEnd(frames: readonly AudioFrame[]): QuestionListening {
+    const listening = new QuestionListening({
+      detection: this.#ports.voiceDetector.start(),
+      settings: this.#settings.question,
+      logger: this.#ports.logger,
+      onEnd: () => {
+        this.#answerTheEndedQuestionAndForget();
+      },
+    });
+    for (const frame of frames) {
+      listening.hearAndForget(frame);
+    }
+    return listening;
+  }
+
+  /**
+   * The question ended on its own, so no press of the talk key asks for its answer, and the turn
+   * has no caller to tell if it fails: the failure is logged here.
+   */
+  #answerTheEndedQuestionAndForget(): void {
+    this.#turnUnderWay = this.#answerTheQuestion();
+    this.#turnUnderWay.catch(makeFailureLogger(this.#ports.logger, 'turn_failed'));
   }
 
   /** A brain that stays cold only costs latency, so the turn never waits for it. */
@@ -549,12 +581,19 @@ export class Conversation {
     }
   }
 
-  async #answerTheQuestion(): Promise<void> {
+  /** The question being asked, whose end is no longer left to the voice detector, if any. */
+  #takeTheQuestion(): QuestionAudio | null {
     const questionAudio = this.#questionAudio;
+    this.#questionAudio = null;
+    questionAudio?.listening.close();
+    return questionAudio;
+  }
+
+  async #answerTheQuestion(): Promise<void> {
+    const questionAudio = this.#takeTheQuestion();
     if (questionAudio === null) {
       return;
     }
-    this.#questionAudio = null;
     this.#turn = makeTurn();
     const endOfQuestion = this.#ports.clock.now();
     this.#enter('transcribing');

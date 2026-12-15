@@ -125,6 +125,11 @@ interface Script {
   readonly historyExchanges?: number;
   /** How long a silence, a wait for speech and a question may last; 0.8 s, 5 s and 30 s by default. */
   readonly question?: QuestionSettings;
+  /** How the scripted voice detector goes wrong; by default it hears every frame at once. */
+  readonly voiceDetection?: {
+    /** The first question's verdicts wait for this promise. */
+    readonly firstVerdictsGate?: Promise<unknown>;
+  };
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
@@ -429,6 +434,11 @@ interface Beni {
    */
   readonly hear: (...frames: AudioFrame[]) => void;
   readonly microphone: ('start' | 'stop' | 'discard')[];
+  /**
+   * What the voice detector was asked: how many questions it started, the first sample of each
+   * frame it was given, in order, and the most frames that it was asked about at once.
+   */
+  readonly detected: { questions: number; frames: number[]; mostAtOnce: number };
   /** For each keep-warm request, the microphone events that came before it. */
   readonly keepWarmRequests: string[][];
   /** For each keep-warm request to a voice, the voice and the microphone events before it. */
@@ -484,6 +494,7 @@ function setUp(script: Script = {}): Beni {
       }
     },
     microphone: [],
+    detected: { questions: 0, frames: [], mostAtOnce: 0 },
     keepWarmRequests: [],
     voiceKeepWarmRequests: [],
     brainKeepWarmRequests: [],
@@ -615,14 +626,25 @@ function setUp(script: Script = {}): Beni {
   const output: OutputTarget =
     script.output === 'robot' ? { kind: 'robot', body } : { kind: 'mac', speaker };
   // Hears silence in a frame whose samples are all zero, and speech in any other.
+  let atOnce = 0;
   const voiceDetector: VoiceDetector = {
-    start: () => ({
-      detect: (frame) =>
-        Promise.resolve({
-          ok: true,
-          activity: frame.every((sample) => sample === 0) ? 'silence' : 'speech',
-        }),
-    }),
+    start: () => {
+      beni.detected.questions += 1;
+      const gate = beni.detected.questions === 1 ? script.voiceDetection?.firstVerdictsGate : null;
+      return {
+        detect: async (frame) => {
+          beni.detected.frames.push(frame[0] ?? 0);
+          atOnce += 1;
+          beni.detected.mostAtOnce = Math.max(beni.detected.mostAtOnce, atOnce);
+          await gate;
+          atOnce -= 1;
+          return {
+            ok: true,
+            activity: frame.every((sample) => sample === 0) ? 'silence' : 'speech',
+          };
+        },
+      };
+    },
   };
   const questions = [...(script.questions ?? [])];
   const chatReplies = [...(script.chatReplies ?? [])];
@@ -1249,6 +1271,175 @@ describe("a question's audio", () => {
       [...makeFrame(1)],
       [...makeFrame(2)],
     ]);
+  });
+});
+
+/** Frames that the scripted voice detector hears as speech, and as silence. */
+const SPEECH = makeFrame(1000);
+const SILENCE = makeFrame(0);
+
+/** As many frames of silence as asked. */
+function silence(frames: number): AudioFrame[] {
+  return Array.from({ length: frames }, () => SILENCE);
+}
+
+describe('a question that ends in silence', () => {
+  it('is answered once 0.8 s of silence follows speech, without a second press of the talk key', async () => {
+    const beni = setUp({ questions: ['Quel temps fait-il ?'] });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, SPEECH, ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.microphone).toEqual(['start', 'stop']);
+    expect(beni.played).toEqual(['Quel temps fait-il ?']);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'idle',
+    ]);
+  });
+
+  it('goes on through 24 frames of silence after speech, and ends with the 25th, which make 0.8 s', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(24));
+    await settle();
+    const beforeTheLastFrame = [...beni.microphone];
+    beni.hear(SILENCE);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beforeTheLastFrame).toEqual(['start']);
+    expect(beni.microphone).toEqual(['start', 'stop']);
+  });
+
+  it('counts the silence again from each word, as a pause in speech is no end', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(24), SPEECH, ...silence(24));
+    await settle();
+
+    expect(beni.microphone).toEqual(['start']);
+  });
+
+  it('is not ended by the silence before the first word', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...silence(100));
+    await settle();
+
+    expect(beni.microphone).toEqual(['start']);
+  });
+
+  it('still ends at once with the talk key, whatever the detector has heard', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    await beni.conversation.pushToTalk();
+
+    expect(beni.microphone).toEqual(['start', 'stop']);
+    expect(beni.transcribed).toHaveLength(1);
+  });
+
+  it('is judged from its first frame, the one that the microphone hands out as it starts', async () => {
+    const beni = setUp({ framesAtStart: [SPEECH, ...silence(25)] });
+
+    await beni.conversation.pushToTalk();
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.microphone).toEqual(['start', 'stop']);
+  });
+
+  it('has the detector hear one frame at a time, in the order that they come, however fast', async () => {
+    const beni = setUp({ framesAtStart: [makeFrame(1)] });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(2), makeFrame(3), makeFrame(4));
+    await settle();
+
+    expect(beni.detected.frames).toEqual([1, 2, 3, 4]);
+    expect(beni.detected.mostAtOnce).toBe(1);
+  });
+
+  it('starts a detection for each question, which counts its silence from nothing', async () => {
+    const beni = setUp();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(24));
+    await settle();
+
+    expect(beni.detected.questions).toBe(2);
+    expect(beni.microphone).toEqual(['start', 'stop', 'start']);
+  });
+
+  it('is not ended by what the detector still has to say of a question that the talk key ended', async () => {
+    const verdicts = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      questions: ['Première question.', 'Deuxième question.'],
+      voiceDetection: { firstVerdictsGate: verdicts.promise },
+    });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(25));
+    await beni.conversation.pushToTalk();
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    verdicts.resolve(undefined);
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'stop', 'start']);
+    expect(beni.transcribed).toHaveLength(1);
+  });
+
+  it('counts its timings from the end of the question as the detector heard it', async () => {
+    const beni = setUp({
+      durations: { stop: 40, transcription: 420, thinking: 650, synthesis: 310 },
+    });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    await settle();
+    beni.clock.advance(2000);
+    beni.hear(...silence(24));
+    await settle();
+    beni.clock.advance(800);
+    beni.hear(SILENCE);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(timingsOf(beni)?.recordingMs).toBe(2800);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(1420);
+  });
+
+  it('logs the failure of its turn as an error, as nobody is there to be told of it', async () => {
+    const transcribing = Promise.withResolvers<undefined>();
+    const beni = setUp({ transcriptionGate: transcribing.promise });
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    transcribing.reject(new Error('the transcriber broke'));
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.logs).toContainEqual({
+      level: 'error',
+      event: 'turn_failed',
+      fields: { message: 'the transcriber broke' },
+    });
   });
 });
 

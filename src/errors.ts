@@ -1,8 +1,20 @@
+import type { Logger } from './conversation/ports.ts';
+
 export function describeError(error: unknown): string {
   if (!(error instanceof Error)) {
     return String(error);
   }
   return error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message;
+}
+
+/**
+ * For the catch of work that nobody waits for, which no caller could tell of a failure: logs it as
+ * an error under the event, with its message only.
+ */
+export function makeFailureLogger(logger: Logger, event: string): (error: unknown) => void {
+  return (error) => {
+    logger.error(event, { message: describeError(error) });
+  };
 }
 
 /** What a service that ran out of time did, after its name: "did not answer within 5 s". */
