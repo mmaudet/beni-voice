@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 
 import { LOG_LEVELS, type LogLevel } from './adapters/json-logger.ts';
+import type { ConversationSettings } from './conversation/conversation.ts';
 import {
   SESSION_LANGUAGES,
   type SessionLanguage,
@@ -188,6 +189,17 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       logLevel: logLevel.value,
     },
   };
+}
+
+/**
+ * What the conversation takes of the config, for the config's session language unless the caller
+ * gives another, as the end-to-end tests do.
+ */
+export function makeConversationSettings(
+  config: Config,
+  language: SessionLanguage = config.language,
+): ConversationSettings {
+  return { language, historyExchanges: config.history.exchanges };
 }
 
 function parseTools(

@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
-import type { Config } from '../config.ts';
+import { type Config, makeConversationSettings } from '../config.ts';
 import { type BrainTools, makeChatBrain } from '../conversation/chat-brain.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
@@ -217,7 +217,7 @@ async function fetchAnsweredSession(
         },
         logger: logs.logger,
       },
-      { language, historyExchanges: config.history.exchanges },
+      makeConversationSettings(config, language),
     );
     let unasked = questions.length;
     while (unasked > 0) {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { fetchConfig } from './config.ts';
+import { fetchConfig, makeConversationSettings } from './config.ts';
 
 const SHIPPED_CONFIG = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 
@@ -335,6 +335,32 @@ describe('the history setting', () => {
       ok: false,
       errors: ['BENI_HISTORY_EXCHANGES must be a number of exchanges from 0 to 100, not "1.5"'],
     });
+  });
+});
+
+describe("the conversation's settings", () => {
+  it('are the language and the history of the config', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      language: 'en',
+      history: { exchanges: 4 },
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && makeConversationSettings(loaded.config)).toEqual({
+      language: 'en',
+      historyExchanges: 4,
+    });
+  });
+
+  it('can be for another session language than the config, as the tests need', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', language: 'en' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && makeConversationSettings(loaded.config, 'fr').language).toBe('fr');
   });
 });
 

@@ -8,7 +8,7 @@ import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { encodeWav } from '../audio/wav.ts';
-import type { Config } from '../config.ts';
+import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
@@ -109,7 +109,7 @@ describe.each(QUESTIONS)(
             },
             logger: logs.logger,
           },
-          { language, historyExchanges: config.history.exchanges },
+          makeConversationSettings(config, language),
         );
 
         await conversation.pushToTalk();
@@ -162,7 +162,7 @@ describe('a turn of silence in a French session, through the real transcription 
           },
           logger: makeCapturedLogs().logger,
         },
-        { language: 'fr', historyExchanges: config.history.exchanges },
+        makeConversationSettings(config, 'fr'),
       );
 
       await conversation.pushToTalk();

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { runProcess } from '../adapters/processes.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
+import { makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
@@ -86,7 +87,7 @@ describe('questions asked after a pause', () => {
             },
             logger: { info: () => undefined, warn: () => undefined },
           },
-          { language: 'fr', historyExchanges: config.history.exchanges },
+          makeConversationSettings(config, 'fr'),
         );
 
         for (const question of QUESTIONS) {

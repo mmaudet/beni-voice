@@ -38,6 +38,7 @@ import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
 import {
   fetchConfig,
+  makeConversationSettings,
   type OutputSettings,
   type VoiceProviderName,
   type VoiceSettings,
@@ -179,7 +180,7 @@ async function main(): Promise<number> {
       display,
       logger,
     },
-    { language: config.language, historyExchanges: config.history.exchanges },
+    makeConversationSettings(config),
   );
 
   // The daemon fetches the audio of what Beni says from this endpoint, served by the conversation.
