@@ -1,8 +1,36 @@
 import { describe, expect, it } from 'vitest';
 
-import { fetchKeychainSecret, type KeychainItem, type RunCommand } from './keychain.ts';
+import {
+  describeAddCommand,
+  fetchKeychainSecret,
+  GRADIUM_API_KEY_ITEM,
+  type KeychainItem,
+  LLM_API_KEY_ITEM,
+  makeKeychainItem,
+  type RunCommand,
+} from './keychain.ts';
 
 const ITEM: KeychainItem = { service: 'beni-voice', account: 'ai.linagora.com' };
+
+describe('the Keychain items of the keys', () => {
+  it('keep each key in the service of beni-voice, under the account of the host that takes it', () => {
+    expect(LLM_API_KEY_ITEM).toEqual({ service: 'beni-voice', account: 'ai.linagora.com' });
+    expect(GRADIUM_API_KEY_ITEM).toEqual({ service: 'beni-voice', account: 'gradium.ai' });
+  });
+
+  it('are made for any other host in the same service', () => {
+    expect(makeKeychainItem('open-meteo.com')).toEqual({
+      service: 'beni-voice',
+      account: 'open-meteo.com',
+    });
+  });
+
+  it('are stored with a command that prompts for the key', () => {
+    expect(describeAddCommand(LLM_API_KEY_ITEM)).toBe(
+      'security add-generic-password -U -s beni-voice -a ai.linagora.com -w',
+    );
+  });
+});
 
 describe('reading a secret from the Keychain', () => {
   it('asks the security command for the password alone, without its line break', async () => {
