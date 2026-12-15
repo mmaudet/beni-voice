@@ -1,8 +1,8 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +34,7 @@ import type {
 } from '../conversation/ports.ts';
 import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
 import { computeTextLength, SPOKEN_LIMITS } from '../conversation/spoken-answer.ts';
+import { isRecord } from '../json.ts';
 
 // What the end-to-end tests share.
 
@@ -153,6 +154,27 @@ export function startFakeTranscription(question: string): Promise<FakeHttpServer
 /** A private temporary folder for one test, which the test removes. */
 export function makeTestTempDir(): string {
   return mkdtempSync(join(tmpdir(), TEST_TEMP_DIR_PREFIX));
+}
+
+/**
+ * The PATH without the folders that hold the command, for a process that must not find it: nothing
+ * on the machine moves. What else those folders hold is out of its reach too. The empty entries go
+ * as well, as they stand for the current folder, which may hold the command.
+ */
+export function makePathWithout(command: string, path: string = process.env.PATH ?? ''): string {
+  return path
+    .split(delimiter)
+    .filter((folder) => folder !== '' && !isRunnableFile(join(folder, command)))
+    .join(delimiter);
+}
+
+function isRunnableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -305,6 +327,7 @@ export class BeniVoiceProcess {
   readonly #showsTwakeData: boolean;
   #stdout = '';
   #stderr = '';
+  #output = '';
   #hasExited = false;
 
   constructor(env: Readonly<Record<string, string>> = {}, options: BeniVoiceOptions = {}) {
@@ -324,9 +347,11 @@ export class BeniVoiceProcess {
     });
     this.#cli.stdout.on('data', (chunk: Buffer) => {
       this.#stdout += chunk.toString();
+      this.#output += chunk.toString();
     });
     this.#cli.stderr.on('data', (chunk: Buffer) => {
       this.#stderr += chunk.toString();
+      this.#output += chunk.toString();
     });
     this.exited = new Promise((resolve) => {
       this.#cli.on('close', (code) => {
@@ -342,6 +367,16 @@ export class BeniVoiceProcess {
 
   get stderr(): string {
     return this.#stderr;
+  }
+
+  /**
+   * What it wrote on stdout and on stderr, as one text, in the order in which the chunks arrived.
+   * The two pipes keep no order between them, but each is read as soon as it holds data, and on the
+   * Mac the chunks of lines that are written one after the other arrive in that order, as a
+   * terminal would show them.
+   */
+  get output(): string {
+    return this.#output;
   }
 
   /** Writing to its stdin cannot fail while it runs, so there is nothing to return. */
@@ -517,6 +552,26 @@ export function findChildPids(parentPid: number, name: string): number[] {
 
 export function occurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
+}
+
+/** Whether the text holds the first phrase, and the second after it. */
+export function hasInOrder(text: string, first: string, second: string): boolean {
+  const at = text.indexOf(first);
+  return at !== -1 && text.includes(second, at + first.length);
+}
+
+/**
+ * The log records on stderr, one JSON object a line. The plain lines that beni-voice writes for the
+ * presenter, such as the warning about a source, are not records.
+ */
+export function parseLogRecords(stderr: string): Record<string, unknown>[] {
+  return stderr.split('\n').flatMap((line) => {
+    if (!line.startsWith('{')) {
+      return [];
+    }
+    const record: unknown = JSON.parse(line);
+    return isRecord(record) ? [record] : [];
+  });
 }
 
 /** A letter or a digit, in any script: what words are made of. */
