@@ -151,8 +151,8 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
     persona: {
       fr: {
         lines: [
-          'Pour les mentions dans le chat, utilisez get_mentions, et dites dans une même phrase combien il y en a, qui a mentionné la personne en dernier, dans quel salon et à quel propos, en quelques mots, comme dans « On vous a mentionné trois fois ; la dernière fois, c’est Paul, dans le salon Produit, à propos de la démo. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
-          'Pour ses messages non lus dans le chat, dites dans une même phrase combien il y en a, le salon et l’auteur du plus récent, comme dans « Vous avez douze messages non lus ; le dernier vient de Sophie, dans le salon Support. » Ne citez les autres salons que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+          'Pour les mentions dans le chat, utilisez get_mentions, et commencez par qui a mentionné la personne en dernier, dans quel salon et à quel propos, en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « La dernière fois, c’est Paul, dans le salon Produit, à propos de la démo ; on vous a mentionné trois fois. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+          'Pour ses messages non lus dans le chat, commencez par l’auteur et le salon du plus récent, puis dites combien il y en a, dans une même phrase, comme dans « Le dernier vient de Sophie, dans le salon Support ; vous avez douze messages non lus. » Ne résumez pas ce qu’ils disent. Ne citez les autres salons que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
         ],
         reads: 'ses messages du chat',
         about: 'le chat',
@@ -161,8 +161,8 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
       },
       en: {
         lines: [
-          'For chat mentions, use get_mentions, and say in one sentence how many there are, who mentioned the person last, in which room and about what, in a few words, as in “You were mentioned three times; the last time was Paul, in the Product room, about the demo.” Mention the others only by name, if they fit in your three short sentences.',
-          'For their unread chat messages, say in one sentence how many there are, and the room and author of the latest one, as in “You have twelve unread messages; the latest is from Sophie, in the Support room.” Mention the other rooms only by name, if they fit in your three short sentences.',
+          'For chat mentions, use get_mentions, and start with who mentioned the person last, in which room and about what, in a few words, then say how many there are, in one sentence, as in “The last time was Paul, in the Product room, about the demo; you were mentioned three times.” Mention the others only by name, if they fit in your three short sentences.',
+          'For their unread chat messages, start with the author and the room of the latest one, then say how many there are, in one sentence, as in “The latest is from Sophie, in the Support room; you have twelve unread messages.” Do not sum up what they say. Mention the other rooms only by name, if they fit in your three short sentences.',
         ],
         reads: 'chat messages',
         pronoun: 'them',
