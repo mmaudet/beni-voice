@@ -10,6 +10,12 @@ import { closeToolServers, startToolServer, tryToStartToolServer } from './test-
 
 const FAKE_SERVER = fileURLToPath(new URL('fake-mcp-server.ts', import.meta.url));
 
+/**
+ * A start limit that leaves a silent fake the time to say that it listens before the limit: Node
+ * takes well over 200 ms to start it on a loaded Mac, so a limit of 200 ms gave no line to quote.
+ */
+const SILENT_START_LIMIT_MS = 2_000;
+
 afterEach(closeToolServers);
 
 /** Tries to start the fake server with these arguments, and the given settings over the defaults. */
@@ -147,11 +153,11 @@ describe('an MCP tool server', () => {
   });
 
   it('gives up on a server that does not start in time', async () => {
-    const start = await tryToStartTheFake(['--silent'], { startTimeoutMs: 200 });
+    const start = await tryToStartTheFake(['--silent'], { startTimeoutMs: SILENT_START_LIMIT_MS });
 
     expect(start).toEqual({
       ok: false,
-      error: 'it did not answer within 0.2 s. It said: fake-dav is listening on stdio',
+      error: 'it did not answer within 2 s. It said: fake-dav is listening on stdio',
     });
   });
 });
