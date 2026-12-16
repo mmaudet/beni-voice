@@ -16,6 +16,7 @@ from beni_wake_word.clips import (
     count_letters,
     is_plausible,
     keep_plausible,
+    made_rows,
     manifest_path,
     read_manifest,
     speech_is_plausible,
@@ -168,6 +169,30 @@ class ManifestTest(unittest.TestCase):
             handle.write('{"id": "train_pos_00002", "set_na')
 
         self.assertEqual(list(read_manifest(manifest)), [row().id])
+
+    def test_the_made_clips_of_a_plan_come_in_its_order_without_those_of_another_plan(self) -> None:
+        def planned(clip_id: str) -> Job:
+            return Job(
+                id=clip_id,
+                set_name="train_pos",
+                voice=Voice("say", "fr", "Thomas"),
+                parts=(Part("Hé Beni"),),
+                gaps_ms=(),
+                phrase=(0, 0),
+                phrase_text="Hé Beni",
+                lead_ms=0,
+                trail_ms=0,
+                text="Hé Beni",
+                pacing="normal",
+            )
+
+        first, second, other = row(id="a"), row(id="b"), row(id="from-another-plan")
+        for made in (second, other, first):
+            append_row(manifest_path(self.folder, "train_pos"), made)
+
+        rows = made_rows(self.folder, "train_pos", [planned("a"), planned("b"), planned("c")])
+
+        self.assertEqual(rows, [first, second])
 
 
 if __name__ == "__main__":

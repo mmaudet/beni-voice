@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -125,3 +125,9 @@ def read_manifest(manifest: Path) -> dict[str, ClipRow]:
                 continue
             rows[row.id] = row
     return rows
+
+
+def made_rows(work_dir: Path, set_name: SetName, jobs: Sequence[Job]) -> list[ClipRow]:
+    """The made clips of a set that the plan asks for, in the order of the plan."""
+    manifest = read_manifest(manifest_path(work_dir, set_name))
+    return [manifest[job.id] for job in jobs if job.id in manifest]
