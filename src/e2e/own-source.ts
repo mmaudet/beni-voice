@@ -45,12 +45,12 @@ export interface OwnSourceSkip {
 
 /**
  * Starts the server of a source with its key from the Keychain, for a session in French. Without
- * the key, the tests are skipped, and the notice that says so, which is also written to stderr,
- * gives the command that adds it. A server that does not start otherwise is an error.
+ * the key, the tests are skipped, before the language model's key is read, so that they need no
+ * other key to be skipped. The notice that says so, which is also written to stderr, gives the
+ * command that adds it. A server that does not start otherwise is an error.
  */
 export async function prepareOwnSource(source: Source): Promise<OwnSourceSetup | OwnSourceSkip> {
   const config = await fetchTestConfig();
-  const apiKey = await fetchLlmKey();
   const started = await startSourceServers([source], {
     callTimeoutMs: config.tools.timeoutMs,
     language: 'fr',
@@ -71,7 +71,12 @@ export async function prepareOwnSource(source: Source): Promise<OwnSourceSetup |
       `these tests need the ${source.displayName} server: ${failure?.reason ?? 'it did not start'}`,
     );
   }
-  return { ok: true, config, apiKey, server };
+  try {
+    return { ok: true, config, apiKey: await fetchLlmKey(), server };
+  } catch (error: unknown) {
+    await server.close();
+    throw error;
+  }
 }
 
 /** What the tests need, or their skip, which carries the notice that says why. */
