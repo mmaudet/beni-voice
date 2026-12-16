@@ -155,6 +155,7 @@ describe('what the startup warns of in the sources', () => {
         [SOURCES.mail, makeServer(SOURCES.mail)],
         [SOURCES.chat, makeServer(SOURCES.chat)],
         [SOURCES.weather, makeServer(SOURCES.weather)],
+        [SOURCES.web, makeServer(SOURCES.web)],
       ],
     });
 
@@ -228,6 +229,26 @@ describe('what the startup warns of in the sources', () => {
     ]);
   });
 
+  it("names the web when Staan's key could not be read, and the command that adds it", () => {
+    const reason =
+      'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.';
+    const item = { service: 'beni-voice', account: 'staan.ai' };
+    const servers = makeSourceServers({
+      failures: [[SOURCES.web, { kind: 'key', item, reason }]],
+    });
+
+    expect(findSourceWarnings(servers)).toEqual([
+      {
+        line:
+          `Staan is off, as its key could not be read from the Keychain: ${reason} ` +
+          'Add it with this command, which prompts for the key: ' +
+          'security add-generic-password -U -s beni-voice -a staan.ai -w',
+        event: 'source_unavailable',
+        fields: { source: 'web', reason },
+      },
+    ]);
+  });
+
   it('gives no Twake login for a source that does not read Twake', () => {
     const reason = 'Connection closed. It said: Cannot find module';
     const servers = makeSourceServers({ failures: [[SOURCES.weather, reason]] });
@@ -274,6 +295,7 @@ describe('what the startup warns of in the sources', () => {
   it('names each source that did not start, in the order of the sources', () => {
     const servers = makeSourceServers({
       failures: [
+        [SOURCES.web, 'Connection closed.'],
         [SOURCES.weather, 'Connection closed.'],
         [SOURCES.chat, 'mcp-twake-ai is not installed'],
         [SOURCES.calendar, 'mcp-twake-ai is not installed'],
@@ -286,6 +308,7 @@ describe('what the startup warns of in the sources', () => {
       'mail',
       'chat',
       'weather',
+      'web',
     ]);
   });
 

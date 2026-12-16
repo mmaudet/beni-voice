@@ -17,6 +17,8 @@ const FAKE_KEY = 'fake-open-meteo-key';
 
 const WEATHER_ITEM: KeychainItem = { service: 'beni-voice', account: 'open-meteo.com' };
 
+const STAAN_ITEM: KeychainItem = { service: 'beni-voice', account: 'staan.ai' };
+
 afterEach(closeToolServers);
 
 /** A source of Twake whose server starts with this command, in place of the launcher. */
@@ -27,6 +29,11 @@ function makeSourceStartedBy(source: Source, command: string, args: readonly str
 /** The weather source, whose server is this script of src/servers in place of its own. */
 function makeWeatherRunning(script: string): Source {
   return { ...SOURCES.weather, launch: { kind: 'own', script, keyAccount: 'open-meteo.com' } };
+}
+
+/** The web source, whose server is this script of src/servers in place of its own. */
+function makeWebRunning(script: string): Source {
+  return { ...SOURCES.web, launch: { kind: 'own', script, keyAccount: 'staan.ai' } };
 }
 
 /** Settings for sources that need no key: a key that is asked for is a mistake. */
@@ -182,6 +189,48 @@ describe('the servers of the sources', () => {
 
     expect(servers.started.get(SOURCES.weather)?.tools).toMatchObject([
       { name: 'get_weather', readOnly: true },
+    ]);
+  });
+
+  it("start the web with Staan's key from the Keychain, and tell its server its own limit of 10 s", async () => {
+    const web = makeWebRunning(FAKE_SCRIPT);
+    const asked: KeychainItem[] = [];
+    const fetchKey = (item: KeychainItem): Promise<KeychainSecret> => {
+      asked.push(item);
+      return Promise.resolve({ ok: true, secret: FAKE_KEY });
+    };
+
+    const servers = await startSourceServers([web], {
+      callTimeoutMs: 4_000,
+      language: 'fr',
+      fetchKey,
+    });
+    keepToolServers(servers.started.values());
+    const server = servers.started.get(web);
+
+    expect(asked).toEqual([STAAN_ITEM]);
+    expect(await server?.callTool('reads_the_environment', { name: API_KEY_ENV })).toEqual({
+      ok: true,
+      content: FAKE_KEY,
+    });
+    expect(await server?.callTool('reads_the_environment', { name: TOOL_TIMEOUT_ENV })).toEqual({
+      ok: true,
+      content: '10000',
+    });
+  });
+
+  it('start the script of the web server, which lists its tool as only reading', async () => {
+    const fetchKey = (): Promise<KeychainSecret> => Promise.resolve({ ok: true, secret: FAKE_KEY });
+
+    const servers = await startSourceServers([SOURCES.web], {
+      callTimeoutMs: 5_000,
+      language: 'en',
+      fetchKey,
+    });
+    keepToolServers(servers.started.values());
+
+    expect(servers.started.get(SOURCES.web)?.tools).toMatchObject([
+      { name: 'search_web', readOnly: true },
     ]);
   });
 
