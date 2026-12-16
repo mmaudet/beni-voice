@@ -239,10 +239,16 @@ describe('the place setting', () => {
 });
 
 describe('the sources setting', () => {
-  it('is the calendar, the mail, the chat and the weather, in the shipped config', async () => {
+  it('is the calendar, the mail, the chat, the weather and the web, in the shipped config', async () => {
     const loaded = await fetchConfig(SHIPPED_CONFIG, {});
 
-    expect(loaded.ok && loaded.config.sources).toEqual(['calendar', 'mail', 'chat', 'weather']);
+    expect(loaded.ok && loaded.config.sources).toEqual([
+      'calendar',
+      'mail',
+      'chat',
+      'weather',
+      'web',
+    ]);
   });
 
   it('is overridden by the environment, with names separated by commas', async () => {
@@ -269,6 +275,16 @@ describe('the sources setting', () => {
 
     expect(fromTheFile.ok && fromTheFile.config.sources).toEqual(['weather']);
     expect(fromTheEnvironment.ok && fromTheEnvironment.config.sources).toEqual(['chat', 'weather']);
+  });
+
+  it('can name the web, from the file and from the environment', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', sources: ['web'] });
+
+    const fromTheFile = await fetchConfig(path, {});
+    const fromTheEnvironment = await fetchConfig(path, { BENI_SOURCES: 'weather, web' });
+
+    expect(fromTheFile.ok && fromTheFile.config.sources).toEqual(['web']);
+    expect(fromTheEnvironment.ok && fromTheEnvironment.config.sources).toEqual(['weather', 'web']);
   });
 
   it('can be none, so that Beni reads nothing', async () => {
@@ -298,7 +314,7 @@ describe('the sources setting', () => {
       ok: false,
       errors: [
         '"sources" in beni-voice.config.json must be a list of sources among "calendar", "mail", ' +
-          `"chat" and "weather", each once, not ${JSON.stringify(sources)}`,
+          `"chat", "weather" and "web", each once, not ${JSON.stringify(sources)}`,
       ],
     });
   });
@@ -311,8 +327,8 @@ describe('the sources setting', () => {
     expect(loaded).toEqual({
       ok: false,
       errors: [
-        'BENI_SOURCES must be a list of sources among "calendar", "mail", "chat" and "weather", ' +
-          'each once, not "calendar,contacts"',
+        'BENI_SOURCES must be a list of sources among "calendar", "mail", "chat", "weather" and ' +
+          '"web", each once, not "calendar,contacts"',
       ],
     });
   });

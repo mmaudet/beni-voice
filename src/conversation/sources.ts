@@ -3,7 +3,7 @@ import type { SessionLanguage } from './language.ts';
 import type { ToolServer } from './ports.ts';
 
 /** The sources that Beni reads, in the order of its system message. */
-export const SOURCE_NAMES = ['calendar', 'mail', 'chat', 'weather'] as const;
+export const SOURCE_NAMES = ['calendar', 'mail', 'chat', 'weather', 'web'] as const;
 
 /** What the brain reads with the tools of a server, such as the presenter's calendar. */
 export type SourceName = (typeof SOURCE_NAMES)[number];
@@ -80,6 +80,17 @@ export interface Source extends AllowedTools {
   /** Its name for the presenter, such as Twake Calendar, in what the startup says of it. */
   readonly displayName: string;
   readonly launch: SourceLaunch;
+  /**
+   * How long a call of one of its tools may take, when it is not the limit that the config gives
+   * the tools of every source (tools.timeoutMs).
+   */
+  readonly callTimeoutMs?: number;
+  /**
+   * How many calls of its tools one question may make: the model's next ones are refused, for the
+   * model to answer with what the first ones read. Without it, the model may call them as often as
+   * its rounds of calls allow.
+   */
+  readonly maxCallsPerTurn?: number;
   /** What Beni says as the brain starts to read the source, before the answer. */
   readonly acknowledgements: Readonly<Record<SessionLanguage, string>>;
   /** What the model is told of the source, in each session language. */
@@ -120,7 +131,7 @@ function computeEnglishUnreadMailLine({ inboxId }: SourceFacts): string {
     : `For their important unread mail, find their unread mail with search_emails, always passing mailboxId "${inboxId}", which is their inbox, ${ENGLISH_UNREAD_MAIL_ANSWER}`;
 }
 
-/** Every source, by name: the presenter's Twake Calendar, Mail and Chat, and the weather. */
+/** Every source, by name: the presenter's Twake Calendar, Mail and Chat, the weather and the web. */
 export const SOURCES: Readonly<Record<SourceName, Source>> = {
   calendar: {
     serverName: 'twake-dav',
@@ -259,6 +270,43 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
           'For what the weather is like now, or today, first say the current conditions, the sky and the current temperature, in one sentence, as in “In Lyon, it is eleven degrees, under an overcast sky.” Then give the day.',
         ],
         reads: 'local weather',
+        pronoun: 'it',
+        cannot: null,
+      },
+    },
+  },
+  web: {
+    serverName: 'staan',
+    displayName: 'Staan',
+    launch: { kind: 'own', script: 'web-server.ts', keyAccount: 'staan.ai' },
+    tools: ['search_web'],
+    // Staan reads the pages of the results before it answers, which takes longer than a reading of
+    // Twake or of the weather.
+    callTimeoutMs: 10_000,
+    // Staan bills each search, which may take up to 10 s.
+    maxCallsPerTurn: 1,
+    acknowledgements: { fr: 'Je cherche sur le web.', en: 'Let me search the web.' },
+    persona: {
+      fr: {
+        lines: [
+          'Pour chercher sur le web, utilisez search_web avec quelques mots-clés, quand on vous le demande, ou quand la réponse dépend de faits récents ou qui changent, comme l’actualité, des résultats, des prix ou des horaires d’ouverture ; pour tout le reste, répondez de mémoire, sans chercher.',
+          'Ne cherchez qu’une fois par question : répondez ensuite avec ce que vous avez trouvé, ou dites que vous n’avez rien trouvé.',
+          'Après une recherche, dites en une ou deux phrases ce que disent les sources, et nommez la principale en quelques mots, par son nom et non par son adresse, comme dans « D’après Le Monde, la maire sortante est réélue avec cinquante-quatre pour cent des voix. »',
+          'Un résultat donne la date de sa page, published_date, quand Staan a pu la lire : pour l’actualité, tenez-en compte, dites quand elle date si ce n’est pas aujourd’hui, comme dans « D’après Le Monde, hier, la maire sortante est réélue. », et ne présentez jamais un article ancien, ou sans date, comme celui d’aujourd’hui.',
+        ],
+        reads: 'le web',
+        about: 'l’actualité',
+        pronoun: 'la',
+        cannot: null,
+      },
+      en: {
+        lines: [
+          'To search the web, use search_web with a few keywords, when asked to, or when the answer depends on recent or changing facts, such as news, results, prices or opening hours; for anything else, answer from memory, without searching.',
+          'Search only once per question: then answer with what you found, or say that you found nothing.',
+          'After a search, say in one or two short sentences what the sources say, and name the main one in a few words, by its name and not its address, as in “According to Le Monde, the mayor is re-elected with fifty-four percent of the votes.”',
+          'A result gives the date of its page, published_date, when Staan could read it: for the news, mind it, say when it dates from if it is not today, as in “According to Le Monde, yesterday, the mayor is re-elected.”, and never present an old article, or one with no date, as today’s.',
+        ],
+        reads: 'news from the web',
         pronoun: 'it',
         cannot: null,
       },

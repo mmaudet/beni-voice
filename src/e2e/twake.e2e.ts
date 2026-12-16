@@ -82,10 +82,12 @@ beforeAll(async () => {
   const [forBeni, forTests] = await Promise.all([
     startSourceServers(TWAKE_SOURCES, {
       callTimeoutMs: config.tools.timeoutMs,
+      language: 'fr',
       fetchKey: fetchTestSecret,
     }),
     startSourceServers(TWAKE_SOURCES, {
       callTimeoutMs: READ_TIMEOUT_MS,
+      language: 'fr',
       fetchKey: fetchTestSecret,
     }),
   ]);

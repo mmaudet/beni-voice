@@ -1,5 +1,5 @@
 import { OpenMeteo } from './open-meteo.ts';
-import { serveTools } from './serve-tools.ts';
+import { serveToolsWithSettings } from './serve-with-settings.ts';
 import { readWeatherSettings } from './weather-settings.ts';
 import { makeWeatherTool } from './weather-tool.ts';
 
@@ -7,12 +7,8 @@ import { makeWeatherTool } from './weather-tool.ts';
 // import. It reads its API key and the limit of its calls from the environment, where beni-voice
 // puts them.
 
-const settings = readWeatherSettings(process.env);
-if (!settings.ok) {
-  process.stderr.write(`${settings.error}\n`);
-  process.exit(1);
-}
-
-serveTools({ name: 'beni-voice-weather', version: '0.1.0' }, [
-  makeWeatherTool(new OpenMeteo(settings.value), settings.value.deadlineMs),
-]);
+serveToolsWithSettings(
+  { name: 'beni-voice-weather', version: '0.1.0' },
+  readWeatherSettings(process.env),
+  (settings) => [makeWeatherTool(new OpenMeteo(settings), settings.deadlineMs)],
+);

@@ -78,8 +78,9 @@ type CallPlan =
  * A brain that answers with a chat model, in Beni's persona and the session's language. The
  * persona tells the model of the sources whose servers the brain is given, and of those only, and
  * a line above it tells the date, the time and the default city, as the clock shows them with each
- * question. The model may call the allowed tools for a few rounds; then it must answer with what
- * it has read. When Twake Chat's get_mentions is offered, the brain keeps it warm.
+ * question. The model may call the allowed tools for a few rounds, as often as each source allows
+ * for a question; then it must answer with what it has read. When Twake Chat's get_mentions is
+ * offered, the brain keeps it warm.
  */
 export function makeChatBrain(
   model: ChatModel,
@@ -120,6 +121,7 @@ export function makeChatBrain(
       const modelCalls: ModelCall[] = [];
       const fail = (error: string): Answer => ({ ok: false, error, toolUses, modelCalls });
       let hasRead = false;
+      const callsRun = new Map<SourceName, number>();
       for (let round = 1; ; round += 1) {
         const mayCallTools = round <= tools.maxRounds;
         // Without reasoning, the model often answers a question about Twake from memory instead of
@@ -152,10 +154,14 @@ export function makeChatBrain(
           if (options.signal?.aborted === true) {
             return fail('the answer was cancelled');
           }
-          const plan = computeCallPlan(offered, call);
-          if (plan.runs && !hasRead) {
-            hasRead = true;
-            options.onFirstRead?.(plan.target.source);
+          const plan = computeCallPlan(offered, call, callsRun);
+          if (plan.runs) {
+            const { source } = plan.target;
+            callsRun.set(source, (callsRun.get(source) ?? 0) + 1);
+            if (!hasRead) {
+              hasRead = true;
+              options.onFirstRead?.(source);
+            }
           }
           const started = clock.now();
           const report = plan.runs ? await runCall(plan.target, plan.args) : plan.report;
@@ -197,8 +203,16 @@ export function computeOfferedName(serverName: string, toolName: string): string
   return `${serverName}__${toolName}`;
 }
 
-/** A call of the model runs only when it is of a tool offered to it, with arguments that parse. */
-function computeCallPlan(offered: ReadonlyMap<string, OfferedTool>, call: ToolCall): CallPlan {
+/**
+ * A call of the model runs only when it is of a tool offered to it, with arguments that parse, and
+ * when its source has not been called as often as it allows for the question: callsRun counts the
+ * calls that the turn has run, by source.
+ */
+function computeCallPlan(
+  offered: ReadonlyMap<string, OfferedTool>,
+  call: ToolCall,
+  callsRun: ReadonlyMap<SourceName, number>,
+): CallPlan {
   const target = offered.get(call.name);
   if (target === undefined) {
     return makeRefusal(`${call.name} is not one of the tools offered to you`);
@@ -207,14 +221,25 @@ function computeCallPlan(offered: ReadonlyMap<string, OfferedTool>, call: ToolCa
   if (args === null) {
     return makeRefusal(`the arguments of ${call.name} are not a JSON object`);
   }
+  const { displayName, maxCallsPerTurn } = SOURCES[target.source];
+  if (maxCallsPerTurn !== undefined && (callsRun.get(target.source) ?? 0) >= maxCallsPerTurn) {
+    const times = maxCallsPerTurn === 1 ? 'once' : `${String(maxCallsPerTurn)} times`;
+    return makeRefusal(
+      `${displayName} was already called ${times} for this question, the most that is allowed for it`,
+      'Answer from what it gave, or say that nothing was found.',
+    );
+  }
   return { runs: true, target, args };
 }
 
-/** A call that is not run, with the reason the model reads back. */
-function makeRefusal(reason: string): CallPlan {
+/** A call that is not run, with the reason the model reads back, and what it should do instead. */
+function makeRefusal(reason: string, instead = ''): CallPlan {
   return {
     runs: false,
-    report: { outcome: 'refused', content: `Error: ${reason}, so it was not run.` },
+    report: {
+      outcome: 'refused',
+      content: `Error: ${reason}, so it was not run.${instead === '' ? '' : ` ${instead}`}`,
+    },
   };
 }
 

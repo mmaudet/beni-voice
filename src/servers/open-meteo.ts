@@ -1,4 +1,4 @@
-import { fetchServiceAnswer, isSuccess, makeServiceUrl } from '../http.ts';
+import { makeServiceUrl } from '../http.ts';
 import {
   CURRENT_VARIABLES,
   DAILY_VARIABLES,
@@ -7,6 +7,7 @@ import {
   readForecast,
   readPlace,
 } from './open-meteo-answers.ts';
+import { type CallLimits, fetchServiceJson, type Reading } from './service-reading.ts';
 
 /** The host of Open-Meteo's commercial forecast, which takes the key. Its free API does not. */
 export const COMMERCIAL_FORECAST_URL = 'https://customer-api.open-meteo.com';
@@ -16,18 +17,6 @@ export const COMMERCIAL_FORECAST_URL = 'https://customer-api.open-meteo.com';
  * customer-. The free API is for non-commercial use only.
  */
 export const COMMERCIAL_GEOCODING_URL = 'https://customer-geocoding-api.open-meteo.com';
-
-/** What reading from Open-Meteo gave: a value, or why there is none, for the model to read. */
-export type Reading<T> =
-  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
-
-/** What one call of the tool holds all of its requests to. */
-export interface CallLimits {
-  /** Aborts when the client gives up on the call. */
-  readonly signal: AbortSignal;
-  /** When the call must be over, as performance.now() tells it. */
-  readonly endsAt: number;
-}
 
 /** One of Open-Meteo's hosts: what a failure calls it, and where it is. */
 interface Host {
@@ -99,11 +88,8 @@ export class OpenMeteo {
       : { ok: true, value: forecast };
   }
 
-  /**
-   * Asks one of the hosts, with the key, and reads its JSON answer. An error status is told without
-   * what the host said with it, which may echo the key.
-   */
-  async #fetchJson(
+  /** Asks one of the hosts, with the key, and reads its JSON answer. */
+  #fetchJson(
     host: Host,
     path: string,
     query: Readonly<Record<string, string>>,
@@ -111,23 +97,6 @@ export class OpenMeteo {
   ): Promise<Reading<unknown>> {
     const url = makeServiceUrl(host.url, path);
     url.search = new URLSearchParams({ ...query, apikey: this.#apiKey }).toString();
-    const answer = await fetchServiceAnswer(
-      url,
-      { method: 'GET' },
-      {
-        signal: limits.signal,
-        timeoutMs: Math.max(0, Math.ceil(limits.endsAt - performance.now())),
-        service: host.name,
-      },
-    );
-    if (!answer.ok) {
-      return answer;
-    }
-    if (!isSuccess(answer.status)) {
-      return { ok: false, error: `${host.name} answered HTTP ${String(answer.status)}.` };
-    }
-    return answer.body === null
-      ? { ok: false, error: `${host.name} did not answer with JSON.` }
-      : { ok: true, value: answer.body };
+    return fetchServiceJson(url, { method: 'GET' }, host.name, limits);
   }
 }

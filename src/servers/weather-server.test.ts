@@ -1,13 +1,9 @@
-import type { Stream } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
-import { Client } from '@modelcontextprotocol/client';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   closeFakeHttpServers,
-  type FakeAnswer,
   type FakeHttpServer,
   startFakeHttpServer,
 } from '../adapters/fake-http-server.ts';
@@ -17,8 +13,8 @@ import {
   startToolServer,
   tryToStartToolServer,
 } from '../adapters/test-tool-servers.ts';
-import type { ToolResult } from '../conversation/ports.ts';
 import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
+import { callToolAndHearAll, makeSlowAnswer, readReport, readRequest } from './test-tool-calls.ts';
 import { FORECAST_URL_ENV, GEOCODING_URL_ENV } from './weather-settings.ts';
 
 const WEATHER_SERVER = fileURLToPath(new URL('weather-server.ts', import.meta.url));
@@ -89,79 +85,22 @@ async function startTheServer(
   return { server, geocoding, forecast };
 }
 
-/** What the tool returned to the model, which is JSON when it read the weather. */
-function readReport(result: ToolResult): unknown {
-  if (!result.ok) {
-    throw new Error(`the call failed: ${result.error}`);
-  }
-  const report: unknown = JSON.parse(result.content);
-  return report;
-}
-
 /** The query of the only request that a fake server received. */
-function readQuery(fake: FakeHttpServer): Record<string, string> {
-  const [request, ...others] = fake.requests;
-  if (request === undefined || others.length > 0) {
-    throw new Error(`expected one request, got ${String(fake.requests.length)}`);
-  }
-  const { searchParams } = new URL(request.route.replace(/^GET /, ''), 'http://localhost');
-  return Object.fromEntries(searchParams);
-}
-
-/** What a stream says until it ends. */
-function collectText(stream: Stream | null): Promise<string> {
-  return new Promise((resolve) => {
-    if (stream === null) {
-      resolve('');
-      return;
-    }
-    let text = '';
-    stream.on('data', (chunk: Buffer) => {
-      text += chunk.toString('utf8');
-    });
-    stream.on('end', () => {
-      resolve(text);
-    });
-  });
+function readQuery(fake: FakeHttpServer): Readonly<Record<string, string>> {
+  return readRequest(fake).query;
 }
 
 /**
  * Starts the weather server against this host for both of Open-Meteo's, asks it for the weather of
- * Lyon, and returns all that it said: its answer on stdout and what it wrote on stderr. It uses a
- * client of its own, as beni-voice's keeps the server's stderr only while the server starts.
+ * Lyon, and returns all that it said.
  */
-async function callAndHearAll(host: FakeHttpServer): Promise<string> {
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [WEATHER_SERVER],
+function callAndHearAll(host: FakeHttpServer): Promise<string> {
+  return callToolAndHearAll({
+    script: WEATHER_SERVER,
     env: { [API_KEY_ENV]: KEY, [GEOCODING_URL_ENV]: host.url, [FORECAST_URL_ENV]: host.url },
-    stderr: 'pipe',
+    tool: 'get_weather',
+    args: { place: 'Lyon' },
   });
-  const stderr = collectText(transport.stderr);
-  const client = new Client(
-    { name: 'weather-server-test', version: '0.1.0' },
-    { capabilities: {} },
-  );
-  let answer: unknown;
-  try {
-    await client.connect(transport, { timeout: 5_000 });
-    answer = await client.callTool(
-      { name: 'get_weather', arguments: { place: 'Lyon' } },
-      { timeout: 5_000 },
-    );
-  } finally {
-    await client.close();
-  }
-  return `${JSON.stringify(answer)}\n${await stderr}`;
-}
-
-/** A JSON answer that comes after this long, as a slow Open-Meteo gives it. */
-function makeSlowAnswer(body: unknown, afterMs: number): FakeAnswer {
-  return {
-    status: 200,
-    pieces: [{ afterMs, bytes: new TextEncoder().encode(JSON.stringify(body)) }],
-    contentType: 'application/json',
-  };
 }
 
 describe('the weather server', () => {

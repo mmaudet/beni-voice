@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
 
+import type { SessionLanguage } from '../conversation/language.ts';
 import type { Source, SourceLaunch } from '../conversation/sources.ts';
-import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
+import { API_KEY_ENV, LANGUAGE_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
 import { type KeychainItem, type KeychainSecret, makeKeychainItem } from './keychain.ts';
 import { startMcpToolServer, type RunningToolServer } from './mcp-tool-server.ts';
 
@@ -36,8 +37,10 @@ export interface SourceServers {
 }
 
 export interface SourceServerSettings {
-  /** How long a call of a tool may take. */
+  /** How long a call of a tool may take, unless the source of the tool has a limit of its own. */
   readonly callTimeoutMs: number;
+  /** The language of the session, which the servers of beni-voice's own are told. */
+  readonly language: SessionLanguage;
   /** Reads the key that the server of a source needs, from where it is kept. */
   readonly fetchKey: (item: KeychainItem) => Promise<KeychainSecret>;
 }
@@ -102,6 +105,8 @@ async function startSourceServer(
   settings: SourceServerSettings,
 ): Promise<SourceStart> {
   const { launch } = source;
+  // The limit that holds the wait for a call, and tells an own server when to answer by.
+  const callTimeoutMs = source.callTimeoutMs ?? settings.callTimeoutMs;
   // What an own server needs reaches it through its environment only: the arguments of a process
   // can be listed.
   let env: Readonly<Record<string, string>> = {};
@@ -111,7 +116,11 @@ async function startSourceServer(
     if (!key.ok) {
       return { ok: false, failure: { kind: 'key', item, reason: key.error } };
     }
-    env = { [API_KEY_ENV]: key.secret, [TOOL_TIMEOUT_ENV]: String(settings.callTimeoutMs) };
+    env = {
+      [API_KEY_ENV]: key.secret,
+      [TOOL_TIMEOUT_ENV]: String(callTimeoutMs),
+      [LANGUAGE_ENV]: settings.language,
+    };
   }
   const { command, args } = makeStartCommand(launch);
   const start = await startMcpToolServer({
@@ -121,7 +130,7 @@ async function startSourceServer(
     env,
     startTimeoutMs: START_TIMEOUT_MS,
     startAttempts: START_ATTEMPTS,
-    callTimeoutMs: settings.callTimeoutMs,
+    callTimeoutMs,
   });
   return start.ok ? start : { ok: false, failure: { kind: 'start', reason: start.error } };
 }
