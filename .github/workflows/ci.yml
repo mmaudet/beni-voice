@@ -1,0 +1,48 @@
+# Runs the check on each pull request to main and each push to main, with no secret. What stays
+# local, and why, is in the Checks section of README.md.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the commit that its run in progress is checking, so that run
+# stops. A run on main checks a merged commit, so a later push does not stop it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    # A macOS runner, as the tests of the voice detector speak with say and the Keychain's tests run
+    # security, which only macOS has. macos-26 is Apple silicon, as the Macs beni-voice runs on are.
+    # The label is pinned rather than macos-latest, so that the macOS under the tests changes when
+    # this line does, not when GitHub moves that label.
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          # The oldest major that engines in package.json allows, so that the check runs on it.
+          node-version: 22
+          cache: npm
+
+      - name: Install the dependencies
+        run: npm ci
+
+      - name: Fetch the voice detection model
+        run: npm run vad-model
+
+      - name: Run the check
+        run: npm run check
