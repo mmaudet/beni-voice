@@ -10,7 +10,7 @@ import {
   MICROPHONE_SAMPLE_RATE,
 } from '../audio/frames.ts';
 import { findWavPcm } from '../audio/wav.ts';
-import type { SessionLanguage } from '../conversation/language.ts';
+import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type {
   Clock,
   Logger,
@@ -24,7 +24,8 @@ import {
   type QuestionSettings,
 } from '../conversation/question-listening.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
-import { makeSayVoice } from './say-voice.ts';
+import { ensureFullStop, joinInEnglish } from '../text.ts';
+import { findMissingSayVoices, makeSayVoice, MANAGE_VOICES_PATH } from './say-voice.ts';
 import { SILERO_MODEL_PATH } from './silero-model.ts';
 import { startSileroVoiceDetector } from './silero-vad.ts';
 
@@ -40,13 +41,47 @@ const PAUSE_FRAMES = 19;
 /** The last frames of what say speaks, which hold the voice's last breath. */
 const BREATH_FRAMES = 2;
 
+/** The voices of say that speak the questions, as the README's prerequisites ask. */
+const SAY_VOICES: VoicesByLanguage = { fr: 'Thomas', en: 'Samantha' };
+
+/**
+ * Why the tests that need speech cannot run on this machine, or null when they can. They are tuned
+ * to the voices of SAY_VOICES, and say speaks with its default voice, without telling, when one is
+ * missing.
+ */
+async function findSpeechSkipReason(): Promise<string | null> {
+  const signal = new AbortController().signal;
+  const found = await findMissingSayVoices(Object.values(SAY_VOICES), signal);
+  if (!found.ok) {
+    return `say could not list its voices: ${ensureFullStop(found.error)}`;
+  }
+  if (found.missing.length === 0) {
+    return null;
+  }
+  const names = joinInEnglish(found.missing);
+  return `Missing macOS voices: ${names}. Add them in ${MANAGE_VOICES_PATH}.`;
+}
+
+// vitest shows why a test is skipped only for a single file run in a terminal, or with the verbose
+// reporter, so the reason is printed here, once, whatever the run.
+const speechSkipReason = await findSpeechSkipReason();
+const skipSpeech = speechSkipReason !== null;
+if (skipSpeech) {
+  process.stderr.write(
+    `The tests of the voice detector that need speech are skipped. ${speechSkipReason}\n`,
+  );
+}
+// The suites and the tests that need the speech of SAY_VOICES: skipped where say cannot speak it.
+const describeOrSkip = describe.skipIf(skipSpeech);
+const itOrSkip = it.skipIf(skipSpeech);
+
 let detector: VoiceDetector;
 const spoken = new Map<string, readonly AudioFrame[]>();
 // say cannot write to a pipe, so it writes each question to a file in this folder, which
 // makeSayVoice deletes as soon as it has read it: the audio stays in memory.
 const sayFolder = mkdtempSync(join(tmpdir(), 'beni-voice-vad-test-'));
 const sayVoice = makeSayVoice({
-  voices: { fr: 'Thomas', en: 'Samantha' },
+  voices: SAY_VOICES,
   tempDir: sayFolder,
   sampleRate: MICROPHONE_SAMPLE_RATE,
   signal: new AbortController().signal,
@@ -118,7 +153,7 @@ function countSpeech(activities: readonly VoiceActivity[]): number {
   return activities.filter((activity) => activity === 'speech').length;
 }
 
-describe.each(QUESTIONS)('the voice detector, on a question said in $name', ({ text }) => {
+describeOrSkip.each(QUESTIONS)('the voice detector, on a question said in $name', ({ text }) => {
   it('hears silence before it, speech in it, and silence after it', async () => {
     const speech = getSpoken(text);
 
@@ -160,7 +195,7 @@ describe.each(QUESTIONS)('the voice detector, on a question said in $name', ({ t
   });
 });
 
-describe('two detections at once', () => {
+describeOrSkip('two detections at once', () => {
   it('do not hear each other: each gives what it gives alone', async () => {
     const speech = getSpoken(QUESTIONS[0].text);
     const quietThenSpeech = [...silence(SECOND_FRAMES), ...speech];
@@ -231,7 +266,7 @@ describe('a question that the real voice detector listens to', () => {
     return ended.promise;
   }
 
-  it('ends 0.8 s after the last of its speech', async () => {
+  itOrSkip('ends 0.8 s after the last of its speech', async () => {
     const speech = getSpoken(QUESTIONS[0].text);
     const frames = [...silence(SECOND_FRAMES), ...speech, ...silence(SECOND_FRAMES)];
     const activities = await detectAll(detector.start(), frames);
@@ -249,7 +284,7 @@ describe('a question that the real voice detector listens to', () => {
     expect(ended).toEqual({ how: 'no-speech', judged: NO_SPEECH_FRAMES });
   });
 
-  it('is cut at 30 s when the speech goes on', async () => {
+  itOrSkip('is cut at 30 s when the speech goes on', async () => {
     const speech = getSpoken(QUESTIONS[0].text);
     const repeats = Math.ceil((LIMIT_FRAMES + 1) / speech.length);
 
