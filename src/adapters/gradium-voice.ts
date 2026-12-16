@@ -1,7 +1,7 @@
 import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type { SpeechPiece, VoiceProvider } from '../conversation/ports.ts';
+import { makeServiceUrl } from '../http.ts';
 import { isRecord } from '../json.ts';
-import { makeServiceUrl } from './http.ts';
 import { makeRequestSignal } from './abort-signals.ts';
 import { fetchSpeechPieces, type SpeechLimits } from './speech-stream.ts';
 

@@ -1,7 +1,7 @@
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { Transcriber, Transcription, WarmPeriod } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
-import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from './http.ts';
+import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 
 const HEALTH_TIMEOUT_MS = 2_000;
 // The service opens its warm period and answers at once.

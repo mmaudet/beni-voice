@@ -1,4 +1,4 @@
-import { describeError } from '../errors.ts';
+import { describeError } from './errors.ts';
 
 /** A service's answer, whatever its HTTP status, or why there was none. */
 export type ServiceAnswer =
