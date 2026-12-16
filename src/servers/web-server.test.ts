@@ -13,8 +13,8 @@ import {
   startToolServer,
   tryToStartToolServer,
 } from '../adapters/test-tool-servers.ts';
-import { API_KEY_ENV, LANGUAGE_ENV } from '../server-env.ts';
-import { readReport, readRequest } from './test-tool-calls.ts';
+import { API_KEY_ENV, LANGUAGE_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
+import { callToolAndHearAll, makeSlowAnswer, readReport, readRequest } from './test-tool-calls.ts';
 import { STAAN_URL_ENV } from './web-settings.ts';
 
 const WEB_SERVER = fileURLToPath(new URL('web-server.ts', import.meta.url));
@@ -86,6 +86,19 @@ async function startTheServer(extraEnv: Readonly<Record<string, string>> = {}): 
     },
   });
   return { server, staan };
+}
+
+/**
+ * Starts the web server for a session in French against this host in place of Staan's API,
+ * searches the web, and returns all that it said.
+ */
+function callAndHearAll(host: FakeHttpServer): Promise<string> {
+  return callToolAndHearAll({
+    script: WEB_SERVER,
+    env: { [API_KEY_ENV]: KEY, [LANGUAGE_ENV]: 'fr', [STAAN_URL_ENV]: `${host.url}/v2` },
+    tool: 'search_web',
+    args: { query: 'résultats élections' },
+  });
 }
 
 describe('the web server', () => {
@@ -312,5 +325,135 @@ describe('the web server', () => {
     const report = readReport(await server.callTool('search_web', { query: 'zzzzqqqq' }));
 
     expect(report).toEqual({ market: 'fr-fr', results: [] });
+  });
+
+  it('searches for a query of 400 characters, the longest that Staan takes', async () => {
+    const { server, staan } = await startTheServer();
+    const query = 'a'.repeat(400);
+
+    await server.callTool('search_web', { query });
+
+    expect(readRequest(staan).query).toMatchObject({ q: query });
+  });
+});
+
+describe('the web server, when it cannot search the web', () => {
+  // Staan does not document the status that it answers with once the credits are spent, so every
+  // error status is told, whichever it is.
+  it.each([400, 401, 402, 403, 410, 429, 500, 503])(
+    'tells the status that Staan answers with, and not what it said with it: HTTP %i',
+    async (status) => {
+      const { server, staan } = await startTheServer();
+      staan.changeAnswer({ status, body: { error: `The key ${KEY} is not accepted` } });
+
+      const result = await server.callTool('search_web', { query: 'résultats élections' });
+
+      expect(result).toEqual({
+        ok: true,
+        content: `Error: Staan answered HTTP ${String(status)}.`,
+      });
+    },
+  );
+
+  it('tells that Staan answered something other than JSON', async () => {
+    const { server, staan } = await startTheServer();
+    staan.changeAnswer({
+      status: 200,
+      bytes: new TextEncoder().encode('<html>Bad gateway</html>'),
+      contentType: 'text/html',
+    });
+
+    expect(await server.callTool('search_web', { query: 'résultats élections' })).toEqual({
+      ok: true,
+      content: 'Error: Staan did not answer with JSON.',
+    });
+  });
+
+  it.each([
+    ['nothing', {}],
+    ['no web results', { search_id: 'search-1', web: {} }],
+    ['results that are not a list', { web: { results: 'none' } }],
+  ])('tells that Staan gave no results to read, when it answers %s', async (_, body) => {
+    const { server, staan } = await startTheServer();
+    staan.changeAnswer({ status: 200, body });
+
+    expect(await server.callTool('search_web', { query: 'résultats élections' })).toEqual({
+      ok: true,
+      content: 'Error: Staan gave no results to read.',
+    });
+  });
+
+  it('tells that Staan is not there to answer', async () => {
+    const { server, staan } = await startTheServer();
+    await staan.close();
+
+    const result = await server.callTool('search_web', { query: 'résultats élections' });
+
+    expect(result.ok && result.content).toMatch(/^Error: Staan did not answer: /);
+  });
+
+  it.each([
+    ['no query', {}],
+    ['a blank query', { query: '  ' }],
+    ['a query that is not a text', { query: 42 }],
+    ['a query of 401 characters', { query: 'a'.repeat(401) }],
+  ])('refuses %s, and asks Staan nothing', async (_, args) => {
+    const { server, staan } = await startTheServer();
+
+    expect(await server.callTool('search_web', args)).toEqual({
+      ok: true,
+      content: 'Error: query must be the keywords to search for, up to 400 characters.',
+    });
+    expect(staan.requests).toEqual([]);
+  });
+
+  it('gives up on Staan before the limit of the call, so that the model reads why', async () => {
+    const { server, staan } = await startTheServer({ [TOOL_TIMEOUT_ENV]: '1000' });
+    staan.changeAnswer('no answer');
+
+    const result = await server.callTool(
+      'search_web',
+      { query: 'résultats élections' },
+      { timeoutMs: 1_000 },
+    );
+
+    expect(result.ok && result.content).toMatch(/^Error: Staan did not answer: /);
+  });
+
+  it('waits for a slow Staan, as long as the limit of the call allows', async () => {
+    const { server, staan } = await startTheServer({ [TOOL_TIMEOUT_ENV]: '3000' });
+    staan.changeAnswer(makeSlowAnswer(ANSWER_FOR_AN_ELECTION, 1_000));
+
+    const result = await server.callTool(
+      'search_web',
+      { query: 'résultats élections' },
+      { timeoutMs: 3_000 },
+    );
+
+    expect(readReport(result)).toMatchObject({ market: 'fr-fr', results: [{}, {}] });
+  });
+});
+
+describe('the web server, with its key', () => {
+  it('says nothing of it when Staan answers with an error that echoes it', async () => {
+    const host = await startFakeHttpServer({
+      status: 401,
+      body: { error: 'INVALID_CREDENTIALS', message: `Unknown key ${KEY}` },
+    });
+
+    const said = await callAndHearAll(host);
+
+    expect(said).toContain('answered HTTP 401');
+    expect(said).not.toContain(KEY);
+  });
+
+  it('says nothing of it when Staan cannot be reached', async () => {
+    const host = await startFakeHttpServer({ status: 200, body: {} });
+    await host.close();
+
+    const said = await callAndHearAll(host);
+
+    expect(said).toContain('did not answer');
+    expect(said).not.toContain(KEY);
   });
 });
