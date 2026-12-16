@@ -166,6 +166,7 @@ async function main(): Promise<number> {
   // once the checks have passed: Beni starts with the others, or with none.
   const sourceServers = await startSourceServers(sources, {
     callTimeoutMs: config.tools.timeoutMs,
+    language: config.language,
     fetchKey: (item) => fetchKeychainSecret(item, session.signal),
   });
   const toolServers = [...sourceServers.started.values()];

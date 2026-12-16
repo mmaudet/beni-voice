@@ -9,3 +9,10 @@ export const API_KEY_ENV = 'BENI_VOICE_API_KEY';
  * milliseconds, so that the server answers before the wait is over.
  */
 export const TOOL_TIMEOUT_ENV = 'BENI_VOICE_TOOL_TIMEOUT_MS';
+
+/**
+ * The variable that holds the language of the session, fr or en, for a server whose tools depend on
+ * it. The language is the same for the whole run, so a server reads it as it starts, and the model
+ * has no say in it.
+ */
+export const LANGUAGE_ENV = 'BENI_VOICE_LANGUAGE';

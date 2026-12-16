@@ -55,6 +55,7 @@ beforeAll(async () => {
   const apiKey = await fetchLlmKey();
   const started = await startSourceServers([SOURCES.weather], {
     callTimeoutMs: config.tools.timeoutMs,
+    language: 'fr',
     fetchKey: fetchTestSecret,
   });
   const failure = started.failures.get(SOURCES.weather);

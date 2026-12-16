@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
 
+import type { SessionLanguage } from '../conversation/language.ts';
 import type { Source, SourceLaunch } from '../conversation/sources.ts';
-import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
+import { API_KEY_ENV, LANGUAGE_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
 import { type KeychainItem, type KeychainSecret, makeKeychainItem } from './keychain.ts';
 import { startMcpToolServer, type RunningToolServer } from './mcp-tool-server.ts';
 
@@ -38,6 +39,8 @@ export interface SourceServers {
 export interface SourceServerSettings {
   /** How long a call of a tool may take. */
   readonly callTimeoutMs: number;
+  /** The language of the session, which the servers of beni-voice's own are told. */
+  readonly language: SessionLanguage;
   /** Reads the key that the server of a source needs, from where it is kept. */
   readonly fetchKey: (item: KeychainItem) => Promise<KeychainSecret>;
 }
@@ -111,7 +114,11 @@ async function startSourceServer(
     if (!key.ok) {
       return { ok: false, failure: { kind: 'key', item, reason: key.error } };
     }
-    env = { [API_KEY_ENV]: key.secret, [TOOL_TIMEOUT_ENV]: String(settings.callTimeoutMs) };
+    env = {
+      [API_KEY_ENV]: key.secret,
+      [TOOL_TIMEOUT_ENV]: String(settings.callTimeoutMs),
+      [LANGUAGE_ENV]: settings.language,
+    };
   }
   const { command, args } = makeStartCommand(launch);
   const start = await startMcpToolServer({
