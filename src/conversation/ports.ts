@@ -4,7 +4,14 @@ import type { SourceName } from './sources.ts';
 
 export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
-export type Stage = 'recording' | 'transcription' | 'thinking' | 'synthesis' | 'playback' | 'robot';
+export type Stage =
+  | 'recording'
+  | 'voice detection'
+  | 'transcription'
+  | 'thinking'
+  | 'synthesis'
+  | 'playback'
+  | 'robot';
 
 /** A voice provider's attempt at the audio of an answer. */
 export interface SynthesisAttempt {
@@ -71,6 +78,11 @@ export interface Clock {
   now(): number;
   /** What the wall clock shows now, which tells the date and the time of day. */
   wallTime(): WallTime;
+  /**
+   * Calls the function once, after the given milliseconds, unless the function that it returns
+   * cancels the call first. A call to come does not keep the process alive.
+   */
+  after(ms: number, call: () => void): () => void;
 }
 
 export type RecorderStart =
@@ -90,6 +102,29 @@ export interface Recorder {
    * recording ends.
    */
   start(onFrame: FrameListener): Promise<RecorderStart>;
+}
+
+/** What a frame of the microphone's audio holds, as the voice detector hears it. */
+export type VoiceActivity = 'speech' | 'silence';
+
+/** The voice detector's verdict on a frame, or why it could not give one. */
+export type VoiceReading =
+  | { readonly ok: true; readonly activity: VoiceActivity }
+  | { readonly ok: false; readonly error: string };
+
+/** Tells speech from silence in the frames of a question, as the microphone hands them out. */
+export interface VoiceDetector {
+  /** Starts the detection of a new question, which knows nothing of the audio before it. */
+  start(): VoiceDetection;
+}
+
+/** The detection of one question. */
+export interface VoiceDetection {
+  /**
+   * Tells whether the question's next frame holds speech, in the light of the frames before it.
+   * The frames come in order, one at a time: the next is given once this verdict has come.
+   */
+  detect(frame: AudioFrame): Promise<VoiceReading>;
 }
 
 export type RecordingStop = { readonly ok: true } | { readonly ok: false; readonly error: string };
@@ -377,4 +412,5 @@ export type LogFields = Readonly<Record<string, string | number | boolean | null
 export interface Logger {
   info(event: string, fields?: LogFields): void;
   warn(event: string, fields?: LogFields): void;
+  error(event: string, fields?: LogFields): void;
 }

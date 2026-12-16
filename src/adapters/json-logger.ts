@@ -4,11 +4,6 @@ export const LOG_LEVELS = ['info', 'warn', 'error'] as const;
 
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
-/** The conversation's logger, plus the error level. Logging cannot fail, so it returns nothing. */
-export interface AppLogger extends Logger {
-  error(event: string, fields?: LogFields): void;
-}
-
 export interface JsonLoggerOptions {
   /** The lowest level written. */
   readonly level: LogLevel;
@@ -16,7 +11,7 @@ export interface JsonLoggerOptions {
 }
 
 /** Writes one JSON object per line. Callers pass metadata only, never what was said. */
-export function makeJsonLogger(options: JsonLoggerOptions): AppLogger {
+export function makeJsonLogger(options: JsonLoggerOptions): Logger {
   const write = (level: LogLevel, event: string, fields: LogFields = {}): void => {
     if (LOG_LEVELS.indexOf(level) < LOG_LEVELS.indexOf(options.level)) {
       return;

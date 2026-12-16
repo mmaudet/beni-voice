@@ -14,6 +14,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { TurnEvent } from '../conversation/ports.ts';
 import {
+  ALWAYS_SPEAKING,
   BeniVoiceProcess,
   ECHO_BRAIN,
   fetchSaidQuestion,
@@ -25,6 +26,7 @@ import {
   makeTestTempDir,
   occurrences,
   parseLogRecords,
+  PRIMER_WORD,
   SILENT_PLAYBACK,
   TEST_TEMP_DIR_PREFIX,
   textsOf,
@@ -47,9 +49,6 @@ const QUESTIONS: readonly {
   { language: 'fr', question: 'Qui es-tu ?', keyWords: ['qui es-tu'] },
   { language: 'en', question: 'What is on my calendar today?', keyWords: ['calendar', 'today'] },
 ];
-
-/** The word that the transcription service has the model hear before a French question. */
-const PRIMER_WORD = /^\s*bonjour\b/i;
 
 /** A second of silence, as the microphone records it: 16-bit mono samples at 16 kHz. */
 const SECOND_OF_SILENCE = encodeWav(new Uint8Array(2 * 16_000), 16_000);
@@ -88,6 +87,7 @@ describe.each(QUESTIONS)(
           {
             clock: SYSTEM_CLOCK,
             recorder: makeReplayRecorder([said]),
+            voiceDetector: ALWAYS_SPEAKING,
             transcriber: makeTranscriptionClient({
               url: config.transcriptionUrl,
               signal: session.signal,
@@ -149,6 +149,7 @@ describe('a turn of silence in a French session, through the real transcription 
         {
           clock: SYSTEM_CLOCK,
           recorder: makeReplayRecorder([SECOND_OF_SILENCE]),
+          voiceDetector: ALWAYS_SPEAKING,
           transcriber: makeTranscriptionClient({
             url: config.transcriptionUrl,
             signal: session.signal,
@@ -207,6 +208,7 @@ describe('the beni-voice command', () => {
     expect(beniVoice.stderr).not.toContain('tool_unavailable');
     expect(beniVoice.stderr).not.toContain('source_unavailable');
     expect(logEventsOf(beniVoice.stderr)).toContain('turn');
+    expect(logEventsOf(beniVoice.stderr)).toContain('question_ended');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_failed');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_unavailable');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('brain_keep_warm_failed');

@@ -1,6 +1,9 @@
 # Node
 node_modules/
 
+# The voice detection model, which `npm run vad-model` fetches
+models/
+
 # The mock robot daemon's working directory: its settings, log and socket
 .robot-daemon/
 

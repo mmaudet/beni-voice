@@ -11,6 +11,7 @@ import {
   type VoicesByLanguage,
 } from './conversation/language.ts';
 import type { OutputTarget } from './conversation/ports.ts';
+import type { QuestionSettings } from './conversation/question-listening.ts';
 import { SOURCE_NAMES, type SourceName } from './conversation/sources.ts';
 import { describeError } from './errors.ts';
 import { isRecord } from './json.ts';
@@ -82,6 +83,7 @@ export interface Config {
   readonly sources: readonly SourceName[];
   readonly tools: ToolSettings;
   readonly history: HistorySettings;
+  readonly question: QuestionSettings;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -119,8 +121,9 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * BENI_PLACE, BENI_TRANSCRIPTION_URL, BENI_LLM_BASE_URL, BENI_LLM_MODEL, BENI_VOICES,
  * BENI_PHONON_URL, BENI_PHONON_VOICE_FR, BENI_GRADIUM_URL, BENI_GRADIUM_VOICE_FR,
  * BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
- * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_OUTPUT, BENI_DAEMON_URL,
- * BENI_TTS_PORT and BENI_LOG_LEVEL.
+ * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_QUESTION_SILENCE_MS,
+ * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT
+ * and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -151,6 +154,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const sources = parseSources(setting('BENI_SOURCES', 'sources', file.sources));
   const tools = parseTools(file, setting);
   const history = parseHistory(file, setting);
+  const question = parseQuestion(file, setting);
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
@@ -163,6 +167,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !sources.ok ||
     !tools.ok ||
     !history.ok ||
+    !question.ok ||
     !output.ok ||
     !logLevel.ok
   ) {
@@ -176,6 +181,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...(sources.ok ? [] : [sources.error]),
       ...(tools.ok ? [] : tools.errors),
       ...(history.ok ? [] : history.errors),
+      ...(question.ok ? [] : question.errors),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -192,6 +198,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       sources: sources.value,
       tools: tools.value,
       history: history.value,
+      question: question.value,
       output: output.value,
       logLevel: logLevel.value,
     },
@@ -208,7 +215,12 @@ export function makeConversationSettings(
   language: SessionLanguage = config.language,
   sources: readonly SourceName[] = config.sources,
 ): ConversationSettings {
-  return { language, historyExchanges: config.history.exchanges, sources };
+  return {
+    language,
+    historyExchanges: config.history.exchanges,
+    sources,
+    question: config.question,
+  };
 }
 
 /**
@@ -253,6 +265,56 @@ function parseHistory(
   return exchanges.ok
     ? { ok: true, value: { exchanges: exchanges.value } }
     : { ok: false, errors: [exchanges.error] };
+}
+
+/**
+ * How a question ends. The wait for speech may not outlast the question, or the question would be
+ * cut, and answered, before Beni gave up waiting.
+ */
+function parseQuestion(
+  file: Readonly<Record<string, unknown>>,
+  setting: SettingReader,
+): ParsedGroup<QuestionSettings> {
+  const question = isRecord(file.question) ? file.question : {};
+  const silence = parseWholeNumber(
+    setting('BENI_QUESTION_SILENCE_MS', 'question.silenceMs', question.silenceMs),
+    { min: 100, max: 5_000, expected: 'a duration in milliseconds from 100 to 5000' },
+  );
+  const noSpeechSetting = setting(
+    'BENI_QUESTION_NO_SPEECH_MS',
+    'question.noSpeechMs',
+    question.noSpeechMs,
+  );
+  const noSpeech = parseWholeNumber(noSpeechSetting, {
+    min: 1_000,
+    max: 30_000,
+    expected: 'a duration in milliseconds from 1000 to 30000',
+  });
+  const limitSetting = setting('BENI_QUESTION_LIMIT_MS', 'question.limitMs', question.limitMs);
+  const limit = parseWholeNumber(limitSetting, {
+    min: 5_000,
+    max: 120_000,
+    expected: 'a duration in milliseconds from 5000 to 120000',
+  });
+  if (!silence.ok || !noSpeech.ok || !limit.ok) {
+    return {
+      ok: false,
+      errors: [...listRejection(silence), ...listRejection(noSpeech), ...listRejection(limit)],
+    };
+  }
+  if (noSpeech.value > limit.value) {
+    return {
+      ok: false,
+      errors: [
+        `${noSpeechSetting.source} must be at most ${limitSetting.source} ` +
+          `(${String(limit.value)} ms), not ${String(noSpeech.value)}`,
+      ],
+    };
+  }
+  return {
+    ok: true,
+    value: { silenceMs: silence.value, noSpeechMs: noSpeech.value, limitMs: limit.value },
+  };
 }
 
 function parseVoices(

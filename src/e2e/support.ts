@@ -30,6 +30,7 @@ import type {
   Recorder,
   Speaker,
   TurnEvent,
+  VoiceDetector,
   VoiceProvider,
 } from '../conversation/ports.ts';
 import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
@@ -123,10 +124,21 @@ export function findSpeechProblems(answer: string): string[] {
   ];
 }
 
+/** The word that the transcription service has the model hear before a French question. */
+export const PRIMER_WORD = /^\s*bonjour\b/i;
+
 /** A brain that says the question back, for the tests of the voice chain around the brain. */
 export const ECHO_BRAIN: Brain = {
   answer: (question) =>
     Promise.resolve({ ok: true, text: question, leftOut: null, toolUses: [], modelCalls: [] }),
+};
+
+/**
+ * A voice detector that hears speech in every frame, so that a question ends only with the talk
+ * key: for the tests that press it twice, around audio that may hold no speech at all.
+ */
+export const ALWAYS_SPEAKING: VoiceDetector = {
+  start: () => ({ detect: () => Promise.resolve({ ok: true, activity: 'speech' }) }),
 };
 
 /** A brain that tells that it starts to read the calendar, then says the question back. */
@@ -450,6 +462,7 @@ const SPEAKING_MS = 1_000;
  * that records when each piece of the audio comes. Nothing is played.
  */
 export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promise<VoiceTurn> {
+  const { question } = await fetchTestConfig();
   const writes: SpeakerWrite[] = [];
   const shown: TurnEvent[] = [];
   const logs = makeCapturedLogs();
@@ -472,6 +485,7 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
     {
       clock: SYSTEM_CLOCK,
       recorder: makeReplayRecorder([encodeWav(new Uint8Array(3_200), 16_000)]),
+      voiceDetector: ALWAYS_SPEAKING,
       transcriber: {
         keepWarm: () => Promise.resolve({ ok: true, opened: false }),
         transcribe: () => Promise.resolve({ ok: true, text }),
@@ -487,7 +501,7 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
       logger: logs.logger,
     },
     // The echo brain says the question back, so it has no use for the history, and reads nothing.
-    { language: 'fr', historyExchanges: 0, sources: [] },
+    { language: 'fr', historyExchanges: 0, sources: [], question },
   );
   await conversation.pushToTalk();
   await sleep(SPEAKING_MS);

@@ -7,4 +7,10 @@ export const SYSTEM_CLOCK: Clock = {
     moment: new Date(),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   }),
+  after: (ms, call) => {
+    const timer = setTimeout(call, ms).unref();
+    return () => {
+      clearTimeout(timer);
+    };
+  },
 };

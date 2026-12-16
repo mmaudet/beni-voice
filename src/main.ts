@@ -8,7 +8,7 @@ import { makeDaemonBody } from './adapters/daemon-body.ts';
 import { makeFfmpegRecorder } from './adapters/ffmpeg-recorder.ts';
 import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
 import { makeGradiumVoice } from './adapters/gradium-voice.ts';
-import { type AppLogger, makeJsonLogger } from './adapters/json-logger.ts';
+import { makeJsonLogger } from './adapters/json-logger.ts';
 import {
   describeAddCommand,
   fetchKeychainSecret,
@@ -24,6 +24,8 @@ import {
   type PhononVoiceOptions,
 } from './adapters/phonon-voice.ts';
 import { makeSayVoice } from './adapters/say-voice.ts';
+import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
+import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
 import { type SourceServers, startSourceServers } from './adapters/source-servers.ts';
 import type { SpeechLimits } from './adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
@@ -82,6 +84,11 @@ async function main(): Promise<number> {
   const { config } = loaded;
   const logger = makeJsonLogger({ level: config.logLevel, output: process.stderr });
   const session = new AbortController();
+  const detectorStart = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
+  if (!detectorStart.ok) {
+    process.stderr.write(`The voice detector could not start: ${detectorStart.error}\n`);
+    return 1;
+  }
   // The key is read before the startup checks, as the brain cannot be built without it.
   const apiKey = await fetchKeychainSecret(LLM_API_KEY_ITEM, session.signal);
   if (!apiKey.ok) {
@@ -164,6 +171,7 @@ async function main(): Promise<number> {
     {
       clock: SYSTEM_CLOCK,
       recorder,
+      voiceDetector: detectorStart.detector,
       transcriber: makeTranscriptionClient({
         url: config.transcriptionUrl,
         signal: session.signal,
@@ -344,7 +352,7 @@ function describeOutput(settings: OutputSettings): string {
  */
 async function waitUntilTheOperatorQuits(
   conversation: Conversation,
-  logger: AppLogger,
+  logger: Logger,
 ): Promise<void> {
   const signalled = new AbortController();
   const quit = (): void => {
@@ -373,7 +381,7 @@ async function waitUntilTheOperatorQuits(
   }
 }
 
-function pushToTalkAndForget(conversation: Conversation, logger: AppLogger): void {
+function pushToTalkAndForget(conversation: Conversation, logger: Logger): void {
   conversation.pushToTalk().catch((error: unknown) => {
     logger.error('turn_failed', { message: describeError(error) });
   });

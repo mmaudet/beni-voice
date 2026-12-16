@@ -2,7 +2,7 @@ import { Client, SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 import type { ToolDescription, ToolResult, ToolServer } from '../conversation/ports.ts';
-import { describeError, describeTimeout, isMissingCommandError } from '../errors.ts';
+import { describeError, describeTimeout, isNotFoundError } from '../errors.ts';
 
 /** How to start an MCP server that speaks over stdio, and how long to wait for it. */
 export interface McpServerSettings {
@@ -98,7 +98,7 @@ async function startOnce(settings: McpServerSettings): Promise<ToolServerStart> 
     };
   } catch (error: unknown) {
     await client.close();
-    if (isMissingCommandError(error)) {
+    if (isNotFoundError(error)) {
       return { ok: false, error: `${command} is not installed` };
     }
     const said = startLog.read();

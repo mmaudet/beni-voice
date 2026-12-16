@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 
-import { describeError, isMissingCommandError } from '../errors.ts';
+import { describeError, isNotFoundError } from '../errors.ts';
 import { normalizeToOneLine } from '../text.ts';
 
 export type ProcessResult =
@@ -52,7 +52,7 @@ export function runProcess(
 }
 
 export function describeProcessError(command: string, error: unknown): string {
-  return isMissingCommandError(error) ? `${command} is not installed` : describeError(error);
+  return isNotFoundError(error) ? `${command} is not installed` : describeError(error);
 }
 
 /** Why a command failed: what its stderr says, or else how it stopped. */
