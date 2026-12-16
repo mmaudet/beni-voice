@@ -42,6 +42,12 @@ const ROOMS_LISTED = 200;
  */
 const READ_TIMEOUT_MS = 15_000;
 
+/**
+ * How long the setup may take: a server may need a second attempt to start, and the inbox's lookup
+ * a second call, which together can outlast the 10 s that vitest gives a hook on a loaded Mac.
+ */
+const SETUP_TIMEOUT_MS = 60_000;
+
 interface ListedMail {
   readonly id: string;
   readonly threadId: string;
@@ -92,7 +98,7 @@ beforeAll(async () => {
     tools,
     SYSTEM_CLOCK,
   );
-});
+}, SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
   const all = [...servers.values(), ...readers.values()];
