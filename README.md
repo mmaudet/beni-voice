@@ -202,6 +202,8 @@ npm run e2e
 
 They take about three minutes, and the robot tests need the daemon built (see [Robot output](#robot-output)). ffplay plays to a silent audio driver during these tests, so nothing is heard. A missing microphone permission is not covered, as a test cannot revoke it, and neither is a real terminal: the tests drive beni-voice through a pipe, where Enter is a line and Ctrl-C a SIGINT sent to the process.
 
+GitHub Actions runs `npm run check` on each pull request to main and each push to main, on a macOS runner with Node 22 and no secret (`.github/workflows/ci.yml`): it installs the dependencies with `npm ci`, fetches Silero VAD's model with `npm run vad-model`, then runs the check, so that each pull request shows its result. The runner is a Mac because the unit tests use `say` and the Keychain's `security` command. Where Thomas or Samantha is not installed, the unit tests that need speech from `say` are skipped, and the output says which voices are missing. The end-to-end tests and the [self-test](#self-test) stay local: they need the microphone, the keys in the Keychain, Docker, the transcription service and the Twake account, which a runner does not have.
+
 ## Answers
 
 Beni's answers come from Qwen, which Scaleway serves through LINAGORA's OpenAI-compatible API.
