@@ -5,48 +5,34 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import {
-  type McpServerSettings,
-  type RunningToolServer,
-  startMcpToolServer,
-  type ToolServerStart,
-} from './mcp-tool-server.ts';
+import type { McpServerSettings, RunningToolServer, ToolServerStart } from './mcp-tool-server.ts';
+import { closeToolServers, startToolServer, tryToStartToolServer } from './test-tool-servers.ts';
 
 const FAKE_SERVER = fileURLToPath(new URL('fake-mcp-server.ts', import.meta.url));
 
-const runningServers: RunningToolServer[] = [];
-
-afterEach(async () => {
-  await Promise.all(runningServers.splice(0).map((server) => server.close()));
-});
+afterEach(closeToolServers);
 
 /** Tries to start the fake server with these arguments, and the given settings over the defaults. */
-async function tryToStartTheFake(
+function tryToStartTheFake(
   args: readonly string[] = [],
   settings: Partial<McpServerSettings> = {},
 ): Promise<ToolServerStart> {
-  const start = await startMcpToolServer({
+  return tryToStartToolServer({
     name: 'twake-dav',
     command: process.execPath,
     args: [FAKE_SERVER, ...args],
-    startTimeoutMs: 5_000,
-    startAttempts: 1,
-    callTimeoutMs: 5_000,
     ...settings,
   });
-  if (start.ok) {
-    runningServers.push(start.server);
-  }
-  return start;
 }
 
 /** Starts the fake server, which the test needs running. */
-async function startTheFake(settings: Partial<McpServerSettings> = {}): Promise<RunningToolServer> {
-  const start = await tryToStartTheFake([], settings);
-  if (!start.ok) {
-    throw new Error(`the fake server did not start: ${start.error}`);
-  }
-  return start.server;
+function startTheFake(settings: Partial<McpServerSettings> = {}): Promise<RunningToolServer> {
+  return startToolServer({
+    name: 'twake-dav',
+    command: process.execPath,
+    args: [FAKE_SERVER],
+    ...settings,
+  });
 }
 
 describe('an MCP tool server', () => {
