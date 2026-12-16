@@ -30,13 +30,33 @@ import type {
   TurnEvent,
   TurnTimings,
   VoiceProvider,
+  WallTime,
   WarmPeriod,
   Warmth,
 } from './ports.ts';
 import { findActiveSources, SOURCE_NAMES, type SourceName } from './sources.ts';
 
+/** What a wall clock shows at an instant, written with its offset or as UTC, in a time zone. */
+function makeWallTime(at: string, timeZone: string): WallTime {
+  return { moment: new Date(at), timeZone };
+}
+
+/**
+ * What the wall clock of the fakes shows unless a test says otherwise: a Tuesday afternoon in
+ * Paris, a day that is not today, so that a brain that read the system's clock would not pass.
+ */
+const DEFAULT_WALL_TIME = makeWallTime('2026-07-14T14:05:00+02:00', 'Europe/Paris');
+
+/** The default city of the fakes' config unless a test says otherwise. */
+const DEFAULT_PLACE = 'Paris';
+
 class FakeClock implements Clock {
   #now = 0;
+  #wallTime: WallTime;
+
+  constructor(wallTime: WallTime) {
+    this.#wallTime = wallTime;
+  }
 
   now(): number {
     return this.#now;
@@ -45,10 +65,23 @@ class FakeClock implements Clock {
   advance(ms: number): void {
     this.#now += ms;
   }
+
+  wallTime(): WallTime {
+    return this.#wallTime;
+  }
+
+  /** The wall clock shows this from now on, whatever the monotonic clock says. */
+  setWallTime(wallTime: WallTime): void {
+    this.#wallTime = wallTime;
+  }
 }
 
 interface Script {
   readonly language?: SessionLanguage;
+  /** What the wall clock shows as the session starts; DEFAULT_WALL_TIME by default. */
+  readonly wallTime?: WallTime;
+  /** The default city of the config; DEFAULT_PLACE by default. */
+  readonly place?: string;
   readonly microphoneError?: string;
   /** The frames that the microphone hands out as it starts, before it says that audio flows. */
   readonly framesAtStart?: readonly AudioFrame[];
@@ -433,7 +466,7 @@ interface Beni {
 }
 
 function setUp(script: Script = {}): Beni {
-  const clock = new FakeClock();
+  const clock = new FakeClock(script.wallTime ?? DEFAULT_WALL_TIME);
   /** Who the microphone hands its frames to, while it records. */
   const hearing: { listener: FrameListener | null } = { listener: null };
   const beni: Omit<Beni, 'conversation'> = {
@@ -702,7 +735,7 @@ function setUp(script: Script = {}): Beni {
       },
       brain: makeChatBrain(
         chatModel,
-        script.language ?? 'fr',
+        { language: script.language ?? 'fr', place: script.place ?? DEFAULT_PLACE },
         { servers, maxRounds: script.maxToolRounds ?? 3 },
         clock,
       ),
@@ -819,10 +852,25 @@ function systemMessageOf(request: readonly ChatMessage[] | undefined): string {
   return first?.role === 'system' ? first.content : '';
 }
 
-/** Beni's system message with every source active, line by line, in each session language. */
+/** The first line of the system message of a request to the chat model, which tells the date. */
+function firstLineOf(request: readonly ChatMessage[] | undefined): string {
+  return systemMessageOf(request).split('\n')[0] ?? '';
+}
+
+/** The first line of Beni's system message at DEFAULT_WALL_TIME, with DEFAULT_PLACE. */
+const CONTEXT_LINES: Readonly<Record<SessionLanguage, string>> = {
+  fr: 'Nous sommes le mardi 14 juillet 2026 et il est 14:05 ; la ville par défaut de la personne est Paris.',
+  en: "Today is Tuesday, July 14, 2026, and the time is 14:05; the person's default city is Paris.",
+};
+
+/**
+ * Beni's system message with every source active, line by line, in each session language, at
+ * DEFAULT_WALL_TIME and with DEFAULT_PLACE.
+ */
 const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
   fr: [
-    "Vous êtes Beni, l'assistant vocal de Twake.ai. Vous parlez à voix haute avec la personne en face de vous.",
+    CONTEXT_LINES.fr,
+    'Vous êtes Beni, un assistant vocal. Vous parlez à voix haute avec la personne en face de vous.',
     'Répondez en français, en une à trois phrases courtes, dans un style oral, et vouvoyez toujours votre interlocuteur.',
     "Commencez par l'essentiel, pour que votre première phrase réponde déjà à la question.",
     "Tout ce que vous écrivez est lu à voix haute : pas de listes, de titres, de markdown, de liens ni d'emojis.",
@@ -840,7 +888,8 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     "Si on vous demande de consulter ce que vos outils ne couvrent pas, dites que vous ne pouvez pas le consulter plutôt que de l'inventer.",
   ].join('\n'),
   en: [
-    'You are Beni, the voice assistant of Twake.ai. You speak out loud with the person in front of you.',
+    CONTEXT_LINES.en,
+    'You are Beni, a voice assistant. You speak out loud with the person in front of you.',
     'Answer in English, in one to three short sentences, in a spoken style, and always stay polite.',
     'Lead with the essential, so that your first sentence already answers the question.',
     'Everything you write is read out loud: no lists, headings, markdown, links or emojis.',
@@ -1049,9 +1098,69 @@ describe("Beni's system message", () => {
     await askAQuestion(beni);
 
     const lines = SYSTEM_MESSAGES.fr.split('\n');
-    const base = [...lines.slice(0, 5), ...lines.slice(-2)];
+    const base = [...lines.slice(0, 6), ...lines.slice(-2)];
     expect(systemMessageOf(beni.chatRequests[0]).split('\n')).toEqual(base);
     expect(beni.toolsOffered).toEqual([[]]);
+  });
+});
+
+describe("the first line of Beni's system message", () => {
+  it.each([
+    {
+      language: 'fr',
+      place: 'Paris',
+      at: '2026-07-14T14:05:00+02:00',
+      timeZone: 'Europe/Paris',
+      line: 'Nous sommes le mardi 14 juillet 2026 et il est 14:05 ; la ville par défaut de la personne est Paris.',
+    },
+    {
+      language: 'en',
+      place: 'Paris',
+      at: '2026-07-14T14:05:00+02:00',
+      timeZone: 'Europe/Paris',
+      line: "Today is Tuesday, July 14, 2026, and the time is 14:05; the person's default city is Paris.",
+    },
+    // Still the 14th in Toronto, where it is 22:30, though it is 02:30 on the 15th in UTC.
+    {
+      language: 'fr',
+      place: 'Montréal',
+      at: '2026-07-15T02:30:00Z',
+      timeZone: 'America/Toronto',
+      line: 'Nous sommes le mardi 14 juillet 2026 et il est 22:30 ; la ville par défaut de la personne est Montréal.',
+    },
+    // Already the 15th in Tokyo, where it is 07:30, though it is 22:30 on the 14th in UTC.
+    {
+      language: 'en',
+      place: 'Tokyo',
+      at: '2026-07-14T22:30:00Z',
+      timeZone: 'Asia/Tokyo',
+      line: "Today is Wednesday, July 15, 2026, and the time is 07:30; the person's default city is Tokyo.",
+    },
+  ] as const)(
+    "is the weekday, the date, the time in the clock's time zone and the default city, word for word, in a session in $language with $place and $timeZone",
+    async ({ language, place, at, timeZone, line }) => {
+      const beni = setUp({ language, place, wallTime: makeWallTime(at, timeZone) });
+
+      await askAQuestion(beni);
+
+      expect(firstLineOf(beni.chatRequests[0])).toBe(line);
+    },
+  );
+
+  it('is recomputed at each question, from what the clock shows then', async () => {
+    const beni = setUp({
+      questions: ['Quelle heure est-il ?', 'Et maintenant ?'],
+      wallTime: makeWallTime('2026-07-14T23:58:00+02:00', 'Europe/Paris'),
+    });
+
+    await askAQuestion(beni);
+    beni.clock.setWallTime(makeWallTime('2026-07-15T00:03:00+02:00', 'Europe/Paris'));
+    await askAQuestion(beni);
+
+    expect(beni.chatRequests.map(firstLineOf)).toEqual([
+      'Nous sommes le mardi 14 juillet 2026 et il est 23:58 ; la ville par défaut de la personne est Paris.',
+      'Nous sommes le mercredi 15 juillet 2026 et il est 00:03 ; la ville par défaut de la personne est Paris.',
+    ]);
   });
 });
 

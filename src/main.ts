@@ -33,6 +33,7 @@ import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
 import {
   fetchConfig,
+  makeBrainSettings,
   makeConversationSettings,
   type OutputSettings,
   type VoiceProviderName,
@@ -169,7 +170,7 @@ async function main(): Promise<number> {
       }),
       brain: makeChatBrain(
         chatModel,
-        config.language,
+        makeBrainSettings(config),
         { servers: toolServers, maxRounds: config.tools.maxRounds },
         SYSTEM_CLOCK,
       ),

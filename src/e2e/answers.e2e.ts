@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
-import { type Config, makeConversationSettings } from '../config.ts';
+import { type Config, makeBrainSettings, makeConversationSettings } from '../config.ts';
 import { type BrainTools, makeChatBrain } from '../conversation/chat-brain.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
@@ -36,6 +36,18 @@ const NO_TOOLS: BrainTools = { servers: [], maxRounds: 0 };
 
 /** What Beni says of what it cannot consult. */
 const CANNOT_CONSULT = /ne (peux|pouvez) pas|pas accès|impossible/i;
+
+/**
+ * The name of each weekday in each session language, from Sunday as Date#getDay counts. They are
+ * written out here, not read from Intl, which makes the line of the date that Beni tells the model.
+ */
+const WEEKDAYS: Readonly<Record<SessionLanguage, readonly string[]>> = {
+  fr: ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'],
+  en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+};
+
+/** How many days from today each of the days that the questions ask about is. */
+const DAYS_AHEAD = { today: 0, tomorrow: 1 } as const;
 
 let config: Config;
 let apiKey: string;
@@ -70,6 +82,24 @@ describe("Beni's answers from the real language model", () => {
     expect(answer).not.toMatch(/\d/);
     expect(findSpeechProblems(answer)).toEqual([]);
   });
+
+  // The model has no clock: it reads the day in the first line of its system message, and takes
+  // "demain" for the day after it.
+  it.each([
+    { language: 'fr', question: 'Quel jour sommes-nous ?', day: 'today' },
+    { language: 'en', question: 'What day is it?', day: 'today' },
+    { language: 'fr', question: 'Quel jour serons-nous demain ?', day: 'tomorrow' },
+  ] as const)(
+    'name the weekday of $day, asked "$question" in a session in $language',
+    async ({ language, question, day }) => {
+      const answer = await fetchBrainAnswer(language, question);
+
+      expect(answer).toMatch(
+        new RegExp(`(?<!\\p{L})${computeWeekdayName(language, day)}(?!\\p{L})`, 'iu'),
+      );
+      expect(findSpeechProblems(answer)).toEqual([]);
+    },
+  );
 });
 
 // With the mail turned off, the model hears of the calendar and the chat only, and is offered
@@ -80,7 +110,12 @@ describe("Beni's answers with the mail turned off", () => {
       servers: selectSources(['calendar', 'chat']).map(makeIdleServer),
       maxRounds: config.tools.maxRounds,
     };
-    const brain = makeChatBrain(makeTestChatModel(config, apiKey), 'fr', tools, SYSTEM_CLOCK);
+    const brain = makeChatBrain(
+      makeTestChatModel(config, apiKey),
+      makeBrainSettings(config, 'fr'),
+      tools,
+      SYSTEM_CLOCK,
+    );
 
     const answer = await brain.answer("Est-ce que j'ai des mails importants non lus ?", []);
 
@@ -167,9 +202,24 @@ function makeIdleServer(source: Source): ToolServer {
   };
 }
 
+/** The weekday of today or of tomorrow in the session language, by the Mac's own calendar. */
+function computeWeekdayName(language: SessionLanguage, day: keyof typeof DAYS_AHEAD): string {
+  const name =
+    WEEKDAYS[language][(new Date().getDay() + DAYS_AHEAD[day]) % WEEKDAYS[language].length];
+  if (name === undefined) {
+    throw new Error('Date#getDay gave no weekday');
+  }
+  return name;
+}
+
 /** Asks the brain a question as text, at the start of a session. */
 async function fetchBrainAnswer(language: SessionLanguage, question: string): Promise<string> {
-  const brain = makeChatBrain(makeTestChatModel(config, apiKey), language, NO_TOOLS, SYSTEM_CLOCK);
+  const brain = makeChatBrain(
+    makeTestChatModel(config, apiKey),
+    makeBrainSettings(config, language),
+    NO_TOOLS,
+    SYSTEM_CLOCK,
+  );
   const answer = await brain.answer(question, []);
   if (!answer.ok) {
     throw new Error(`the brain did not answer "${question}": ${answer.error}`);
@@ -207,7 +257,12 @@ async function fetchAnsweredSession(
           url: config.transcriptionUrl,
           signal: session.signal,
         }),
-        brain: makeChatBrain(makeTestChatModel(config, apiKey), language, NO_TOOLS, SYSTEM_CLOCK),
+        brain: makeChatBrain(
+          makeTestChatModel(config, apiKey),
+          makeBrainSettings(config, language),
+          NO_TOOLS,
+          SYSTEM_CLOCK,
+        ),
         voices: [voice],
         output: { kind: 'mac', speaker: SILENT_SPEAKER },
         display: {
