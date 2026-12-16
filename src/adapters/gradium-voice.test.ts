@@ -37,10 +37,19 @@ function makeVoice(
   });
 }
 
-const STEADY_WAV = makeStreamedWav(new Uint8Array(12).fill(7), 48_000);
+const STEADY_WAV = makeStreamedWav(new Uint8Array(24).fill(7), 48_000);
 
-/** STEADY_WAV in a piece every 60 ms, so that it takes longer in all than between two pieces. */
+/**
+ * STEADY_WAV in a piece every 60 ms, so that it takes longer in all than STEADY_LIMIT_MS, which it
+ * keeps to before its first samples and between two pieces.
+ */
 const STEADY_PIECE_MS = 60;
+
+/**
+ * A limit that the steady audio keeps to with room to spare: on a loaded CI runner, a piece may
+ * come well after its 60 ms, and a margin of 40 ms failed there.
+ */
+const STEADY_LIMIT_MS = 250;
 
 describe('the Gradium voice', () => {
   it.each([
@@ -194,10 +203,10 @@ describe('the Gradium voice', () => {
     const gradium = await startFakeHttpServer(makeSteadyAnswer(STEADY_WAV, STEADY_PIECE_MS));
 
     const speech = await gatherSpeech(
-      makeVoice(gradium.url, { firstSamplesLimitMs: 100, pieceGapLimitMs: 100 }).synthesize(
-        'Bonjour.',
-        'fr',
-      ),
+      makeVoice(gradium.url, {
+        firstSamplesLimitMs: STEADY_LIMIT_MS,
+        pieceGapLimitMs: STEADY_LIMIT_MS,
+      }).synthesize('Bonjour.', 'fr'),
     );
 
     expect(speech).toEqual({ ok: true, wav: STEADY_WAV });
@@ -207,13 +216,13 @@ describe('the Gradium voice', () => {
     const gradium = await startFakeHttpServer(makeSteadyAnswer(STEADY_WAV, STEADY_PIECE_MS));
 
     const speech = await gatherSpeech(
-      makeVoice(gradium.url, { pieceGapLimitMs: 100, wholeLimitMs: 150 }).synthesize(
+      makeVoice(gradium.url, { pieceGapLimitMs: STEADY_LIMIT_MS, wholeLimitMs: 400 }).synthesize(
         'Bonjour.',
         'fr',
       ),
     );
 
-    expect(speech).toEqual({ ok: false, error: 'Gradium did not answer within 0.15 s' });
+    expect(speech).toEqual({ ok: false, error: 'Gradium did not answer within 0.4 s' });
   });
 
   it('says when Gradium stops sending audio in the middle', async () => {
