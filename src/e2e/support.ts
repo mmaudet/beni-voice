@@ -52,6 +52,14 @@ const ANSWER_TIMEOUT_MS = 20_000;
 export const SILENT_PLAYBACK: { readonly SDL_AUDIODRIVER: string } = { SDL_AUDIODRIVER: 'dummy' };
 
 /**
+ * The silence that ends a question in the command, the longest that the config accepts. The tests
+ * that run the command end each question with Enter, while it listens to the Mac's real microphone:
+ * with the default silence, a sound in the room that passes for speech would end the question
+ * first, and that Enter would then stop the turn.
+ */
+const QUESTION_SILENCE_MS = '5000';
+
+/**
  * The services and voices of the tests: the transcription service and the Phonon server that the
  * end-to-end setup started, or that BENI_TRANSCRIPTION_URL and BENI_PHONON_URL named, and Phonon's
  * voice from the config file, whatever BENI_PHONON_VOICE_FR says, as the tests' server has none of
@@ -330,8 +338,9 @@ export interface BeniVoiceOptions {
 
 /**
  * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
- * on the Mac with say only, and uses the tests' services, unless env says otherwise, whatever the
- * config file says. Only the tests of Gradium pay for its voice.
+ * on the Mac with say only, uses the tests' services, and waits longer for the silence that ends a
+ * question, unless env says otherwise, whatever the config file says. Only the tests of Gradium pay
+ * for its voice.
  */
 export class BeniVoiceProcess {
   readonly exited: Promise<number | null>;
@@ -352,6 +361,7 @@ export class BeniVoiceProcess {
         BENI_LOG_LEVEL: 'info',
         BENI_OUTPUT: 'mac',
         BENI_VOICES: 'say',
+        BENI_QUESTION_SILENCE_MS: QUESTION_SILENCE_MS,
         ...makeTestServiceEnv(),
         ...env,
       },
