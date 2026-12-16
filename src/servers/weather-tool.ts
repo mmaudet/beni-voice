@@ -1,5 +1,6 @@
-import type { CallLimits, OpenMeteo, Reading } from './open-meteo.ts';
+import type { OpenMeteo } from './open-meteo.ts';
 import type { ServedTool, ToolOutcome } from './serve-tools.ts';
+import { type CallLimits, makeCallLimits, type Reading } from './service-reading.ts';
 
 /** Beni answers for a week at most, though Open-Meteo's forecast covers 16 days. */
 const MAX_DAYS = 7;
@@ -50,8 +51,7 @@ export function makeWeatherTool(client: OpenMeteo, deadlineMs: number): ServedTo
       },
       required: ['place'],
     },
-    run: (args, signal) =>
-      fetchWeather(args, client, { signal, endsAt: performance.now() + deadlineMs }),
+    run: (args, signal) => fetchWeather(args, client, makeCallLimits(signal, deadlineMs)),
   };
 }
 

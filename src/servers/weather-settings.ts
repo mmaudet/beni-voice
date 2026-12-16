@@ -3,8 +3,8 @@ import {
   COMMERCIAL_FORECAST_URL,
   COMMERCIAL_GEOCODING_URL,
   type OpenMeteoSettings,
-  type Reading,
 } from './open-meteo.ts';
+import type { Reading } from './service-reading.ts';
 
 /**
  * Where the weather server finds Open-Meteo's geocoding and forecast, if not at their commercial
