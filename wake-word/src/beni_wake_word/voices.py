@@ -12,13 +12,14 @@ import re
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from beni_wake_word.errors import RecipeError
 from beni_wake_word.languages import LANGUAGES, Lang, language_of
 from beni_wake_word.sources import PiperSpec
 
 Engine = Literal["say", "piper"]
+ENGINES: tuple[Engine, ...] = get_args(Engine)
 
 # The `say` voices that make sounds rather than speech, which no one would ask Beni to speak with.
 NOVELTY = frozenset(
