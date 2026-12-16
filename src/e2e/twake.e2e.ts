@@ -8,6 +8,7 @@ import { computeOfferedName, makeChatBrain } from '../conversation/chat-brain.ts
 import type { Answer, Brain } from '../conversation/ports.ts';
 import { SOURCE_NAMES, SOURCES, selectSources, type Source } from '../conversation/sources.ts';
 import { isRecord } from '../json.ts';
+import { fetchInboxLookup, type InboxLookup } from '../startup.ts';
 import { fetchLlmKey, fetchTestConfig, findSpeechProblems, makeTestChatModel } from './support.ts';
 
 // End-to-end tests of Beni with the Twake services, against their live MCP servers, which
@@ -41,6 +42,12 @@ const ROOMS_LISTED = 200;
  */
 const READ_TIMEOUT_MS = 15_000;
 
+/**
+ * How long the setup may take: a server may need a second attempt to start, and the inbox's lookup
+ * a second call, which together can outlast the 10 s that vitest gives a hook on a loaded Mac.
+ */
+const SETUP_TIMEOUT_MS = 60_000;
+
 interface ListedMail {
   readonly id: string;
   readonly threadId: string;
@@ -58,6 +65,8 @@ interface ListedChatMessage {
 let servers: ReadonlyMap<Source, RunningToolServer> = new Map();
 /** The servers that the tests read through, apart from Beni's. */
 let readers: ReadonlyMap<Source, RunningToolServer> = new Map();
+/** What the startup finds of the mail's inbox, as beni-voice looks for it. */
+let inboxLookup: InboxLookup;
 let brain: Brain;
 
 beforeAll(async () => {
@@ -75,14 +84,21 @@ beforeAll(async () => {
   if (failures.length > 0) {
     throw new Error(`these tests need the servers of the Twake services: ${failures.join('; ')}`);
   }
-  const tools = { servers: [...servers.values()], maxRounds: config.tools.maxRounds };
+  // As beni-voice does, so that the mail's line is the one it gives the model. When it finds no
+  // inbox, the mail test fails first, and the other tests do not depend on it.
+  inboxLookup = await fetchInboxLookup(forBeni);
+  const tools = {
+    servers: [...servers.values()],
+    maxRounds: config.tools.maxRounds,
+    inboxId: inboxLookup.ok ? inboxLookup.id : null,
+  };
   brain = makeChatBrain(
     makeTestChatModel(config, apiKey),
     makeBrainSettings(config, 'fr'),
     tools,
     SYSTEM_CLOCK,
   );
-});
+}, SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
   const all = [...servers.values(), ...readers.values()];
@@ -115,7 +131,7 @@ describe('the live MCP servers of the Twake services', () => {
     ]);
     const unreadAfter = await fetchUnreadMail({});
 
-    expect(reads.every((content) => !content.startsWith('Error: '))).toBe(true);
+    expect(reads.every((content) => !isReportedError(content))).toBe(true);
     expect(unreadAfter.some(({ id }) => id === newest.id)).toBe(true);
   });
 
@@ -134,7 +150,7 @@ describe('the live MCP servers of the Twake services', () => {
     ]);
     const unreadAfter = new Set(await fetchUnreadRoomIds());
 
-    expect(reads.every((content) => !content.startsWith('Error: '))).toBe(true);
+    expect(reads.every((content) => !isReportedError(content))).toBe(true);
     expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
   });
 });
@@ -156,6 +172,8 @@ describe('Beni with the Twake services and the real language model', () => {
   });
 
   it('names who sent the important unread mail, and leaves it unread', async () => {
+    const inboxWarnings = inboxLookup.ok ? [] : inboxLookup.warnings;
+    expect(inboxLookup.ok, inboxWarnings.map(({ line }) => line).join(' ')).toBe(true);
     const inbox = await fetchUnreadMail({ mailboxId: await fetchInboxId() });
     const unreadBefore = await fetchUnreadMail({});
     if (inbox.length === 0) {
@@ -339,13 +357,22 @@ async function fetchUnreadRoomIds(): Promise<string[]> {
   );
 }
 
-/** What a tool of the source's server gives, with the error it reports, if any. */
+/**
+ * What a tool of the source's server gives, with the error it reports, if any. These reads only
+ * prepare and check what Beni does, so a read that fails, or comes back as an error, is made once
+ * more: a fresh server sometimes answers its first call with an error, which stopped 2 runs of 10
+ * on 2026-12-16 before Beni was asked.
+ */
 async function fetchToolContent(
   source: Source,
   tool: string,
   args: Readonly<Record<string, unknown>>,
 ): Promise<string> {
-  const result = await readers.get(source)?.callTool(tool, args);
+  const reader = readers.get(source);
+  let result = await reader?.callTool(tool, args);
+  if (!result?.ok || isReportedError(result.content)) {
+    result = await reader?.callTool(tool, args);
+  }
   if (!result?.ok) {
     throw new Error(`${source.displayName}'s ${tool} failed: ${result?.error ?? 'no server'}`);
   }
@@ -362,9 +389,18 @@ async function fetchToolJson(
   try {
     return JSON.parse(content);
   } catch {
-    // The parser's own error would quote what the source holds.
-    throw new Error(`${source.displayName}'s ${tool} did not give JSON`);
+    // The parser's own error would quote what the source holds, and so would the tool's.
+    throw new Error(
+      isReportedError(content)
+        ? `${source.displayName}'s ${tool} reported an error`
+        : `${source.displayName}'s ${tool} did not give JSON`,
+    );
   }
+}
+
+/** Whether a tool's content is the error that it reported, as the MCP adapter marks it. */
+function isReportedError(content: string): boolean {
+  return content.startsWith('Error: ');
 }
 
 /** The words of a text of three letters or more, lowercase and without accents. */

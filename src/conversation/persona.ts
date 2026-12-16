@@ -3,7 +3,9 @@ import type { SessionLanguage } from './language.ts';
 import {
   type EnglishPersonaPart,
   type FrenchPersonaPart,
+  type PersonaLine,
   selectSources,
+  type SourceFacts,
   type SourceName,
 } from './sources.ts';
 
@@ -50,10 +52,18 @@ const FRENCH_OR = new Intl.ListFormat('fr', { type: 'disjunction' });
 const AMERICAN_OR = new Intl.ListFormat('en-US', { type: 'disjunction' });
 
 /**
+ * The lines of a source as the model reads them: a line that depends on the facts is written for
+ * them.
+ */
+function composeSourceLines(lines: readonly PersonaLine[], facts: SourceFacts): string[] {
+  return lines.map((line) => (typeof line === 'string' ? line : line(facts)));
+}
+
+/**
  * The French lines about some sources: what the tools let the model consult, each source's own
  * lines, how to give the next items, and what Beni cannot do yet. None without a source.
  */
-function composeFrenchLines(parts: readonly FrenchPersonaPart[]): string[] {
+function composeFrenchLines(parts: readonly FrenchPersonaPart[], facts: SourceFacts): string[] {
   const [first, ...others] = parts;
   if (first === undefined) {
     return [];
@@ -64,7 +74,7 @@ function composeFrenchLines(parts: readonly FrenchPersonaPart[]): string[] {
   const cannot = parts.flatMap((part) => (part.cannot === null ? [] : [part.cannot]));
   return [
     `Vos outils vous permettent de consulter ${reads} : pour toute question sur ${about}, même une question de suite, consultez-${pronoun} avec eux plutôt que de répondre de mémoire.`,
-    ...parts.flatMap((part) => part.lines),
+    ...parts.flatMap((part) => composeSourceLines(part.lines, facts)),
     'Si la personne demande la suite, comme « Et les autres ? », relisez avec vos outils et donnez les suivants de la même façon.',
     ...(cannot.length === 0
       ? []
@@ -75,7 +85,7 @@ function composeFrenchLines(parts: readonly FrenchPersonaPart[]): string[] {
 }
 
 /** The English lines about some sources, as composeFrenchLines gives them in French. */
-function composeEnglishLines(parts: readonly EnglishPersonaPart[]): string[] {
+function composeEnglishLines(parts: readonly EnglishPersonaPart[], facts: SourceFacts): string[] {
   const [first, ...others] = parts;
   if (first === undefined) {
     return [];
@@ -85,7 +95,7 @@ function composeEnglishLines(parts: readonly EnglishPersonaPart[]): string[] {
   const cannot = parts.flatMap((part) => (part.cannot === null ? [] : [part.cannot]));
   return [
     `Your tools let you read the person's ${reads}: for any question about ${pronoun}, even a follow-up, read ${pronoun} with your tools rather than answer from memory.`,
-    ...parts.flatMap((part) => part.lines),
+    ...parts.flatMap((part) => composeSourceLines(part.lines, facts)),
     'When the person asks for more, such as "And the others?", read again with your tools and give the next ones the same way.',
     ...(cannot.length === 0
       ? []
@@ -100,14 +110,24 @@ function composeEnglishLines(parts: readonly EnglishPersonaPart[]): string[] {
  * whatever the order they come in, then what it does when it cannot answer: the system message of
  * each chat with the language model, under the line that tells the date (see computeContextLine).
  * A source that is not active adds nothing, so the model is never told of a tool that it does not
- * have.
+ * have. A line of a source that depends on what the startup found is written for these facts.
  */
-export function computePersona(language: SessionLanguage, active: readonly SourceName[]): string {
+export function computePersona(
+  language: SessionLanguage,
+  active: readonly SourceName[],
+  facts: SourceFacts,
+): string {
   const { opening, closing } = PERSONA_BASES[language];
   const sources = selectSources(active);
   const lines =
     language === 'fr'
-      ? composeFrenchLines(sources.map((source) => source.persona.fr))
-      : composeEnglishLines(sources.map((source) => source.persona.en));
+      ? composeFrenchLines(
+          sources.map((source) => source.persona.fr),
+          facts,
+        )
+      : composeEnglishLines(
+          sources.map((source) => source.persona.en),
+          facts,
+        );
   return [...opening, ...lines, ...closing].join('\n');
 }

@@ -26,7 +26,7 @@ import {
 import { makeSayVoice } from './adapters/say-voice.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
-import { type SourceServers, startSourceServers } from './adapters/source-servers.ts';
+import { startSourceServers } from './adapters/source-servers.ts';
 import type { SpeechLimits } from './adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
@@ -47,7 +47,13 @@ import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type { Logger, OutputTarget, VoiceProvider } from './conversation/ports.ts';
 import { findActiveSources, selectSources } from './conversation/sources.ts';
 import { describeError } from './errors.ts';
-import { describeStartupChecks, findSourceWarnings, findStartupProblems } from './startup.ts';
+import {
+  describeStartupChecks,
+  fetchInboxLookup,
+  findSourceWarnings,
+  findStartupProblems,
+  type StartupWarning,
+} from './startup.ts';
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
@@ -161,6 +167,9 @@ async function main(): Promise<number> {
   // once the checks have passed: Beni starts with the others, or with none.
   const sourceServers = await startSourceServers(sources, config.tools.timeoutMs);
   const toolServers = [...sourceServers.started.values()];
+  // The brain's persona gives the model the inbox's id, so the id is looked up before the brain is
+  // built. Beni starts without it when the lookup fails, and the warning comes with the others.
+  const inboxLookup = await fetchInboxLookup(sourceServers);
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
@@ -179,7 +188,11 @@ async function main(): Promise<number> {
       brain: makeChatBrain(
         chatModel,
         makeBrainSettings(config),
-        { servers: toolServers, maxRounds: config.tools.maxRounds },
+        {
+          servers: toolServers,
+          maxRounds: config.tools.maxRounds,
+          inboxId: inboxLookup.ok ? inboxLookup.id : null,
+        },
         SYSTEM_CLOCK,
       ),
       voices,
@@ -227,7 +240,10 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  warnAboutSources(sourceServers, logger);
+  warnAboutSources(
+    [...findSourceWarnings(sourceServers), ...(inboxLookup.ok ? [] : inboxLookup.warnings)],
+    logger,
+  );
   process.stdout.write(
     `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
       `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
@@ -325,8 +341,8 @@ function makeOutputTarget(
  * is, the line is for the presenter, on stderr, and the log event carries the same. Warning cannot
  * fail, so there is nothing to return.
  */
-function warnAboutSources(sourceServers: SourceServers, logger: Logger): void {
-  for (const warning of findSourceWarnings(sourceServers)) {
+function warnAboutSources(warnings: readonly StartupWarning[], logger: Logger): void {
+  for (const warning of warnings) {
     process.stderr.write(`${warning.line}\n`);
     logger.warn(warning.event, warning.fields);
   }

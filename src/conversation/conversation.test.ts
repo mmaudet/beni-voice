@@ -132,6 +132,8 @@ interface Script {
   readonly chatTools?: readonly ToolDescription[];
   /** The active sources, whose servers started; every source by default. */
   readonly sources?: readonly SourceName[];
+  /** The id of the mail's inbox that the startup found; none by default, as when it did not. */
+  readonly inboxId?: string;
   /**
    * The chat model's replies, in turn; an Error makes it throw, as no adapter should, and 'held'
    * keeps the request pending until it is cancelled. Without one, it says the last question back.
@@ -814,7 +816,7 @@ function setUp(script: Script = {}): Beni {
       brain: makeChatBrain(
         chatModel,
         { language: script.language ?? 'fr', place: script.place ?? DEFAULT_PLACE },
-        { servers, maxRounds: script.maxToolRounds ?? 3 },
+        { servers, maxRounds: script.maxToolRounds ?? 3, inboxId: script.inboxId ?? null },
         clock,
       ),
       voices: (script.voices ?? [{ name: 'fake voice' }]).map((voice): VoiceProvider => {
@@ -948,9 +950,24 @@ const CONTEXT_LINES: Readonly<Record<SessionLanguage, string>> = {
   en: "Today is Tuesday, July 14, 2026, and the time is 14:05; the person's default city is Paris.",
 };
 
+/** Beni's line about the important unread mail when the startup found no inbox. */
+const UNREAD_MAIL_LINES: Readonly<Record<SessionLanguage, string>> = {
+  fr: 'Pour ses mails importants non lus, trouvez sa boîte de réception avec list_mailboxes, puis ses mails non lus avec search_emails, et commencez par l’expéditeur du plus récent, avec son sujet résumé en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « Le plus récent vient de Claire Martin, sur le budget ; vous avez cent mails non lus. » Un mail suivi passe avant le plus récent, s’il y en a un ; ne dites pas si un mail est suivi ou non. Ne citez les autres expéditeurs que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+  en: 'For their important unread mail, find their inbox with list_mailboxes, then its unread mail with search_emails, and start with the sender of the latest one, with its subject summed up in a few words, then say how many there are, in one sentence, as in “The latest is from Claire Martin, about the budget; you have a hundred unread emails.” A flagged mail comes before the latest, if there is one; do not say whether a mail is flagged. Mention the other senders only by name, if they fit in your three short sentences.',
+};
+
+/** A made-up id for the inbox, which the real ones are as opaque as. */
+const INBOX_ID = 'inbox-5';
+
+/** Beni's line about the important unread mail once the startup found the inbox, INBOX_ID. */
+const UNREAD_MAIL_LINES_WITH_INBOX: Readonly<Record<SessionLanguage, string>> = {
+  fr: 'Pour ses mails importants non lus, trouvez ses mails non lus avec search_emails, en passant toujours mailboxId "inbox-5", qui est sa boîte de réception, et commencez par l’expéditeur du plus récent, avec son sujet résumé en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « Le plus récent vient de Claire Martin, sur le budget ; vous avez cent mails non lus. » Un mail suivi passe avant le plus récent, s’il y en a un ; ne dites pas si un mail est suivi ou non. Ne citez les autres expéditeurs que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+  en: 'For their important unread mail, find their unread mail with search_emails, always passing mailboxId "inbox-5", which is their inbox, and start with the sender of the latest one, with its subject summed up in a few words, then say how many there are, in one sentence, as in “The latest is from Claire Martin, about the budget; you have a hundred unread emails.” A flagged mail comes before the latest, if there is one; do not say whether a mail is flagged. Mention the other senders only by name, if they fit in your three short sentences.',
+};
+
 /**
  * Beni's system message with every source active, line by line, in each session language, at
- * DEFAULT_WALL_TIME and with DEFAULT_PLACE.
+ * DEFAULT_WALL_TIME and with DEFAULT_PLACE, when the startup found no inbox.
  */
 const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
   fr: [
@@ -963,10 +980,10 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     "Vos outils vous permettent de consulter l'agenda Twake de la personne, ses mails et ses messages du chat : pour toute question sur son agenda, ses mails ou le chat, même une question de suite, consultez-les avec eux plutôt que de répondre de mémoire.",
     "Pour un autre jour qu'aujourd'hui, utilisez get_events_in_range avec une période en anglais, comme tomorrow, next monday ou this week.",
     'Pour l’agenda d’un jour, dites dans une même phrase combien d’événements il compte et le prochain avec son heure, comme dans « Vous avez quatre rendez-vous aujourd’hui ; le prochain est le point équipe, à quatorze heures. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
-    'Pour ses mails importants non lus, trouvez sa boîte de réception avec list_mailboxes, puis ses mails non lus avec search_emails, et commencez par l’expéditeur du plus récent, avec son sujet résumé en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « Le plus récent vient de Claire Martin, sur le budget ; vous avez cent mails non lus. » Un mail suivi passe avant le plus récent, s’il y en a un ; ne dites pas si un mail est suivi ou non. Ne citez les autres expéditeurs que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+    UNREAD_MAIL_LINES.fr,
     'Pour ce que dit un mail, lisez-le avec get_email, puis résumez-le en quelques mots plutôt que de le lire en entier.',
-    'Pour les mentions dans le chat, utilisez get_mentions, et dites dans une même phrase combien il y en a, qui a mentionné la personne en dernier, dans quel salon et à quel propos, en quelques mots, comme dans « On vous a mentionné trois fois ; la dernière fois, c’est Paul, dans le salon Produit, à propos de la démo. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
-    'Pour ses messages non lus dans le chat, dites dans une même phrase combien il y en a, le salon et l’auteur du plus récent, comme dans « Vous avez douze messages non lus ; le dernier vient de Sophie, dans le salon Support. » Ne citez les autres salons que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+    'Pour les mentions dans le chat, utilisez get_mentions, et commencez par qui a mentionné la personne en dernier, dans quel salon et à quel propos, en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « La dernière fois, c’est Paul, dans le salon Produit, à propos de la démo ; on vous a mentionné trois fois. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+    'Pour ses messages non lus dans le chat, commencez par l’auteur et le salon du plus récent, puis dites combien il y en a, dans une même phrase, comme dans « Le dernier vient de Sophie, dans le salon Support ; vous avez douze messages non lus. » Ne résumez pas ce qu’ils disent. Ne citez les autres salons que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
     'Si la personne demande la suite, comme « Et les autres ? », relisez avec vos outils et donnez les suivants de la même façon.',
     "Vous ne pouvez pas encore créer, modifier ni supprimer d'événement, ni envoyer, répondre à ou transférer un mail, ni écrire dans le chat : si on vous le demande, dites simplement que ce n'est pas encore possible.",
     "Si vous ne savez pas, dites-le plutôt que d'inventer.",
@@ -982,10 +999,10 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     "Your tools let you read the person's Twake calendar, mail and chat messages: for any question about them, even a follow-up, read them with your tools rather than answer from memory.",
     'For a day other than today, use get_events_in_range with a period in English, such as tomorrow, next Monday or this week.',
     'For a day’s agenda, say in one sentence how many events it holds and the next one with its time, as in “You have four meetings today; the next one is the team meeting, at two in the afternoon.” Mention the others only by name, if they fit in your three short sentences.',
-    'For their important unread mail, find their inbox with list_mailboxes, then its unread mail with search_emails, and start with the sender of the latest one, with its subject summed up in a few words, then say how many there are, in one sentence, as in “The latest is from Claire Martin, about the budget; you have a hundred unread emails.” A flagged mail comes before the latest, if there is one; do not say whether a mail is flagged. Mention the other senders only by name, if they fit in your three short sentences.',
+    UNREAD_MAIL_LINES.en,
     'For what a mail says, read it with get_email, then sum it up in a few words rather than read it out in full.',
-    'For chat mentions, use get_mentions, and say in one sentence how many there are, who mentioned the person last, in which room and about what, in a few words, as in “You were mentioned three times; the last time was Paul, in the Product room, about the demo.” Mention the others only by name, if they fit in your three short sentences.',
-    'For their unread chat messages, say in one sentence how many there are, and the room and author of the latest one, as in “You have twelve unread messages; the latest is from Sophie, in the Support room.” Mention the other rooms only by name, if they fit in your three short sentences.',
+    'For chat mentions, use get_mentions, and start with who mentioned the person last, in which room and about what, in a few words, then say how many there are, in one sentence, as in “The last time was Paul, in the Product room, about the demo; you were mentioned three times.” Mention the others only by name, if they fit in your three short sentences.',
+    'For their unread chat messages, start with the author and the room of the latest one, then say how many there are, in one sentence, as in “The latest is from Sophie, in the Support room; you have twelve unread messages.” Do not sum up what they say. Mention the other rooms only by name, if they fit in your three short sentences.',
     'When the person asks for more, such as "And the others?", read again with your tools and give the next ones the same way.',
     'You cannot create, change or delete events, send, reply to or forward mail, or write in the chat yet: if asked, simply say it is not possible yet.',
     'When you do not know, say so rather than make something up.',
@@ -1108,6 +1125,22 @@ describe("Beni's system message", () => {
       await askAQuestion(beni);
 
       expect(systemMessageOf(beni.chatRequests[0])).toBe(SYSTEM_MESSAGES[language]);
+    },
+  );
+
+  it.each(['fr', 'en'] as const)(
+    "gives the model the inbox's id for search_emails in place of finding it, when the startup found it, word for word, in a session in %s",
+    async (language) => {
+      const beni = setUp({ language, inboxId: INBOX_ID });
+
+      await askAQuestion(beni);
+
+      const expected = SYSTEM_MESSAGES[language]
+        .split('\n')
+        .map((line) =>
+          line === UNREAD_MAIL_LINES[language] ? UNREAD_MAIL_LINES_WITH_INBOX[language] : line,
+        );
+      expect(systemMessageOf(beni.chatRequests[0]).split('\n')).toEqual(expected);
     },
   );
 

@@ -203,10 +203,11 @@ describe('the beni-voice command', () => {
     expect(capture).toHaveLength(1);
     expect(capture.filter(isRunning)).toEqual([]);
     expect(listSayTempDirs()).toEqual(tempDirsBefore);
-    // The live servers all start and list every allowed tool as only reading, so Beni has no source
-    // or tool to warn of.
+    // The live servers all start and list every allowed tool as only reading, and Twake Mail lists
+    // its inbox, so Beni has no source, tool or inbox to warn of.
     expect(beniVoice.stderr).not.toContain('tool_unavailable');
     expect(beniVoice.stderr).not.toContain('source_unavailable');
+    expect(logEventsOf(beniVoice.stderr)).not.toContain('inbox_not_found');
     expect(logEventsOf(beniVoice.stderr)).toContain('turn');
     expect(logEventsOf(beniVoice.stderr)).toContain('question_ended');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_failed');
