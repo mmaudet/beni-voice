@@ -49,6 +49,7 @@ import { findActiveSources, selectSources } from './conversation/sources.ts';
 import { describeError } from './errors.ts';
 import {
   describeStartupChecks,
+  fetchInboxLookup,
   findSourceWarnings,
   findStartupProblems,
   type StartupWarning,
@@ -166,6 +167,9 @@ async function main(): Promise<number> {
   // once the checks have passed: Beni starts with the others, or with none.
   const sourceServers = await startSourceServers(sources, config.tools.timeoutMs);
   const toolServers = [...sourceServers.started.values()];
+  // The brain's persona gives the model the inbox's id, so the id is looked up before the brain is
+  // built. Beni starts without it when the lookup fails, and the warning comes with the others.
+  const inboxLookup = await fetchInboxLookup(sourceServers);
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
@@ -184,7 +188,11 @@ async function main(): Promise<number> {
       brain: makeChatBrain(
         chatModel,
         makeBrainSettings(config),
-        { servers: toolServers, maxRounds: config.tools.maxRounds, inboxId: null },
+        {
+          servers: toolServers,
+          maxRounds: config.tools.maxRounds,
+          inboxId: inboxLookup.ok ? inboxLookup.id : null,
+        },
         SYSTEM_CLOCK,
       ),
       voices,
@@ -232,7 +240,10 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  warnAboutSources(findSourceWarnings(sourceServers), logger);
+  warnAboutSources(
+    [...findSourceWarnings(sourceServers), ...(inboxLookup.ok ? [] : inboxLookup.warnings)],
+    logger,
+  );
   process.stdout.write(
     `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
       `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +

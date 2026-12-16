@@ -8,6 +8,7 @@ import { computeOfferedName, makeChatBrain } from '../conversation/chat-brain.ts
 import type { Answer, Brain } from '../conversation/ports.ts';
 import { SOURCE_NAMES, SOURCES, selectSources, type Source } from '../conversation/sources.ts';
 import { isRecord } from '../json.ts';
+import { fetchInboxLookup, type InboxLookup } from '../startup.ts';
 import { fetchLlmKey, fetchTestConfig, findSpeechProblems, makeTestChatModel } from './support.ts';
 
 // End-to-end tests of Beni with the Twake services, against their live MCP servers, which
@@ -58,6 +59,8 @@ interface ListedChatMessage {
 let servers: ReadonlyMap<Source, RunningToolServer> = new Map();
 /** The servers that the tests read through, apart from Beni's. */
 let readers: ReadonlyMap<Source, RunningToolServer> = new Map();
+/** What the startup finds of the mail's inbox, as beni-voice looks for it. */
+let inboxLookup: InboxLookup;
 let brain: Brain;
 
 beforeAll(async () => {
@@ -75,10 +78,13 @@ beforeAll(async () => {
   if (failures.length > 0) {
     throw new Error(`these tests need the servers of the Twake services: ${failures.join('; ')}`);
   }
+  // As beni-voice does, so that the mail's line is the one it gives the model. When it finds no
+  // inbox, the mail test fails first, and the other tests do not depend on it.
+  inboxLookup = await fetchInboxLookup(forBeni);
   const tools = {
     servers: [...servers.values()],
     maxRounds: config.tools.maxRounds,
-    inboxId: null,
+    inboxId: inboxLookup.ok ? inboxLookup.id : null,
   };
   brain = makeChatBrain(
     makeTestChatModel(config, apiKey),
@@ -160,6 +166,8 @@ describe('Beni with the Twake services and the real language model', () => {
   });
 
   it('names who sent the important unread mail, and leaves it unread', async () => {
+    const inboxWarnings = inboxLookup.ok ? [] : inboxLookup.warnings;
+    expect(inboxLookup.ok, inboxWarnings.map(({ line }) => line).join(' ')).toBe(true);
     const inbox = await fetchUnreadMail({ mailboxId: await fetchInboxId() });
     const unreadBefore = await fetchUnreadMail({});
     if (inbox.length === 0) {

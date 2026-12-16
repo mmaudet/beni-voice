@@ -10,9 +10,14 @@ import {
   type SourceServers,
 } from './adapters/source-servers.ts';
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
+import { fetchInboxId, LIST_MAILBOXES_TOOL } from './adapters/twake-mail-inbox.ts';
 import { type AudioFrame, isDigitalSilence } from './audio/frames.ts';
 import type { Config } from './config.ts';
-import { findUnavailableTools, type UnavailableTool } from './conversation/allowed-tools.ts';
+import {
+  findUnavailableTools,
+  isOffered,
+  type UnavailableTool,
+} from './conversation/allowed-tools.ts';
 import type { LogFields, OutputTarget, Recorder } from './conversation/ports.ts';
 import { SOURCE_NAMES, type Source, SOURCES } from './conversation/sources.ts';
 import { ensureFullStop, joinInEnglish, normalizeToOneLine } from './text.ts';
@@ -118,6 +123,48 @@ function describeUnavailableTool(source: Source, unavailable: UnavailableTool): 
       ? `does not list ${unavailable.tool}`
       : `lists ${unavailable.tool} without saying that it only reads`;
   return `${source.displayName}'s server ${why}, so Beni will not use it.`;
+}
+
+/** What the startup learned of the mail's inbox: its id, or the warnings of why it has none. */
+export type InboxLookup =
+  | { readonly ok: true; readonly id: string }
+  | { readonly ok: false; readonly warnings: readonly StartupWarning[] };
+
+/**
+ * Looks up the mail's inbox on its server, for the mail's line to give the model its id. As for the
+ * model, the call is made only when the server lists the tool as one that only reads. With no mail
+ * server running, there is nothing to look up and no warning: those of the sources say why.
+ */
+export async function fetchInboxLookup(sourceServers: SourceServers): Promise<InboxLookup> {
+  const server = sourceServers.started.get(SOURCES.mail);
+  if (server === undefined) {
+    return { ok: false, warnings: [] };
+  }
+  const listing = server.tools.find(({ name }) => name === LIST_MAILBOXES_TOOL);
+  if (listing === undefined || !isOffered(SOURCES.mail, listing)) {
+    return makeInboxNotFound(
+      `its server does not offer ${LIST_MAILBOXES_TOOL} as a tool that only reads`,
+    );
+  }
+  const inbox = await fetchInboxId(server);
+  return inbox.ok ? inbox : makeInboxNotFound(inbox.error);
+}
+
+/** What the startup learns when it finds no inbox: the reason, as a warning and as a log event. */
+function makeInboxNotFound(reason: string): InboxLookup {
+  return {
+    ok: false,
+    warnings: [
+      {
+        line:
+          `${SOURCES.mail.displayName}'s inbox was not found, as ${reason}. ` +
+          'Beni leaves the model to find it, and the model may then name unread mail from ' +
+          'another mailbox.',
+        event: 'inbox_not_found',
+        fields: { reason },
+      },
+    ],
+  };
 }
 
 export interface StartupDependencies {

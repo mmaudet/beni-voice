@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import type { RunningToolServer } from './adapters/mcp-tool-server.ts';
 import type { SourceServers } from './adapters/source-servers.ts';
-import type { ToolDescription } from './conversation/ports.ts';
+import type { ToolDescription, ToolResult } from './conversation/ports.ts';
 import { type Source, SOURCES } from './conversation/sources.ts';
-import { describeStartupChecks, findSourceWarnings } from './startup.ts';
+import { describeStartupChecks, fetchInboxLookup, findSourceWarnings } from './startup.ts';
 
 describe('what the startup says that it checks', () => {
   it('names the services of every active source, then the microphone', () => {
@@ -67,6 +67,33 @@ function makeServer(source: Source, faults: ServerFaults = {}): RunningToolServe
     callTool: () => Promise.resolve({ ok: true, content: 'Nothing.' }),
     close: () => Promise.resolve(),
   };
+}
+
+/** A call that a fake server ran. */
+interface ServerCall {
+  readonly tool: string;
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The server of the mail, listing the tools that its source allows but for its faults, and
+ * answering list_mailboxes with the listing. It records the calls that it ran, in order.
+ */
+function makeMailServer(
+  listing: ToolResult,
+  faults: ServerFaults = {},
+): { readonly server: RunningToolServer; readonly calls: ServerCall[] } {
+  const calls: ServerCall[] = [];
+  const server: RunningToolServer = {
+    ...makeServer(SOURCES.mail, faults),
+    callTool: (tool, args) => {
+      calls.push({ tool, args });
+      return Promise.resolve(
+        tool === 'list_mailboxes' ? listing : { ok: true, content: 'Nothing.' },
+      );
+    },
+  };
+  return { server, calls };
 }
 
 /** What the servers of some sources came to: those that started, and why the others did not. */
@@ -239,5 +266,99 @@ describe('what the startup warns of in the sources', () => {
         fields: { server: 'twake-mail', tool: 'get_email', reason: 'missing' },
       },
     ]);
+  });
+});
+
+describe("what the startup finds of the mail's inbox", () => {
+  it('asks the mail server for the inbox, and gives the id of the mailbox that it lists', async () => {
+    const { server, calls } = makeMailServer({
+      ok: true,
+      content: JSON.stringify([
+        { id: 'sent-2', name: 'Sent', role: 'sent' },
+        { id: 'inbox-5', name: 'Inbox', role: 'inbox' },
+      ]),
+    });
+
+    const inbox = await fetchInboxLookup(makeSourceServers({ started: [[SOURCES.mail, server]] }));
+
+    expect(inbox).toEqual({ ok: true, id: 'inbox-5' });
+    expect(calls).toEqual([{ tool: 'list_mailboxes', args: { role: 'inbox' } }]);
+  });
+
+  it('warns with the reason, and logs the same, when the call fails or times out', async () => {
+    const { server } = makeMailServer({ ok: false, error: 'MCP error -32603: Secret project' });
+
+    const inbox = await fetchInboxLookup(makeSourceServers({ started: [[SOURCES.mail, server]] }));
+
+    expect(inbox).toEqual({
+      ok: false,
+      warnings: [
+        {
+          line:
+            "Twake Mail's inbox was not found, as list_mailboxes failed or timed out. " +
+            'Beni leaves the model to find it, and the model may then name unread mail from ' +
+            'another mailbox.',
+          event: 'inbox_not_found',
+          fields: { reason: 'list_mailboxes failed or timed out' },
+        },
+      ],
+    });
+  });
+
+  it('warns without quoting the mailboxes when the server lists no inbox', async () => {
+    const { server } = makeMailServer({
+      ok: true,
+      content: JSON.stringify([{ id: 'sent-2', name: 'Secret project', role: 'sent' }]),
+    });
+
+    const inbox = await fetchInboxLookup(makeSourceServers({ started: [[SOURCES.mail, server]] }));
+
+    expect(inbox.ok).toBe(false);
+    expect(inbox.ok ? [] : inbox.warnings.map(({ event, fields }) => ({ event, fields }))).toEqual([
+      { event: 'inbox_not_found', fields: { reason: 'list_mailboxes listed no inbox' } },
+    ]);
+    expect(JSON.stringify(inbox)).not.toContain('Secret project');
+  });
+
+  it.each([
+    { fault: 'does not list list_mailboxes', faults: { missing: ['list_mailboxes'] } },
+    {
+      fault: 'lists list_mailboxes without saying that it only reads',
+      faults: { mayWrite: ['list_mailboxes'] },
+    },
+  ])(
+    'does not ask a server that $fault, and warns that it does not offer it',
+    async ({ faults }) => {
+      const listing = JSON.stringify([{ id: 'inbox-5', role: 'inbox' }]);
+      const { server, calls } = makeMailServer({ ok: true, content: listing }, faults);
+
+      const inbox = await fetchInboxLookup(
+        makeSourceServers({ started: [[SOURCES.mail, server]] }),
+      );
+
+      expect(calls).toEqual([]);
+      expect(
+        inbox.ok ? [] : inbox.warnings.map(({ event, fields }) => ({ event, fields })),
+      ).toEqual([
+        {
+          event: 'inbox_not_found',
+          fields: { reason: 'its server does not offer list_mailboxes as a tool that only reads' },
+        },
+      ]);
+    },
+  );
+
+  it('has nothing to find or to warn of when the mail is not an active source', async () => {
+    const inbox = await fetchInboxLookup(makeSourceServers({}));
+
+    expect(inbox).toEqual({ ok: false, warnings: [] });
+  });
+
+  it('leaves a mail server that did not start to the warnings of the sources', async () => {
+    const servers = makeSourceServers({
+      failures: [[SOURCES.mail, 'mcp-twake-ai is not installed']],
+    });
+
+    expect(await fetchInboxLookup(servers)).toEqual({ ok: false, warnings: [] });
   });
 });
