@@ -364,6 +364,16 @@ describe("the conversation's settings", () => {
 
     expect(loaded.ok && makeConversationSettings(loaded.config, 'fr').language).toBe('fr');
   });
+
+  it('can be for the sources that started rather than those of the config', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && makeConversationSettings(loaded.config, 'fr', ['chat']).sources).toEqual([
+      'chat',
+    ]);
+  });
 });
 
 describe('the output target setting', () => {

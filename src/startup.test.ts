@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeStartupChecks } from './startup.ts';
+import type { RunningToolServer } from './adapters/mcp-tool-server.ts';
+import type { SourceServers } from './adapters/source-servers.ts';
+import type { ToolDescription } from './conversation/ports.ts';
+import { type Source, SOURCES } from './conversation/sources.ts';
+import { describeStartupChecks, findSourceWarnings } from './startup.ts';
 
 describe('what the startup says that it checks', () => {
   it('names the services of every active source, then the microphone', () => {
@@ -37,5 +41,203 @@ describe('what the startup says that it checks', () => {
       'Checking ffmpeg, the voices, the transcription service, the language model, ' +
         "Twake Calendar, the robot's daemon and the microphone…",
     );
+  });
+});
+
+/** What is wrong with a server that started: allowed tools that it lacks or may write with. */
+interface ServerFaults {
+  /** Allowed tools that it does not list. */
+  readonly missing?: readonly string[];
+  /** Allowed tools that it lists without saying that they only read. */
+  readonly mayWrite?: readonly string[];
+}
+
+/** The server of a source that started, listing the tools the source allows but for its faults. */
+function makeServer(source: Source, faults: ServerFaults = {}): RunningToolServer {
+  return {
+    name: source.serverName,
+    tools: source.tools
+      .filter((name) => faults.missing?.includes(name) !== true)
+      .map((name): ToolDescription => ({
+        name,
+        description: `The ${name} tool.`,
+        inputSchema: { type: 'object', properties: {} },
+        readOnly: faults.mayWrite?.includes(name) !== true,
+      })),
+    callTool: () => Promise.resolve({ ok: true, content: 'Nothing.' }),
+    close: () => Promise.resolve(),
+  };
+}
+
+/** What the servers of some sources came to: those that started, and why the others did not. */
+interface Outcomes {
+  readonly started?: readonly (readonly [Source, RunningToolServer])[];
+  readonly failures?: readonly (readonly [Source, string])[];
+}
+
+function makeSourceServers({ started = [], failures = [] }: Outcomes): SourceServers {
+  return { started: new Map(started), failures: new Map(failures) };
+}
+
+describe('what the startup warns of in the sources', () => {
+  it('names an allowed tool that the server of a source does not list, and logs the same', () => {
+    const servers = makeSourceServers({
+      started: [[SOURCES.chat, makeServer(SOURCES.chat, { missing: ['get_mentions'] })]],
+    });
+
+    expect(findSourceWarnings(servers)).toEqual([
+      {
+        line: "Twake Chat's server does not list get_mentions, so Beni will not use it.",
+        event: 'tool_unavailable',
+        fields: { server: 'twake-chat', tool: 'get_mentions', reason: 'missing' },
+      },
+    ]);
+  });
+
+  it('names an allowed tool that its server lists without saying that it only reads', () => {
+    const servers = makeSourceServers({
+      started: [[SOURCES.mail, makeServer(SOURCES.mail, { mayWrite: ['get_email'] })]],
+    });
+
+    expect(findSourceWarnings(servers)).toEqual([
+      {
+        line:
+          "Twake Mail's server lists get_email without saying that it only reads, " +
+          'so Beni will not use it.',
+        event: 'tool_unavailable',
+        fields: { server: 'twake-mail', tool: 'get_email', reason: 'may write' },
+      },
+    ]);
+  });
+
+  it('has nothing to say when each server lists its allowed tools as only reading', () => {
+    const servers = makeSourceServers({
+      started: [
+        [SOURCES.calendar, makeServer(SOURCES.calendar)],
+        [SOURCES.mail, makeServer(SOURCES.mail)],
+        [SOURCES.chat, makeServer(SOURCES.chat)],
+      ],
+    });
+
+    expect(findSourceWarnings(servers)).toEqual([]);
+  });
+
+  it('covers every source that started, one after the other', () => {
+    const servers = makeSourceServers({
+      started: [
+        [SOURCES.calendar, makeServer(SOURCES.calendar, { missing: ['search_events'] })],
+        [SOURCES.mail, makeServer(SOURCES.mail)],
+        [SOURCES.chat, makeServer(SOURCES.chat, { mayWrite: ['get_unread'] })],
+      ],
+    });
+
+    expect(findSourceWarnings(servers).map(({ line }) => line)).toEqual([
+      "Twake Calendar's server does not list search_events, so Beni will not use it.",
+      "Twake Chat's server lists get_unread without saying that it only reads, " +
+        'so Beni will not use it.',
+    ]);
+  });
+
+  it('names a source whose server did not start, why, and how to log in, and logs the same', () => {
+    const servers = makeSourceServers({
+      failures: [[SOURCES.calendar, 'mcp-twake-ai is not installed']],
+    });
+
+    expect(findSourceWarnings(servers)).toEqual([
+      {
+        line:
+          'Twake Calendar is off, as its MCP server did not start with ' +
+          'mcp-twake-ai run dav --agent beni-voice: mcp-twake-ai is not installed. ' +
+          'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in ' +
+          'to Twake with: mcp-twake-ai login',
+        event: 'source_unavailable',
+        fields: { source: 'calendar', reason: 'mcp-twake-ai is not installed' },
+      },
+    ]);
+  });
+
+  it("gives the command that logs in to the chat, which is not the other services'", () => {
+    const servers = makeSourceServers({
+      failures: [[SOURCES.chat, 'Connection closed. It said: Matrix device not found']],
+    });
+
+    expect(findSourceWarnings(servers).map(({ line }) => line)).toEqual([
+      'Twake Chat is off, as its MCP server did not start with ' +
+        'mcp-twake-ai run chat --agent beni-voice: Connection closed. It said: Matrix device ' +
+        'not found. beni-voice reads Twake through mcp-twake-ai: check that it is installed, ' +
+        'and log in to Twake with: mcp-twake-ai login --chat --agent beni-voice',
+    ]);
+  });
+
+  it('puts what the server said on one line, and logs the reason as it was given', () => {
+    const reason =
+      'Connection closed. It said: Loading module 1…\nLoading module 2…\n' +
+      'Not logged in. Run: mcp-twake-ai login';
+    const servers = makeSourceServers({ failures: [[SOURCES.mail, reason]] });
+
+    const [warning] = findSourceWarnings(servers);
+
+    expect(warning?.line).toBe(
+      'Twake Mail is off, as its MCP server did not start with ' +
+        'mcp-twake-ai run mail --agent beni-voice: Connection closed. It said: ' +
+        'Loading module 1…; Loading module 2…; Not logged in. Run: mcp-twake-ai login. ' +
+        'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in ' +
+        'to Twake with: mcp-twake-ai login',
+    );
+    expect(warning?.fields).toEqual({ source: 'mail', reason });
+  });
+
+  it.each(['Not logged in.', 'Not logged in'])(
+    'ends what the server said, "%s", with a single period',
+    (said) => {
+      const servers = makeSourceServers({
+        failures: [[SOURCES.calendar, `Connection closed. It said: ${said}`]],
+      });
+
+      const [warning] = findSourceWarnings(servers);
+
+      expect(warning?.line).toContain('It said: Not logged in. beni-voice reads Twake');
+    },
+  );
+
+  it('names each source that did not start, in the order of the sources', () => {
+    const servers = makeSourceServers({
+      failures: [
+        [SOURCES.chat, 'mcp-twake-ai is not installed'],
+        [SOURCES.calendar, 'mcp-twake-ai is not installed'],
+        [SOURCES.mail, 'mcp-twake-ai is not installed'],
+      ],
+    });
+
+    expect(findSourceWarnings(servers).map(({ fields }) => fields.source)).toEqual([
+      'calendar',
+      'mail',
+      'chat',
+    ]);
+  });
+
+  it('names the sources that did not start, then the tools that the others do not offer', () => {
+    const servers = makeSourceServers({
+      started: [[SOURCES.mail, makeServer(SOURCES.mail, { missing: ['get_email'] })]],
+      failures: [
+        [SOURCES.calendar, 'mcp-twake-ai is not installed'],
+        [SOURCES.chat, 'mcp-twake-ai is not installed'],
+      ],
+    });
+
+    expect(findSourceWarnings(servers).map(({ event, fields }) => ({ event, fields }))).toEqual([
+      {
+        event: 'source_unavailable',
+        fields: { source: 'calendar', reason: 'mcp-twake-ai is not installed' },
+      },
+      {
+        event: 'source_unavailable',
+        fields: { source: 'chat', reason: 'mcp-twake-ai is not installed' },
+      },
+      {
+        event: 'tool_unavailable',
+        fields: { server: 'twake-mail', tool: 'get_email', reason: 'missing' },
+      },
+    ]);
   });
 });

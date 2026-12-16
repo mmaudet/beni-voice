@@ -1,10 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
 import { encodeWav } from '../audio/wav.ts';
 import type { Recorder, RecorderStart, RecordingStop } from '../conversation/ports.ts';
 import { joinPieces } from '../conversation/speech.ts';
-import { findLatePieces, hasWholePhrase, makeReplayRecorder } from './support.ts';
+import {
+  findLatePieces,
+  hasInOrder,
+  hasWholePhrase,
+  makePathWithout,
+  makeReplayRecorder,
+  makeTestTempDir,
+  parseLogRecords,
+} from './support.ts';
 
 /** Log lines as beni-voice writes them. */
 const LOGS = [
@@ -35,6 +46,100 @@ describe('a phrase looked for as whole words', () => {
 
   it('is never found when it has no words', () => {
     expect(hasWholePhrase(LOGS, ' … ')).toBe(false);
+  });
+});
+
+describe('two phrases looked for in order', () => {
+  const OUTPUT = 'Checking ffmpeg…\nTwake Chat is off.\nBeni is ready.\n';
+
+  it('are found when the second comes after the first', () => {
+    expect(hasInOrder(OUTPUT, 'Twake Chat is off.', 'Beni is ready.')).toBe(true);
+  });
+
+  it('are not found when the second comes before the first', () => {
+    expect(hasInOrder(OUTPUT, 'Beni is ready.', 'Twake Chat is off.')).toBe(false);
+  });
+
+  it('are not found when the second is only the first again', () => {
+    expect(hasInOrder(OUTPUT, 'Beni is ready.', 'Beni is ready.')).toBe(false);
+  });
+
+  it('are not found when either is missing', () => {
+    expect(hasInOrder(OUTPUT, 'Twake Mail is off.', 'Beni is ready.')).toBe(false);
+    expect(hasInOrder(OUTPUT, 'Twake Chat is off.', 'Bye.')).toBe(false);
+  });
+});
+
+describe('the log records on stderr', () => {
+  it('are the JSON lines, among the plain lines for the presenter', () => {
+    const stderr = [
+      'Twake Chat is off, as its MCP server did not start with mcp-twake-ai: not installed.',
+      '{"level":"warn","event":"source_unavailable","source":"chat"}',
+      '',
+      '{"level":"info","event":"turn"}',
+      '',
+    ].join('\n');
+
+    expect(parseLogRecords(stderr)).toEqual([
+      { level: 'warn', event: 'source_unavailable', source: 'chat' },
+      { level: 'info', event: 'turn' },
+    ]);
+  });
+
+  it('are none when stderr holds plain lines only', () => {
+    expect(parseLogRecords('Phonon is off, as it did not answer.\n')).toEqual([]);
+  });
+});
+
+const folders: string[] = [];
+
+afterEach(() => {
+  for (const folder of folders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+/** A temporary folder that holds files of these names, each one that can be run or not. */
+function makeFolderOf(files: Readonly<Record<string, 'runs' | 'does not run'>>): string {
+  const folder = makeTestTempDir();
+  folders.push(folder);
+  for (const [name, runs] of Object.entries(files)) {
+    const file = join(folder, name);
+    writeFileSync(file, '#!/bin/sh\n');
+    chmodSync(file, runs === 'runs' ? 0o755 : 0o644);
+  }
+  return folder;
+}
+
+describe('the PATH without a command', () => {
+  it('leaves out the folders that hold the command, and keeps the others in order', () => {
+    const first = makeFolderOf({ ffmpeg: 'runs' });
+    const second = makeFolderOf({ 'mcp-twake-ai': 'runs', uv: 'runs' });
+    const third = makeFolderOf({});
+    const fourth = makeFolderOf({ 'mcp-twake-ai': 'runs' });
+
+    const path = makePathWithout('mcp-twake-ai', [first, second, third, fourth].join(delimiter));
+
+    expect(path).toBe([first, third].join(delimiter));
+  });
+
+  it('keeps a folder whose file of that name cannot be run, or is a folder', () => {
+    const notRunnable = makeFolderOf({ 'mcp-twake-ai': 'does not run' });
+    const holdsAFolder = makeFolderOf({});
+    mkdirSync(join(holdsAFolder, 'mcp-twake-ai'));
+
+    const path = makePathWithout('mcp-twake-ai', [notRunnable, holdsAFolder].join(delimiter));
+
+    expect(path).toBe([notRunnable, holdsAFolder].join(delimiter));
+  });
+
+  it('leaves out the empty entries, which stand for the current folder', () => {
+    const first = makeFolderOf({});
+    const second = makeFolderOf({});
+
+    const path = makePathWithout('mcp-twake-ai', [first, '', second].join(delimiter));
+
+    expect(path).toBe([first, second].join(delimiter));
   });
 });
 

@@ -4,11 +4,18 @@ import { describeAddCommand, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
 import type { OpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { runProcess } from './adapters/processes.ts';
 import { hasSayVoice } from './adapters/say-voice.ts';
+import {
+  describeLoginCommand,
+  describeStartCommand,
+  type SourceServers,
+} from './adapters/source-servers.ts';
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
 import { type AudioFrame, isDigitalSilence } from './audio/frames.ts';
 import type { Config } from './config.ts';
-import type { OutputTarget, Recorder } from './conversation/ports.ts';
-import { joinInEnglish } from './text.ts';
+import { findUnavailableTools, type UnavailableTool } from './conversation/allowed-tools.ts';
+import type { LogFields, OutputTarget, Recorder } from './conversation/ports.ts';
+import { SOURCE_NAMES, type Source, SOURCES } from './conversation/sources.ts';
+import { ensureFullStop, joinInEnglish, normalizeToOneLine } from './text.ts';
 
 const MICROPHONE_PROBE_MS = 500;
 
@@ -48,6 +55,69 @@ export function describeStartupChecks(
     'the microphone',
   ];
   return `Checking ${joinInEnglish(checks)}…`;
+}
+
+/**
+ * What the startup warns the presenter of before Beni is ready: a plain line for stderr, and the
+ * log event that carries the same.
+ */
+export interface StartupWarning {
+  /** The line for stderr, without its line break. */
+  readonly line: string;
+  readonly event: string;
+  readonly fields: LogFields;
+}
+
+/**
+ * What the startup warns of in the sources, which it goes on with: each source whose server did
+ * not start, in the order of the sources, which Beni leaves out as it does one that is not active,
+ * then each allowed tool that the server of a source that started does not offer, which the model
+ * is not offered. Each source that started is covered, whichever of the others did not.
+ */
+export function findSourceWarnings(sourceServers: SourceServers): StartupWarning[] {
+  const unavailableSources = SOURCE_NAMES.flatMap((name): StartupWarning[] => {
+    const source = SOURCES[name];
+    const reason = sourceServers.failures.get(source);
+    return reason === undefined
+      ? []
+      : [
+          {
+            line: describeUnavailableSource(source, reason),
+            event: 'source_unavailable',
+            fields: { source: name, reason },
+          },
+        ];
+  });
+  const unavailableTools = [...sourceServers.started].flatMap(([source, server]) =>
+    findUnavailableTools([source], [server]).map((unavailable): StartupWarning => ({
+      line: describeUnavailableTool(source, unavailable),
+      event: 'tool_unavailable',
+      fields: { server: unavailable.server, tool: unavailable.tool, reason: unavailable.reason },
+    })),
+  );
+  return [...unavailableSources, ...unavailableTools];
+}
+
+/**
+ * What the presenter reads of a source whose server did not start: why, on one line, and how to
+ * fix it. The launcher signs in to Twake with its own session, which the presenter opens.
+ */
+function describeUnavailableSource(source: Source, reason: string): string {
+  return (
+    `${source.displayName} is off, as its MCP server did not start with ` +
+    `${describeStartCommand(source)}: ${ensureFullStop(normalizeToOneLine(reason))} ` +
+    'beni-voice reads Twake through mcp-twake-ai: check that it is installed, and log in to ' +
+    `Twake with: ${describeLoginCommand(source)}`
+  );
+}
+
+/** What the presenter reads of an allowed tool that its server does not offer. */
+function describeUnavailableTool(source: Source, unavailable: UnavailableTool): string {
+  const why =
+    unavailable.reason === 'missing'
+      ? `does not list ${unavailable.tool}`
+      : `lists ${unavailable.tool} without saying that it only reads`;
+  return `${source.displayName}'s server ${why}, so Beni will not use it.`;
 }
 
 export interface StartupDependencies {

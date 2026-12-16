@@ -24,6 +24,7 @@ import {
   makeReplayRecorder,
   makeTestTempDir,
   occurrences,
+  parseLogRecords,
   SILENT_PLAYBACK,
   TEST_TEMP_DIR_PREFIX,
   textsOf,
@@ -201,8 +202,10 @@ describe('the beni-voice command', () => {
     expect(capture).toHaveLength(1);
     expect(capture.filter(isRunning)).toEqual([]);
     expect(listSayTempDirs()).toEqual(tempDirsBefore);
-    // Its warning is a plain line on stderr, which logEventsOf could not read.
+    // The live servers all start and list every allowed tool as only reading, so Beni has no source
+    // or tool to warn of.
     expect(beniVoice.stderr).not.toContain('tool_unavailable');
+    expect(beniVoice.stderr).not.toContain('source_unavailable');
     expect(logEventsOf(beniVoice.stderr)).toContain('turn');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_failed');
     expect(logEventsOf(beniVoice.stderr)).not.toContain('keep_warm_unavailable');
@@ -271,15 +274,7 @@ function listSayTempDirs(): string[] {
 }
 
 function logEventsOf(stderr: string): string[] {
-  return stderr
-    .split('\n')
-    .filter((line) => line !== '')
-    .map((line) => {
-      const record: unknown = JSON.parse(line);
-      return typeof record === 'object' && record !== null && 'event' in record
-        ? String(record.event)
-        : '';
-    });
+  return parseLogRecords(stderr).flatMap(({ event }) => (typeof event === 'string' ? [event] : []));
 }
 
 /** What Beni heard and said, as shown in the terminal. */

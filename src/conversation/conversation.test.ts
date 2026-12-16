@@ -33,7 +33,7 @@ import type {
   WarmPeriod,
   Warmth,
 } from './ports.ts';
-import { SOURCE_NAMES, type SourceName } from './sources.ts';
+import { findActiveSources, SOURCE_NAMES, type SourceName } from './sources.ts';
 
 class FakeClock implements Clock {
   #now = 0;
@@ -773,7 +773,8 @@ function setUp(script: Script = {}): Beni {
     {
       language: script.language ?? 'fr',
       historyExchanges: script.historyExchanges ?? 10,
-      sources: script.sources ?? SOURCE_NAMES,
+      // The sources that Beni reads are those of the servers it was given, as in the command.
+      sources: findActiveSources(servers),
     },
   );
   return { ...beni, conversation };
@@ -1738,6 +1739,58 @@ describe('the tools of the Twake services', () => {
         message: 'the model called a tool after its last round of tool calls',
       },
     ]);
+  });
+});
+
+// A source whose server did not start has no server and no phrase, as one that is not active has.
+describe('a source whose server did not start', () => {
+  it.each(SOURCE_NAMES)(
+    'leaves the model the tools of the other sources, as with every source, when it is %s',
+    async (failed) => {
+      const beni = setUp({ sources: SOURCE_NAMES.filter((name) => name !== failed) });
+
+      await askAQuestion(beni);
+
+      expect(beni.toolsOffered).toEqual([
+        OFFERED_TOOLS.filter((name) => !name.startsWith(`${SERVER_NAMES[failed]}__`)),
+      ]);
+    },
+  );
+
+  it('is one that Beni says it cannot consult, rather than make up an answer about it', async () => {
+    const beni = setUp({
+      sources: ['calendar', 'chat'],
+      questions: ['Est-ce que j’ai des mails importants non lus ?'],
+      chatReplies: [{ ok: true, text: 'Je ne peux pas consulter vos mails.' }],
+    });
+
+    await askAQuestion(beni);
+
+    const system = systemMessageOf(beni.chatRequests[0]);
+    expect(system).not.toContain(TOOL_OF_EACH_SOURCE.mail);
+    expect(system).toContain(CANNOT_CONSULT);
+    expect(beni.toolCalls).toEqual([]);
+    expect(beni.played).toEqual(['Je ne peux pas consulter vos mails.']);
+  });
+
+  it('leaves Beni answering from memory when no source started, with nothing to render or warm', async () => {
+    const beni = setUp({
+      sources: [],
+      questions: ['Quelle est la capitale de la France ?'],
+      chatReplies: [{ ok: true, text: 'La capitale de la France est Paris.' }],
+    });
+
+    await beni.conversation.renderAcknowledgements();
+    await beni.conversation.keepTheBrainWarm();
+    await askAQuestion(beni);
+
+    expect(beni.synthesized.map(({ text }) => text)).toEqual([
+      'La capitale de la France est Paris.',
+    ]);
+    expect(beni.brainKeepWarmRequests).toEqual([]);
+    expect(beni.toolsOffered).toEqual([[]]);
+    expect(beni.played).toEqual(['La capitale de la France est Paris.']);
+    expect(problemsOf(beni)).toEqual([]);
   });
 });
 
