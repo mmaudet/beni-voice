@@ -1000,6 +1000,7 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     'Pour la météo d’un jour, dites dans une même phrase le ciel, la température la plus basse et la plus haute, et le risque de pluie, comme dans « Aujourd’hui à Lyon, le ciel sera dégagé, entre douze et vingt-trois degrés, avec dix pour cent de risque de pluie. » Pour plusieurs jours, dites une phrase par jour en nommant le jour, et ne donnez les jours suivants que s’ils tiennent dans vos trois phrases courtes.',
     'Pour le temps qu’il fait maintenant, ou la météo d’aujourd’hui, dites d’abord les conditions du moment, le ciel et la température actuelle, dans une même phrase, comme dans « À Lyon, il fait onze degrés, sous un ciel couvert. », puis donnez la journée.',
     'Pour chercher sur le web, utilisez search_web avec quelques mots-clés, quand on vous le demande, ou quand la réponse dépend de faits récents ou qui changent, comme l’actualité, des résultats, des prix ou des horaires d’ouverture ; pour tout le reste, répondez de mémoire, sans chercher.',
+    'Ne cherchez qu’une fois par question : répondez ensuite avec ce que vous avez trouvé, ou dites que vous n’avez rien trouvé.',
     'Après une recherche, dites en une ou deux phrases ce que disent les sources, et nommez la principale en quelques mots, par son nom et non par son adresse, comme dans « D’après Le Monde, la maire sortante est réélue avec cinquante-quatre pour cent des voix. »',
     'Un résultat donne la date de sa page, published_date, quand Staan a pu la lire : pour l’actualité, tenez-en compte, dites quand elle date si ce n’est pas aujourd’hui, comme dans « D’après Le Monde, hier, la maire sortante est réélue. », et ne présentez jamais un article ancien, ou sans date, comme celui d’aujourd’hui.',
     'Si la personne demande la suite, comme « Et les autres ? », relisez avec vos outils et donnez les suivants de la même façon.',
@@ -1025,6 +1026,7 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     'For a day’s weather, say in one sentence the sky, the lowest and the highest temperature, and the chance of rain, as in “In Lyon today, the sky will be clear, between twelve and twenty-three degrees, with a ten percent chance of rain.” For several days, say one sentence per day, naming the day, and give the following days only if they fit in your three short sentences.',
     'For what the weather is like now, or today, first say the current conditions, the sky and the current temperature, in one sentence, as in “In Lyon, it is eleven degrees, under an overcast sky.” Then give the day.',
     'To search the web, use search_web with a few keywords, when asked to, or when the answer depends on recent or changing facts, such as news, results, prices or opening hours; for anything else, answer from memory, without searching.',
+    'Search only once per question: then answer with what you found, or say that you found nothing.',
     'After a search, say in one or two short sentences what the sources say, and name the main one in a few words, by its name and not its address, as in “According to Le Monde, the mayor is re-elected with fifty-four percent of the votes.”',
     'A result gives the date of its page, published_date, when Staan could read it: for the news, mind it, say when it dates from if it is not today, as in “According to Le Monde, yesterday, the mayor is re-elected.”, and never present an old article, or one with no date, as today’s.',
     'When the person asks for more, such as "And the others?", read again with your tools and give the next ones the same way.',
@@ -2532,6 +2534,163 @@ describe('the tools of the Twake services', () => {
         stage: 'thinking',
         message: 'the model called a tool after its last round of tool calls',
       },
+    ]);
+  });
+});
+
+describe('the calls that a source allows for one question', () => {
+  /** What the brain tells the model when it refuses a search after the first one. */
+  const REFUSED_SEARCH =
+    'Error: Staan was already called once for this question, the most that is allowed for it, so it was not run. Answer from what it gave, or say that nothing was found.';
+
+  it('refuse a second search of the web, run nothing, and tell the model what to do instead', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('staan__search_web', { query: 'résultats élections' }),
+        callingTool('staan__search_web', { query: 'élections second tour' }),
+        { ok: true, text: 'D’après Le Monde, la maire sortante est réélue.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toEqual([
+      { server: 'staan', tool: 'search_web', args: { query: 'résultats élections' } },
+    ]);
+    expect(beni.chatRequests[2]?.at(-1)).toEqual({
+      role: 'tool',
+      toolCallId: 'call-1',
+      content: REFUSED_SEARCH,
+    });
+    expect(timingsOf(beni)?.tools.map(({ outcome }) => outcome)).toEqual(['succeeded', 'refused']);
+    expect(beni.played).toEqual(['D’après Le Monde, la maire sortante est réélue.']);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('refuse a second search when the first one gave an error, as it was a search all the same', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('staan__search_web', { query: 'résultats élections' }),
+        callingTool('staan__search_web', { query: 'élections second tour' }),
+        { ok: true, text: 'Je n’ai rien trouvé sur le web.' },
+      ],
+      toolResults: {
+        staan__search_web: { ok: true, content: 'Error: Staan answered HTTP 429.' },
+      },
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toHaveLength(1);
+    expect(beni.chatRequests[2]?.at(-1)).toEqual({
+      role: 'tool',
+      toolCallId: 'call-1',
+      content: REFUSED_SEARCH,
+    });
+    expect(beni.played).toEqual(['Je n’ai rien trouvé sur le web.']);
+  });
+
+  it('refuse the second search of one reply of the model, and tell it so, call by call', async () => {
+    const beni = setUp({
+      chatReplies: [
+        {
+          ok: true,
+          text: '',
+          toolCalls: [
+            { id: 'call-1', name: 'staan__search_web', arguments: '{"query":"élections"}' },
+            { id: 'call-2', name: 'staan__search_web', arguments: '{"query":"second tour"}' },
+          ],
+        },
+        { ok: true, text: 'Je n’ai rien trouvé de plus.' },
+      ],
+      toolResults: { staan__search_web: { ok: true, content: '{"results":[]}' } },
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toHaveLength(1);
+    expect(beni.chatRequests[1]?.slice(-2)).toEqual([
+      { role: 'tool', toolCallId: 'call-1', content: '{"results":[]}' },
+      { role: 'tool', toolCallId: 'call-2', content: REFUSED_SEARCH },
+    ]);
+  });
+
+  it('say the phrase of the web once, as the model starts to search', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('staan__search_web', { query: 'résultats élections' }),
+        callingTool('staan__search_web', { query: 'élections second tour' }),
+        { ok: true, text: 'D’après Le Monde, la maire sortante est réélue.' },
+      ],
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await askAQuestion(beni);
+
+    expect(beni.played).toEqual([
+      'Je cherche sur le web.',
+      'D’après Le Monde, la maire sortante est réélue.',
+    ]);
+  });
+
+  it('let the next question search again, as each question has its own search', async () => {
+    const beni = setUp({
+      questions: ['Qui a gagné ?', 'Et à Lyon ?'],
+      chatReplies: [
+        callingTool('staan__search_web', { query: 'élections' }),
+        { ok: true, text: 'La maire sortante a gagné.' },
+        callingTool('staan__search_web', { query: 'élections Lyon' }),
+        { ok: true, text: 'À Lyon, le maire est réélu.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls.map(({ args }) => args)).toEqual([
+      { query: 'élections' },
+      { query: 'élections Lyon' },
+    ]);
+  });
+
+  it('count the calls that ran, and not those that were refused', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('staan__fetch_page', { url: 'https://www.lemonde.fr' }),
+        callingTool('staan__search_web', { query: 'élections' }),
+        { ok: true, text: 'La maire sortante a gagné.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls).toEqual([
+      { server: 'staan', tool: 'search_web', args: { query: 'élections' } },
+    ]);
+    expect(timingsOf(beni)?.tools.map(({ outcome }) => outcome)).toEqual(['refused', 'succeeded']);
+  });
+
+  it('limit the web alone, as the other sources may be called as often as the rounds allow', async () => {
+    const beni = setUp({
+      chatReplies: [
+        callingTool('open-meteo__get_weather', { place: 'Lyon' }),
+        callingTool('open-meteo__get_weather', { place: 'Paris' }),
+        callingTool('staan__search_web', { query: 'météo Paris' }),
+        { ok: true, text: 'Il pleut à Paris.' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.toolCalls.map(({ tool }) => tool)).toEqual([
+      'get_weather',
+      'get_weather',
+      'search_web',
+    ]);
+    expect(timingsOf(beni)?.tools.map(({ outcome }) => outcome)).toEqual([
+      'succeeded',
+      'succeeded',
+      'succeeded',
     ]);
   });
 });
