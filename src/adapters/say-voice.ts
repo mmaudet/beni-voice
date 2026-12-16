@@ -69,19 +69,41 @@ async function fetchWavFromSay(
   }
 }
 
+/** Where System Settings adds a voice for say, as the path through its panes. */
+export const MANAGE_VOICES_PATH =
+  'System Settings > Accessibility > Spoken Content > System voice > Manage Voices';
+
+/** The voices that say lacks, or why it could not list its voices to tell. */
+export type MissingSayVoices =
+  | { readonly ok: true; readonly missing: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
 /**
- * Tells whether a say voice is installed. say falls back to the default voice without any error
- * when the one asked for is missing, so this is the only way to know.
+ * Finds which of the voices say lacks. say falls back to the default voice without any error when
+ * the one asked for is missing, so its list of voices is the only way to know. A say that cannot
+ * list them tells nothing of the voices, so that is an error, not a list of missing voices.
  */
-export async function hasSayVoice(voice: string, signal: AbortSignal): Promise<boolean> {
+export async function findMissingSayVoices(
+  voices: readonly string[],
+  signal: AbortSignal,
+): Promise<MissingSayVoices> {
   const listed = await runProcess('say', ['-v', '?'], { signal });
   if (!listed.ok) {
-    return false;
+    return listed;
   }
   // Lines look like "Thomas (Français (France)) fr_FR    # Bonjour…", with a localized suffix.
-  return listed.stdout
+  const installed = listed.stdout
     .toString()
     .split('\n')
-    .map((line) => /^(.+?)\s+[a-z]{2,3}_\w+\s+#/u.exec(line)?.[1] ?? '')
-    .some((name) => name === voice || name.startsWith(`${voice} (`));
+    .map((line) => /^(.+?)\s+[a-z]{2,3}_\w+\s+#/u.exec(line)?.[1] ?? '');
+  const missing = voices.filter(
+    (voice) => !installed.some((name) => name === voice || name.startsWith(`${voice} (`)),
+  );
+  return { ok: true, missing };
+}
+
+/** Tells whether a say voice is installed, which it is not when say cannot list its voices. */
+export async function hasSayVoice(voice: string, signal: AbortSignal): Promise<boolean> {
+  const found = await findMissingSayVoices([voice], signal);
+  return found.ok && found.missing.length === 0;
 }
