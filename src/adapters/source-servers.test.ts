@@ -103,6 +103,51 @@ describe('the servers of the sources', () => {
     ).toEqual({ ok: true, content: '4000' });
   });
 
+  it('tell the server of a source with a limit of its own how long its calls may take', async () => {
+    const weather = { ...makeWeatherRunning(FAKE_SCRIPT), callTimeoutMs: 10_000 };
+    const fetchKey = (): Promise<KeychainSecret> => Promise.resolve({ ok: true, secret: FAKE_KEY });
+
+    const servers = await startSourceServers([weather], {
+      callTimeoutMs: 4_000,
+      language: 'fr',
+      fetchKey,
+    });
+    keepToolServers(servers.started.values());
+
+    expect(
+      await servers.started.get(weather)?.callTool('reads_the_environment', {
+        name: TOOL_TIMEOUT_ENV,
+      }),
+    ).toEqual({ ok: true, content: '10000' });
+  });
+
+  it('hold the calls of a source to the limit of the config, when it has none of its own', async () => {
+    const calendar = makeSourceStartedBy(SOURCES.calendar, process.execPath, [FAKE_SERVER]);
+
+    const servers = await startSourceServers([calendar], { ...NEEDS_NO_KEY, callTimeoutMs: 100 });
+    keepToolServers(servers.started.values());
+
+    expect(await servers.started.get(calendar)?.callTool('answers_late', {})).toEqual({
+      ok: false,
+      error: 'it did not answer within 0.1 s',
+    });
+  });
+
+  it('hold the calls of a source to its own limit, when the config gives less', async () => {
+    const calendar = {
+      ...makeSourceStartedBy(SOURCES.calendar, process.execPath, [FAKE_SERVER]),
+      callTimeoutMs: 5_000,
+    };
+
+    const servers = await startSourceServers([calendar], { ...NEEDS_NO_KEY, callTimeoutMs: 100 });
+    keepToolServers(servers.started.values());
+
+    expect(await servers.started.get(calendar)?.callTool('answers_late', {})).toEqual({
+      ok: true,
+      content: 'Answered late.',
+    });
+  });
+
   it.each(['fr', 'en'] as const)(
     'tell the server of the weather the language of a session in %s, which the model does not choose',
     async (language) => {

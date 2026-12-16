@@ -80,6 +80,11 @@ export interface Source extends AllowedTools {
   /** Its name for the presenter, such as Twake Calendar, in what the startup says of it. */
   readonly displayName: string;
   readonly launch: SourceLaunch;
+  /**
+   * How long a call of one of its tools may take, when it is not the limit that the config gives
+   * the tools of every source (tools.timeoutMs).
+   */
+  readonly callTimeoutMs?: number;
   /** What Beni says as the brain starts to read the source, before the answer. */
   readonly acknowledgements: Readonly<Record<SessionLanguage, string>>;
   /** What the model is told of the source, in each session language. */

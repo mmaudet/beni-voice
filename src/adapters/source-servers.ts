@@ -37,7 +37,7 @@ export interface SourceServers {
 }
 
 export interface SourceServerSettings {
-  /** How long a call of a tool may take. */
+  /** How long a call of a tool may take, unless the source of the tool has a limit of its own. */
   readonly callTimeoutMs: number;
   /** The language of the session, which the servers of beni-voice's own are told. */
   readonly language: SessionLanguage;
@@ -105,6 +105,8 @@ async function startSourceServer(
   settings: SourceServerSettings,
 ): Promise<SourceStart> {
   const { launch } = source;
+  // The limit that holds the wait for a call, and tells an own server when to answer by.
+  const callTimeoutMs = source.callTimeoutMs ?? settings.callTimeoutMs;
   // What an own server needs reaches it through its environment only: the arguments of a process
   // can be listed.
   let env: Readonly<Record<string, string>> = {};
@@ -116,7 +118,7 @@ async function startSourceServer(
     }
     env = {
       [API_KEY_ENV]: key.secret,
-      [TOOL_TIMEOUT_ENV]: String(settings.callTimeoutMs),
+      [TOOL_TIMEOUT_ENV]: String(callTimeoutMs),
       [LANGUAGE_ENV]: settings.language,
     };
   }
@@ -128,7 +130,7 @@ async function startSourceServer(
     env,
     startTimeoutMs: START_TIMEOUT_MS,
     startAttempts: START_ATTEMPTS,
-    callTimeoutMs: settings.callTimeoutMs,
+    callTimeoutMs,
   });
   return start.ok ? start : { ok: false, failure: { kind: 'start', reason: start.error } };
 }
