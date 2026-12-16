@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { SOURCES, type SourceName } from '../conversation/sources.ts';
+import { SOURCES, type SourceName, TWAKE_LAUNCHER } from '../conversation/sources.ts';
 import {
   BeniVoiceProcess,
   findFreePort,
   hasInOrder,
   makePathWithout,
   parseLogRecords,
+  TWAKE_SOURCE_NAMES,
 } from './support.ts';
 
 // End-to-end tests of the beni-voice command with sources whose servers do not start, against the
@@ -14,12 +15,6 @@ import {
 // command are. They need no Twake: its launcher is put out of reach. The command then runs with
 // the PATH that it has here, but for the folders that hold the launcher, so ffmpeg must not live
 // in one of them. Nothing on the machine moves.
-
-/** The sources whose servers the Twake launcher starts. */
-const TWAKE_SOURCES = ['calendar', 'mail', 'chat'] as const satisfies readonly SourceName[];
-
-/** The launcher that the three Twake sources start their servers with. */
-const TWAKE_LAUNCHER = SOURCES.calendar.command;
 
 /** Why each of their servers does not start, when the launcher is not found. */
 const LAUNCHER_NOT_FOUND = `${TWAKE_LAUNCHER} is not installed`;
@@ -29,14 +24,14 @@ describe('the beni-voice command with the Twake launcher out of reach', () => {
     const beniVoice = new BeniVoiceProcess({ PATH: makePathWithout(TWAKE_LAUNCHER) });
 
     await beniVoice.until(() =>
-      TWAKE_SOURCES.every((name) => findLineOf(beniVoice.stderr, name) !== null),
+      TWAKE_SOURCE_NAMES.every((name) => findLineOf(beniVoice.stderr, name) !== null),
     );
     await beniVoice.until(() => beniVoice.stdout.includes('Beni is ready'));
     await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
     beniVoice.interrupt();
 
     expect(await beniVoice.exited).toBe(0);
-    for (const name of TWAKE_SOURCES) {
+    for (const name of TWAKE_SOURCE_NAMES) {
       const line = findLineOf(beniVoice.stderr, name) ?? '';
       expect(line, `the line of ${name} says why`).toContain(`: ${LAUNCHER_NOT_FOUND}. `);
       expect(line, `the line of ${name} says how to log in`).toContain(
@@ -51,14 +46,14 @@ describe('the beni-voice command with the Twake launcher out of reach', () => {
     }
     const records = parseLogRecords(beniVoice.stderr);
     const unavailable = records.filter(({ event }) => event === 'source_unavailable');
-    expect(unavailable.map(({ source }) => source)).toEqual(TWAKE_SOURCES);
+    expect(unavailable.map(({ source }) => source)).toEqual(TWAKE_SOURCE_NAMES);
     expect(
       unavailable.every(({ level, reason }) => level === 'warn' && reason === LAUNCHER_NOT_FOUND),
     ).toBe(true);
     // No waiting phrase is rendered for a source that did not start.
     const phrases = records.find(({ event }) => event === 'acknowledgements_ready');
     expect(phrases).toBeDefined();
-    expect(TWAKE_SOURCES.some((name) => phrases !== undefined && name in phrases)).toBe(false);
+    expect(TWAKE_SOURCE_NAMES.some((name) => phrases !== undefined && name in phrases)).toBe(false);
     expect(beniVoice.stdout).toContain('Bye.');
   });
 
@@ -72,7 +67,9 @@ describe('the beni-voice command with the Twake launcher out of reach', () => {
     expect(await beniVoice.exited).toBe(1);
     expect(beniVoice.stderr).toContain(`The transcription service is not reachable at ${url}/`);
     expect(beniVoice.stdout).not.toContain('Beni is ready');
-    expect(TWAKE_SOURCES.some((name) => findLineOf(beniVoice.stderr, name) !== null)).toBe(false);
+    expect(TWAKE_SOURCE_NAMES.some((name) => findLineOf(beniVoice.stderr, name) !== null)).toBe(
+      false,
+    );
   });
 });
 

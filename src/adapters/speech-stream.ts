@@ -1,7 +1,7 @@
 import { isPlayableWav } from '../audio/wav.ts';
 import type { SpeechPiece } from '../conversation/ports.ts';
 import { describeError, describeTimeout } from '../errors.ts';
-import { isSuccess, readJson } from './http.ts';
+import { isSuccess, readJson } from '../http.ts';
 
 /** How long a voice's service may take, past which the voice gives up. */
 export interface SpeechLimits {

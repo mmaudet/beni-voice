@@ -5,8 +5,8 @@ import {
 } from '../conversation/language.ts';
 import type { SpeechPiece, VoiceProvider, Warmth } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
+import { fetchServiceAnswer, isSuccess, makeServiceUrl } from '../http.ts';
 import { isRecord } from '../json.ts';
-import { fetchServiceAnswer, isSuccess, makeServiceUrl } from './http.ts';
 import { makeRequestSignal } from './abort-signals.ts';
 import { fetchSpeechPieces, type SpeechLimits } from './speech-stream.ts';
 

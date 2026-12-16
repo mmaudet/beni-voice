@@ -234,11 +234,15 @@ const CHAT_CATALOGUE: readonly ToolDescription[] = [
   makeToolDescription('react', false),
 ];
 
+/** The weather's tool as its server lists it. */
+const WEATHER_CATALOGUE: readonly ToolDescription[] = [makeToolDescription('get_weather', true)];
+
 /** The name of each source's tool server, which prefixes the names of its tools. */
 const SERVER_NAMES = {
   calendar: 'twake-dav',
   mail: 'twake-mail',
   chat: 'twake-chat',
+  weather: 'open-meteo',
 } as const satisfies Record<SourceName, string>;
 
 const OFFERED_TOOLS = [
@@ -257,6 +261,7 @@ const OFFERED_TOOLS = [
   'twake-chat__get_thread',
   'twake-chat__get_unread',
   'twake-chat__get_mentions',
+  'open-meteo__get_weather',
 ];
 
 function makeToolDescription(name: string, readOnly: boolean): ToolDescription {
@@ -755,6 +760,7 @@ function setUp(script: Script = {}): Beni {
     calendar: CALENDAR_CATALOGUE,
     mail: MAIL_CATALOGUE,
     chat: script.chatTools ?? CHAT_CATALOGUE,
+    weather: WEATHER_CATALOGUE,
   };
   // A source that is not active has no server, as when its server was not started.
   const servers = (script.sources ?? SOURCE_NAMES).map((source) =>
@@ -977,13 +983,16 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     "Commencez par l'essentiel, pour que votre première phrase réponde déjà à la question.",
     "Tout ce que vous écrivez est lu à voix haute : pas de listes, de titres, de markdown, de liens ni d'emojis.",
     'Écrivez les nombres, les heures et les dates en toutes lettres, comme on les prononce.',
-    "Vos outils vous permettent de consulter l'agenda Twake de la personne, ses mails et ses messages du chat : pour toute question sur son agenda, ses mails ou le chat, même une question de suite, consultez-les avec eux plutôt que de répondre de mémoire.",
+    "Vos outils vous permettent de consulter l'agenda Twake de la personne, ses mails, ses messages du chat et la météo : pour toute question sur son agenda, ses mails, le chat ou la météo, même une question de suite, consultez-les avec eux plutôt que de répondre de mémoire.",
     "Pour un autre jour qu'aujourd'hui, utilisez get_events_in_range avec une période en anglais, comme tomorrow, next monday ou this week.",
     'Pour l’agenda d’un jour, dites dans une même phrase combien d’événements il compte et le prochain avec son heure, comme dans « Vous avez quatre rendez-vous aujourd’hui ; le prochain est le point équipe, à quatorze heures. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
     UNREAD_MAIL_LINES.fr,
     'Pour ce que dit un mail, lisez-le avec get_email, puis résumez-le en quelques mots plutôt que de le lire en entier.',
     'Pour les mentions dans le chat, utilisez get_mentions, et commencez par qui a mentionné la personne en dernier, dans quel salon et à quel propos, en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « La dernière fois, c’est Paul, dans le salon Produit, à propos de la démo ; on vous a mentionné trois fois. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
     'Pour ses messages non lus dans le chat, commencez par l’auteur et le salon du plus récent, puis dites combien il y en a, dans une même phrase, comme dans « Le dernier vient de Sophie, dans le salon Support ; vous avez douze messages non lus. » Ne résumez pas ce qu’ils disent. Ne citez les autres salons que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+    'Pour la météo, utilisez get_weather avec le lieu demandé, ou avec la ville par défaut de la personne, donnée dans la première ligne, si aucun lieu n’est cité, avec language fr, et days pour le nombre de jours, compté à partir d’aujourd’hui : pour demain, demandez deux jours et ne parlez que du second.',
+    'Pour la météo d’un jour, dites dans une même phrase le ciel, la température la plus basse et la plus haute, et le risque de pluie, comme dans « Aujourd’hui à Lyon, le ciel sera dégagé, entre douze et vingt-trois degrés, avec dix pour cent de risque de pluie. » Pour plusieurs jours, dites une phrase par jour en nommant le jour, et ne donnez les jours suivants que s’ils tiennent dans vos trois phrases courtes.',
+    'Pour le temps qu’il fait maintenant, ou la météo d’aujourd’hui, dites d’abord les conditions du moment, le ciel et la température actuelle, dans une même phrase, comme dans « À Lyon, il fait onze degrés, sous un ciel couvert. », puis donnez la journée.',
     'Si la personne demande la suite, comme « Et les autres ? », relisez avec vos outils et donnez les suivants de la même façon.',
     "Vous ne pouvez pas encore créer, modifier ni supprimer d'événement, ni envoyer, répondre à ou transférer un mail, ni écrire dans le chat : si on vous le demande, dites simplement que ce n'est pas encore possible.",
     "Si vous ne savez pas, dites-le plutôt que d'inventer.",
@@ -996,13 +1005,16 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     'Lead with the essential, so that your first sentence already answers the question.',
     'Everything you write is read out loud: no lists, headings, markdown, links or emojis.',
     'Write numbers, times and dates in words, the way they are said.',
-    "Your tools let you read the person's Twake calendar, mail and chat messages: for any question about them, even a follow-up, read them with your tools rather than answer from memory.",
+    "Your tools let you read the person's Twake calendar, mail, chat messages and local weather: for any question about them, even a follow-up, read them with your tools rather than answer from memory.",
     'For a day other than today, use get_events_in_range with a period in English, such as tomorrow, next Monday or this week.',
     'For a day’s agenda, say in one sentence how many events it holds and the next one with its time, as in “You have four meetings today; the next one is the team meeting, at two in the afternoon.” Mention the others only by name, if they fit in your three short sentences.',
     UNREAD_MAIL_LINES.en,
     'For what a mail says, read it with get_email, then sum it up in a few words rather than read it out in full.',
     'For chat mentions, use get_mentions, and start with who mentioned the person last, in which room and about what, in a few words, then say how many there are, in one sentence, as in “The last time was Paul, in the Product room, about the demo; you were mentioned three times.” Mention the others only by name, if they fit in your three short sentences.',
     'For their unread chat messages, start with the author and the room of the latest one, then say how many there are, in one sentence, as in “The latest is from Sophie, in the Support room; you have twelve unread messages.” Do not sum up what they say. Mention the other rooms only by name, if they fit in your three short sentences.',
+    'For the weather, use get_weather with the place asked for, or with the person’s default city, given in the first line, when no place is named, with language en, and days for how many days it covers, counted from today: for tomorrow, ask for two days and speak only of the second.',
+    'For a day’s weather, say in one sentence the sky, the lowest and the highest temperature, and the chance of rain, as in “In Lyon today, the sky will be clear, between twelve and twenty-three degrees, with a ten percent chance of rain.” For several days, say one sentence per day, naming the day, and give the following days only if they fit in your three short sentences.',
+    'For what the weather is like now, or today, first say the current conditions, the sky and the current temperature, in one sentence, as in “In Lyon, it is eleven degrees, under an overcast sky.” Then give the day.',
     'When the person asks for more, such as "And the others?", read again with your tools and give the next ones the same way.',
     'You cannot create, change or delete events, send, reply to or forward mail, or write in the chat yet: if asked, simply say it is not possible yet.',
     'When you do not know, say so rather than make something up.',
@@ -1111,6 +1123,7 @@ const TOOL_OF_EACH_SOURCE = {
   calendar: 'get_events_in_range',
   mail: 'list_mailboxes',
   chat: 'get_mentions',
+  weather: 'get_weather',
 } as const satisfies Record<SourceName, string>;
 
 /** What the French system message tells the model to say of what none of its tools covers. */
@@ -1177,6 +1190,20 @@ describe("Beni's system message", () => {
         'You cannot create, change or delete events or write in the chat yet: if asked, simply say it is not possible yet.',
       ],
     },
+    {
+      language: 'fr',
+      sources: ['weather'],
+      lines: [
+        'Vos outils vous permettent de consulter la météo : pour toute question sur la météo, même une question de suite, consultez-la avec eux plutôt que de répondre de mémoire.',
+      ],
+    },
+    {
+      language: 'en',
+      sources: ['weather'],
+      lines: [
+        "Your tools let you read the person's local weather: for any question about it, even a follow-up, read it with your tools rather than answer from memory.",
+      ],
+    },
   ] as const)(
     'says what the tools of $sources read and what Beni cannot do with it, in a session in $language',
     async ({ language, sources, lines }) => {
@@ -1188,6 +1215,17 @@ describe("Beni's system message", () => {
       for (const line of lines) {
         expect(system).toContain(line);
       }
+    },
+  );
+
+  it.each(['fr', 'en'] as const)(
+    'says nothing of what Beni cannot do yet when the weather is the only source, in a session in %s',
+    async (language) => {
+      const beni = setUp({ language, sources: ['weather'] });
+
+      await askAQuestion(beni);
+
+      expect(systemMessageOf(beni.chatRequests[0])).not.toMatch(/pas encore|yet/);
     },
   );
 
@@ -2578,9 +2616,11 @@ describe('what Beni says while it reads Twake', () => {
   it.each([
     ['twake-mail__search_emails', 'fr', 'Je regarde vos mails.'],
     ['twake-chat__get_unread', 'fr', 'Je regarde le chat.'],
+    ['open-meteo__get_weather', 'fr', 'Je regarde la météo.'],
     ['twake-dav__get_next_event', 'en', 'Let me check your calendar.'],
     ['twake-mail__get_email', 'en', 'Let me check your mail.'],
     ['twake-chat__get_mentions', 'en', 'Let me check the chat.'],
+    ['open-meteo__get_weather', 'en', 'Let me check the weather.'],
   ] as const)('names the source of %s, in a session in %s', async (tool, language, phrase) => {
     const beni = setUp({
       language,
@@ -2775,12 +2815,21 @@ describe('what Beni says while it reads Twake', () => {
     const shownAtStartup = [...beni.shown];
     await askAQuestion(beni);
 
-    expect(askedAtStartup.toSorted()).toEqual(['phonon', 'phonon', 'phonon', 'say', 'say', 'say']);
+    expect(askedAtStartup.toSorted()).toEqual([
+      'phonon',
+      'phonon',
+      'phonon',
+      'phonon',
+      'say',
+      'say',
+      'say',
+      'say',
+    ]);
     expect(shownAtStartup).toEqual([]);
     expect(beni.logs).toContainEqual({
       level: 'info',
       event: 'acknowledgements_ready',
-      fields: { calendar: 'say', mail: 'say', chat: 'say' },
+      fields: { calendar: 'say', mail: 'say', chat: 'say', weather: 'say' },
     });
     expect(beni.voicesAsked.slice(askedAtStartup.length)).toEqual(['phonon', 'say']);
     expect(beni.played).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
@@ -2814,7 +2863,7 @@ describe('what Beni says while it reads Twake', () => {
     expect(beni.logs).toContainEqual({
       level: 'info',
       event: 'acknowledgements_ready',
-      fields: { calendar: 'phonon', mail: 'phonon', chat: null },
+      fields: { calendar: 'phonon', mail: 'phonon', chat: null, weather: 'phonon' },
     });
     expect(beni.logs).toContainEqual({
       level: 'warn',

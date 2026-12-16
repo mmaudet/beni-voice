@@ -2,35 +2,127 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { SOURCES } from '../conversation/sources.ts';
-import type { RunningToolServer } from './mcp-tool-server.ts';
+import { type Source, SOURCES } from '../conversation/sources.ts';
+import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
+import type { KeychainItem, KeychainSecret } from './keychain.ts';
 import { startSourceServers } from './source-servers.ts';
+import { closeToolServers, keepToolServers } from './test-tool-servers.ts';
 
 const FAKE_SERVER = fileURLToPath(new URL('fake-mcp-server.ts', import.meta.url));
 
-const runningServers: RunningToolServer[] = [];
+/** The fake server as an own server names it: by its path from src/servers, where those are. */
+const FAKE_SCRIPT = '../adapters/fake-mcp-server.ts';
 
-afterEach(async () => {
-  await Promise.all(runningServers.splice(0).map((server) => server.close()));
-});
+const FAKE_KEY = 'fake-open-meteo-key';
+
+const WEATHER_ITEM: KeychainItem = { service: 'beni-voice', account: 'open-meteo.com' };
+
+afterEach(closeToolServers);
+
+/** A source of Twake whose server starts with this command, in place of the launcher. */
+function makeSourceStartedBy(source: Source, command: string, args: readonly string[]): Source {
+  return { ...source, launch: { kind: 'twake', command, args, loginArgs: [] } };
+}
+
+/** The weather source, whose server is this script of src/servers in place of its own. */
+function makeWeatherRunning(script: string): Source {
+  return { ...SOURCES.weather, launch: { kind: 'own', script, keyAccount: 'open-meteo.com' } };
+}
+
+/** Settings for sources that need no key: a key that is asked for is a mistake. */
+const NEEDS_NO_KEY = {
+  callTimeoutMs: 5_000,
+  fetchKey: (): Promise<KeychainSecret> => Promise.reject(new Error('no key was expected')),
+};
 
 describe('the servers of the sources', () => {
   it('start for the sources that can, and say why the others cannot', async () => {
-    const calendar = { ...SOURCES.calendar, command: process.execPath, args: [FAKE_SERVER] };
-    const mail = {
-      ...SOURCES.mail,
-      command: process.execPath,
-      args: [FAKE_SERVER, '--fail-at-start'],
-    };
-    const chat = { ...SOURCES.chat, command: 'beni-voice-no-such-command', args: [] };
+    const calendar = makeSourceStartedBy(SOURCES.calendar, process.execPath, [FAKE_SERVER]);
+    const mail = makeSourceStartedBy(SOURCES.mail, process.execPath, [
+      FAKE_SERVER,
+      '--fail-at-start',
+    ]);
+    const chat = makeSourceStartedBy(SOURCES.chat, 'beni-voice-no-such-command', []);
 
-    const servers = await startSourceServers([calendar, mail, chat], 5_000);
-    runningServers.push(...servers.started.values());
+    const servers = await startSourceServers([calendar, mail, chat], NEEDS_NO_KEY);
+    keepToolServers(servers.started.values());
 
     expect([...servers.started.keys()]).toEqual([calendar]);
     expect(servers.started.get(calendar)?.name).toBe('twake-dav');
     expect([...servers.failures.keys()]).toEqual([mail, chat]);
-    expect(servers.failures.get(mail)).toContain('Not logged in. Run: mcp-twake-ai login');
-    expect(servers.failures.get(chat)).toBe('beni-voice-no-such-command is not installed');
+    expect(servers.failures.get(mail)?.kind).toBe('start');
+    expect(servers.failures.get(mail)?.reason).toContain('Not logged in. Run: mcp-twake-ai login');
+    expect(servers.failures.get(chat)).toEqual({
+      kind: 'start',
+      reason: 'beni-voice-no-such-command is not installed',
+    });
+  });
+
+  it('start the weather with its key in the environment, and not in the arguments', async () => {
+    const weather = makeWeatherRunning(FAKE_SCRIPT);
+    const asked: KeychainItem[] = [];
+    const fetchKey = (item: KeychainItem): Promise<KeychainSecret> => {
+      asked.push(item);
+      return Promise.resolve({ ok: true, secret: FAKE_KEY });
+    };
+
+    const servers = await startSourceServers([weather], { callTimeoutMs: 4_000, fetchKey });
+    keepToolServers(servers.started.values());
+    const server = servers.started.get(weather);
+
+    expect(asked).toEqual([WEATHER_ITEM]);
+    expect(await server?.callTool('reads_the_environment', { name: API_KEY_ENV })).toEqual({
+      ok: true,
+      content: FAKE_KEY,
+    });
+    expect(JSON.stringify(await server?.callTool('reads_the_arguments', {}))).not.toContain(
+      FAKE_KEY,
+    );
+  });
+
+  it('tell the server of the weather how long its calls may take, as it answers before then', async () => {
+    const weather = makeWeatherRunning(FAKE_SCRIPT);
+    const fetchKey = (): Promise<KeychainSecret> => Promise.resolve({ ok: true, secret: FAKE_KEY });
+
+    const servers = await startSourceServers([weather], { callTimeoutMs: 4_000, fetchKey });
+    keepToolServers(servers.started.values());
+
+    expect(
+      await servers.started.get(weather)?.callTool('reads_the_environment', {
+        name: TOOL_TIMEOUT_ENV,
+      }),
+    ).toEqual({ ok: true, content: '4000' });
+  });
+
+  it('start the script of the weather server, which lists its tool as only reading', async () => {
+    const fetchKey = (): Promise<KeychainSecret> => Promise.resolve({ ok: true, secret: FAKE_KEY });
+
+    const servers = await startSourceServers([SOURCES.weather], { callTimeoutMs: 5_000, fetchKey });
+    keepToolServers(servers.started.values());
+
+    expect(servers.started.get(SOURCES.weather)?.tools).toMatchObject([
+      { name: 'get_weather', readOnly: true },
+    ]);
+  });
+
+  it('leave out a source whose key cannot be read, without starting its server', async () => {
+    const calendar = makeSourceStartedBy(SOURCES.calendar, process.execPath, [FAKE_SERVER]);
+    // Its server would fail to start, and say so, were it started.
+    const weather = makeWeatherRunning('no-such-script.ts');
+    const fetchKey = (): Promise<KeychainSecret> =>
+      Promise.resolve({ ok: false, error: 'the password is empty' });
+
+    const servers = await startSourceServers([calendar, weather], {
+      callTimeoutMs: 5_000,
+      fetchKey,
+    });
+    keepToolServers(servers.started.values());
+
+    expect([...servers.started.keys()]).toEqual([calendar]);
+    expect(servers.failures.get(weather)).toEqual({
+      kind: 'key',
+      item: WEATHER_ITEM,
+      reason: 'the password is empty',
+    });
   });
 });

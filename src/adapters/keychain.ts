@@ -6,11 +6,19 @@ export interface KeychainItem {
   readonly account: string;
 }
 
+/** The service under which beni-voice keeps its keys, each in the account named after its host. */
+const KEYCHAIN_SERVICE = 'beni-voice';
+
+/** The item that holds the key to the host that the account is named after. */
+export function makeKeychainItem(account: string): KeychainItem {
+  return { service: KEYCHAIN_SERVICE, account };
+}
+
 /** Where the key to the language model's API is kept. */
-export const LLM_API_KEY_ITEM: KeychainItem = { service: 'beni-voice', account: 'ai.linagora.com' };
+export const LLM_API_KEY_ITEM: KeychainItem = makeKeychainItem('ai.linagora.com');
 
 /** Where the key to Gradium's text-to-speech API is kept. */
-export const GRADIUM_API_KEY_ITEM: KeychainItem = { service: 'beni-voice', account: 'gradium.ai' };
+export const GRADIUM_API_KEY_ITEM: KeychainItem = makeKeychainItem('gradium.ai');
 
 export type KeychainSecret =
   { readonly ok: true; readonly secret: string } | { readonly ok: false; readonly error: string };
@@ -57,4 +65,9 @@ export async function fetchKeychainSecret(
  */
 export function describeAddCommand(item: KeychainItem): string {
   return `security add-generic-password -U -s ${item.service} -a ${item.account} -w`;
+}
+
+/** What the presenter reads of a key that could not be read: the command that adds it. */
+export function describeHowToAddKey(item: KeychainItem): string {
+  return `Add it with this command, which prompts for the key: ${describeAddCommand(item)}`;
 }

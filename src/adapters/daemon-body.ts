@@ -9,8 +9,8 @@ import type {
   SpeechSwayReading,
 } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
+import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 import { isRecord } from '../json.ts';
-import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from './http.ts';
 
 // The daemon answers these at once, from its own state.
 const COMMAND_TIMEOUT_MS = 2_000;
