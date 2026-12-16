@@ -46,18 +46,19 @@ To run on the real Beni, and to listen hands-free next to it, beni-voice needs:
 
 ## Status
 
-As of 2026-12-15:
+As of 2026-12-16:
 
 - The whole turn works on the Mac, in French and in English: the transcription, the answers, the three voices, and the read-only Twake Calendar, Mail and Chat, which the config turns on and off one by one (v1, [#1](https://github.com/mmaudet/beni-voice/issues/1)).
+- Beni presents itself as a voice assistant, and knows the weekday, the date, the time and the default city ([#85](https://github.com/mmaudet/beni-voice/issues/85)). It starts without a source whose server does not start, and says that it cannot consult it ([#84](https://github.com/mmaudet/beni-voice/issues/84)).
 - The robot output works against the daemon's mock robot. The real robot waits for the SDK's test access ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
-- For hands-free listening, the microphone's audio comes in frames of 32 ms, the terminal reads keys one by one, and the wake word engine is chosen: livekit-wakeword, run in Node, trained on synthetic voices only ([#90](https://github.com/mmaudet/beni-voice/issues/90)).
+- For hands-free listening, Enter starts the question and Silero VAD ends it after 0.8 s of silence, so one press is enough ([#89](https://github.com/mmaudet/beni-voice/issues/89)). The terminal reads keys one by one, and the wake word engine is chosen: livekit-wakeword, run in Node, trained on synthetic voices only ([#90](https://github.com/mmaudet/beni-voice/issues/90)).
 
 ## Roadmap
 
 Each item is a GitHub issue, and its spec says why and how.
 
-- **General assistant ([#81](https://github.com/mmaudet/beni-voice/issues/81)):** start without a source whose server fails ([#84](https://github.com/mmaudet/beni-voice/issues/84)), know the date, the time and the default city ([#85](https://github.com/mmaudet/beni-voice/issues/85)), answer the weather from Open-Meteo ([#86](https://github.com/mmaudet/beni-voice/issues/86)), and search the web with Staan ([#87](https://github.com/mmaudet/beni-voice/issues/87)). The weather and the web search each run through a small MCP server of beni-voice's own, and wait for their API keys.
-- **Hands-free listening ([#82](https://github.com/mmaudet/beni-voice/issues/82)):** end the question after 0.8 s of silence ([#89](https://github.com/mmaudet/beni-voice/issues/89)), start listening on "Hé Beni" and mute that with the M key ([#92](https://github.com/mmaudet/beni-voice/issues/92)), then interrupt Beni with "Hé Beni" ([#93](https://github.com/mmaudet/beni-voice/issues/93)). Enter keeps working throughout. Everything runs on the Mac, and the audio heard before the wake word is neither kept nor sent.
+- **General assistant ([#81](https://github.com/mmaudet/beni-voice/issues/81)):** answer the weather from Open-Meteo ([#86](https://github.com/mmaudet/beni-voice/issues/86)) and search the web with Staan ([#87](https://github.com/mmaudet/beni-voice/issues/87)). The weather and the web search each run through a small MCP server of beni-voice's own, and wait for their API keys.
+- **Hands-free listening ([#82](https://github.com/mmaudet/beni-voice/issues/82)):** start listening on "Hé Beni", with a model that each Mac trains from the repo's recipe, and mute that with the M key ([#92](https://github.com/mmaudet/beni-voice/issues/92)), then interrupt Beni with "Hé Beni" ([#93](https://github.com/mmaudet/beni-voice/issues/93)). Enter keeps working throughout. Everything runs on the Mac, and the audio heard before the wake word is neither kept nor sent.
 - **Closing v1 ([#1](https://github.com/mmaudet/beni-voice/issues/1)):** the presenter's acceptance run on the Mac, with the real Twake account ([#9](https://github.com/mmaudet/beni-voice/issues/9)), and the check of the robot output next to the real robot, once the SDK's test access is granted ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
 - **Later:** follow-up questions without the wake word; Apple's echo cancellation on the Mac, if false wake-ups stay too frequent; the twake-harness assistant over Matrix, as v2.
 
