@@ -2,6 +2,7 @@
 
 import re
 import unittest
+from pathlib import Path
 
 from beni_wake_word import sources
 from beni_wake_word.languages import LANGUAGES
@@ -9,11 +10,19 @@ from beni_wake_word.sources import PinnedFile
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 REVISION = re.compile(r"[0-9a-f]{40}")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def pinned_files() -> list[PinnedFile]:
     piper = [pin for spec in sources.PIPER_VOICES for pin in (spec.model_file, spec.config_file)]
-    return [sources.ENCODERS, *sources.FLEURS_TEXTS.values(), *piper, sources.SIM_RIR]
+    return [
+        sources.ENCODERS,
+        *sources.FLEURS_TEXTS.values(),
+        *piper,
+        sources.SIM_RIR,
+        sources.SILERO_VAD,
+        sources.AUDIOSET_SEGMENTS,
+    ]
 
 
 class PinnedFilesTest(unittest.TestCase):
@@ -40,9 +49,19 @@ class PinnedFilesTest(unittest.TestCase):
             sources.MUSAN_NOISE.folder,
             sources.DNS_NOISE.folder,
             sources.SIM_RIR.folder,
+            sources.SILERO_VAD.folder,
+            sources.AUDIOSET_SEGMENTS.folder,
         ]
 
         self.assertEqual(len(folders), len(set(folders)))
+
+    def test_the_voice_detector_is_the_model_that_beni_voice_runs(self) -> None:
+        pinned_by_beni_voice = (REPO_ROOT / "src/adapters/silero-model.ts").read_text("utf-8")
+        commit = re.search(REVISION, sources.SILERO_VAD.url)
+
+        self.assertIn(sources.SILERO_VAD.sha256, pinned_by_beni_voice)
+        self.assertIsNotNone(commit)
+        self.assertIn(commit.group(0) if commit else "", pinned_by_beni_voice)
 
     def test_a_piper_voice_keeps_its_model_and_its_config_in_one_folder(self) -> None:
         for spec in sources.PIPER_VOICES:

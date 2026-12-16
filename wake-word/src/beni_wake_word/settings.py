@@ -59,6 +59,16 @@ class Settings:
         """The folder that stands for the home of the trainer, which caches under ~/.cache."""
         return self.home / "trainer-home"
 
+    @property
+    def trainer_cache(self) -> Path:
+        """Where the trainer keeps the pools and the sources that it builds, under its home."""
+        return self.trainer_home / ".cache" / "livekit-wakeword"
+
+    @property
+    def noise_filter_path(self) -> Path:
+        """The list of the noise that the trainer must leave out, and the scan that made it."""
+        return self.work_root / "noise-filter.json"
+
 
 def _read_number(environ: Mapping[str, str], name: str, default: float) -> float:
     raw = environ.get(name, "").strip()

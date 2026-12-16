@@ -13,28 +13,35 @@ heavy, and the recipe's command and its tests do not need them.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
 import multiprocessing
 import os
+import shutil
 import subprocess
 import sys
 import time
 import zipfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-import pyarrow.parquet as pq
 import soundfile as sf
 import yaml
 
 from beni_wake_word import sources
 from beni_wake_word.downloads import Downloaded
 from beni_wake_word.errors import RecipeError
-from beni_wake_word.files import matching_files
+from beni_wake_word.files import matching_files, replacing
+from beni_wake_word.noise_filter import (
+    NoiseVerdicts,
+    dns_row_groups,
+    read_dns_row_group,
+    read_verdicts,
+)
 from beni_wake_word.patch import CALIBRATION_DIR_VARIABLE, SPEECH_DIR_VARIABLE
 from beni_wake_word.settings import MODEL_NAME, Settings
 
@@ -50,6 +57,9 @@ SIM_RIR_SIZES = ("smallroom", "mediumroom", "largeroom")
 SIM_RIR_ROOMS = range(1, 201, 2)
 SIM_RIR_SOURCE = "sim_rir"
 
+# The file in the trainer's cache that says what its pools were made from.
+POOLS_FINGERPRINT_FILE = "pools-fingerprint"
+
 
 @dataclass(frozen=True)
 class TrainArguments:
@@ -58,6 +68,8 @@ class TrainArguments:
     musan: Path
     dns: Path
     sim_rir: Path
+    noise_filter: Path
+    trainer_cache: Path
     dataset: Path
     output: Path
     result: Path
@@ -73,6 +85,8 @@ class TrainArguments:
             musan=Path(raw["musan"]),
             dns=Path(raw["dns"]),
             sim_rir=Path(raw["sim_rir"]),
+            noise_filter=Path(raw["noise_filter"]),
+            trainer_cache=Path(raw["trainer_cache"]),
             dataset=Path(raw["dataset"]),
             output=Path(raw["output"]),
             result=Path(raw["result"]),
@@ -116,6 +130,8 @@ def run_training(settings: Settings, downloaded: Downloaded, dataset: Path) -> P
         musan=downloaded.musan,
         dns=downloaded.dns,
         sim_rir=downloaded.sim_rir,
+        noise_filter=settings.noise_filter_path,
+        trainer_cache=settings.trainer_cache,
         dataset=dataset,
         output=work / "trained",
         result=work / "trained.json",
@@ -149,9 +165,15 @@ def run_training(settings: Settings, downloaded: Downloaded, dataset: Path) -> P
     return trained
 
 
-def _wav_files(root: Path, patterns: tuple[str, ...], category: str) -> Fetch:
+def _wav_files(
+    root: Path, patterns: tuple[str, ...], category: str, dropped: Collection[str]
+) -> Fetch:
+    """The audio files of a folder, but for those that the noise filter leaves out."""
+
     def fetch() -> Iterator[Clip]:
         for relative in matching_files(root, patterns):
+            if relative in dropped:
+                continue
             try:
                 audio, rate = sf.read(root / relative, dtype="float32", always_2d=False)
             except Exception as error:
@@ -162,24 +184,20 @@ def _wav_files(root: Path, patterns: tuple[str, ...], category: str) -> Fetch:
     return fetch
 
 
-def _dns_clips(root: Path, patterns: tuple[str, ...]) -> Fetch:
-    """The clips of the DNS noise shards, AudioSet part only, as the bench reads them."""
+def _dns_clips(root: Path, dropped: Collection[str]) -> Fetch:
+    """The AudioSet clips of the DNS noise shards, but for those that the filter leaves out."""
 
     def fetch() -> Iterator[Clip]:
-        for relative in matching_files(root, patterns):
-            for batch in pq.ParquetFile(root / relative).iter_batches(batch_size=64):
-                for row in batch.to_pylist():
-                    source = str(row.get("source_file", ""))
-                    if "freesound" in source.lower():  # it overlaps ESC-50, which tests the bench
-                        continue
-                    cell = row["audio"]
-                    name = f"dns/{Path(source).stem}_{cell.get('path') or ''}"
-                    try:
-                        audio, rate = sf.read(io.BytesIO(cell["bytes"]), dtype="float32")
-                    except Exception as error:
-                        logging.getLogger(__name__).warning("skip %s: %s", name, error)
-                        continue
-                    yield name, "mixed/audioset", audio, rate, {}
+        for shard, group in dns_row_groups(root):
+            for row in read_dns_row_group(root, shard, group):
+                if row.name in dropped:
+                    continue
+                try:
+                    audio, rate = sf.read(io.BytesIO(row.audio), dtype="float32")
+                except Exception as error:
+                    logging.getLogger(__name__).warning("skip %s: %s", row.name, error)
+                    continue
+                yield row.name, "mixed/audioset", audio, rate, {}
 
     return fetch
 
@@ -206,14 +224,14 @@ def _sim_rirs(archive: Path) -> Fetch:
     return fetch
 
 
-def register_local_sources(arguments: TrainArguments) -> None:
+def register_local_sources(arguments: TrainArguments, verdicts: NoiseVerdicts) -> None:
     """Have the trainer read its noise and room impulse responses from the checked downloads.
 
     The trainer turns its sources into pools: it downloads them from the Hub, unpinned, and
     converts them. Registering a source of the same name makes it read the downloaded files of the
-    recipe instead, which are pinned and checked, and are the same files. The impulse responses
-    are another set than the trainer's, whose license is not stated, so the trainer is told to
-    build its pool from the recipe's.
+    recipe instead, which are pinned and checked, and are the same files, but for the noise that
+    the filter leaves out. The impulse responses are another set than the trainer's, whose license
+    is not stated, so the trainer is told to build its pool from the recipe's.
     """
     from livekit.wakeword_train import data
     from livekit_wakeword_bench.sources import SourceSpec, register
@@ -223,8 +241,10 @@ def register_local_sources(arguments: TrainArguments) -> None:
             "musan_noise",
             "noise",
             "train",
-            _wav_files(arguments.musan, sources.MUSAN_NOISE.patterns, "mixed/musan"),
-            "MUSAN noise (CC BY 4.0), from the recipe's checked download",
+            _wav_files(
+                arguments.musan, sources.MUSAN_NOISE.patterns, "mixed/musan", verdicts.musan_dropped
+            ),
+            "MUSAN noise (CC BY 4.0), from the recipe's checked download, without the speech",
         )
     )
     register(
@@ -232,8 +252,9 @@ def register_local_sources(arguments: TrainArguments) -> None:
             "dns_noise",
             "noise",
             "train",
-            _dns_clips(arguments.dns, sources.DNS_NOISE.patterns),
-            "DNS Challenge noise, AudioSet part (CC BY 4.0), from the recipe's checked download",
+            _dns_clips(arguments.dns, verdicts.dns_dropped),
+            "DNS Challenge noise, AudioSet part (CC BY 4.0), from the recipe's checked download, "
+            "without the speech",
         )
     )
     register(
@@ -248,11 +269,72 @@ def register_local_sources(arguments: TrainArguments) -> None:
     data.TRAIN_RIRS = [SIM_RIR_SOURCE]
 
 
+def load_verdicts(path: Path) -> NoiseVerdicts:
+    """The list of the noise to leave out, which the recipe makes before it starts this stage."""
+    verdicts = read_verdicts(path)
+    if verdicts is None:
+        raise RecipeError(
+            f"{path} is not the list of the noise to leave out that this recipe makes: run the "
+            "recipe's command, which scans the noise before it trains"
+        )
+    return verdicts
+
+
+def pools_fingerprint(noise_filter: Path) -> str:
+    """What the trainer's pools are made from: the noise that is left out, and the responses taken.
+
+    The impulse responses are named by the digest of their archive and by their files.
+    """
+    digest = hashlib.sha256()
+    digest.update(noise_filter.read_bytes())
+    digest.update(sources.SIM_RIR.sha256.encode("utf-8"))
+    digest.update("\n".join(sim_rir_members()).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def forget_stale_pools(cache: Path, fingerprint: str) -> bool:
+    """Remove the pools and the sources behind them, unless they were made from this fingerprint.
+
+    The trainer reuses what it finds in its cache, whatever it was made from, so it would go on
+    training on the noise of an earlier run. True if anything was removed.
+    """
+    marker = cache / POOLS_FINGERPRINT_FILE
+    if marker.is_file() and marker.read_text(encoding="utf-8") == fingerprint:
+        return False
+    for folder in (cache / "pools", cache / "sources"):
+        if folder.exists():
+            shutil.rmtree(folder)
+    cache.mkdir(parents=True, exist_ok=True)
+    with replacing(marker) as partial:
+        partial.write_text(fingerprint, encoding="utf-8")
+    return True
+
+
+def refresh_pools(arguments: TrainArguments) -> None:
+    """Have the trainer build its pools again if the noise or the impulse responses changed.
+
+    This runs where the trainer's cache is, which is under the home that the recipe gave this
+    process. It removes files, so it first makes sure that the trainer's cache is the recipe's.
+    """
+    from livekit.wakeword_train import data
+
+    if arguments.trainer_cache != data.CACHE:
+        raise RecipeError(
+            f"the trainer caches in {data.CACHE}, not in {arguments.trainer_cache}: "
+            "it is not touched"
+        )
+    if forget_stale_pools(arguments.trainer_cache, pools_fingerprint(arguments.noise_filter)):
+        print(
+            "the noise or the impulse responses changed: the trainer builds its pools", flush=True
+        )
+
+
 def train(arguments: TrainArguments) -> Path:
     """Train, calibrate and export the model; returns the path of the ONNX file."""
     from livekit.wakeword_train import WakeWordConfig
     from livekit.wakeword_train.pipeline import run_train
 
+    verdicts = load_verdicts(arguments.noise_filter)
     bench = yaml.safe_load((arguments.dataset / "natural/bench_config.yaml").read_text("utf-8"))
     counts = bench["splits"]["train"]
     # The trainer asks for half the positives, and doubles them: it has no steered set for French.
@@ -270,7 +352,8 @@ def train(arguments: TrainArguments) -> Path:
             "steps": arguments.steps,
         }
     )
-    register_local_sources(arguments)
+    register_local_sources(arguments, verdicts)
+    refresh_pools(arguments)
     return Path(run_train(config, type="standard"))
 
 

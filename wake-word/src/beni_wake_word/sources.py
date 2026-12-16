@@ -249,3 +249,28 @@ SIM_RIR = PinnedFile(
     size=178_818_025,
     license="Apache 2.0 (OpenSLR SLR26, simulated room impulse responses)",
 )
+
+# What the filter of the noise needs. Silero VAD is the model that beni-voice runs, from the same
+# commit of its v6.3 release, and the labels are AudioSet's, for the clips of the DNS noise.
+SILERO_VAD = PinnedFile(
+    folder="silero-vad-v6.3",
+    filename="silero_vad.onnx",
+    url=(
+        "https://raw.githubusercontent.com/snakers4/silero-vad/"
+        "63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx"
+    ),
+    sha256="f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+    size=2_204_103,
+    license="MIT (Silero VAD)",
+)
+AUDIOSET_SEGMENTS = PinnedFile(
+    folder="audioset-segments",
+    filename="unbalanced_train_segments.csv",
+    url=(
+        "https://storage.googleapis.com/us_audioset/youtube_corpus/v1/csv/"
+        "unbalanced_train_segments.csv"
+    ),
+    sha256="bb2dfd5e4f1ced39db9480633c510f813d7899f4b7472aa83a411b4a43a12698",
+    size=101_468_408,
+    license="CC BY 4.0 (AudioSet, Google)",
+)

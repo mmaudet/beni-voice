@@ -143,6 +143,8 @@ class Downloaded:
     musan: Path
     dns: Path
     sim_rir: Path
+    silero_vad: Path
+    audioset_segments: Path
 
 
 def fetch_all(downloads: Path, log: Log) -> Downloaded:
@@ -163,4 +165,6 @@ def fetch_all(downloads: Path, log: Log) -> Downloaded:
         musan=fetch_tree(sources.MUSAN_NOISE, downloads, log),
         dns=fetch_tree(sources.DNS_NOISE, downloads, log),
         sim_rir=fetch_file(sources.SIM_RIR, downloads, log),
+        silero_vad=fetch_file(sources.SILERO_VAD, downloads, log),
+        audioset_segments=fetch_file(sources.AUDIOSET_SEGMENTS, downloads, log),
     )

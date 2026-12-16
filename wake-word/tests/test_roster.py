@@ -44,7 +44,16 @@ class LoadPlanTextsTest(unittest.TestCase):
             for lang in LANGUAGES
             for split in splits
         }
-        return Downloaded(folder, fleurs, {}, folder, folder, folder)
+        return Downloaded(
+            encoders=folder,
+            fleurs=fleurs,
+            piper={},
+            musan=folder,
+            dns=folder,
+            sim_rir=folder,
+            silero_vad=folder,
+            audioset_segments=folder,
+        )
 
     def test_reads_the_train_and_dev_sentences_of_each_language(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -163,7 +172,8 @@ class BuildRosterTest(unittest.TestCase):
         listed: list[SayVoice] = []
         with tempfile.TemporaryDirectory() as folder:
             settings = read_settings({"BENI_WAKE_WORD_HOME": folder}, Path(folder))
-            downloaded = Downloaded(Path(folder), {}, {}, Path(folder), Path(folder), Path(folder))
+            root = Path(folder)
+            downloaded = Downloaded(root, {}, {}, root, root, root, root, root)
             with (
                 mock.patch("beni_wake_word.roster.list_say_voices", return_value=("", listed)),
                 mock.patch("beni_wake_word.roster.probe_say_voices", return_value=[]),
