@@ -6,10 +6,15 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import soundfile as sf
+
 from beni_wake_word.clips import (
+    SAMPLE_RATE,
     TEST_PHRASE_BOUNDS,
     TRAIN_PHRASE_BOUNDS,
     TRAIN_SENTENCE_BOUNDS,
+    ClipError,
     ClipRow,
     append_row,
     clip_path,
@@ -18,6 +23,7 @@ from beni_wake_word.clips import (
     keep_plausible,
     made_rows,
     manifest_path,
+    read_clip,
     read_manifest,
     speech_is_plausible,
 )
@@ -127,6 +133,32 @@ class RowTest(unittest.TestCase):
             clip_path(work, row()), Path("/work/clips/train_pos/train_pos_00001_abcd1234.wav")
         )
         self.assertEqual(manifest_path(work, "train_pos"), Path("/work/manifest/train_pos.jsonl"))
+
+
+class ReadClipTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name)
+
+    def write(self, rate: int, samples: np.ndarray) -> None:
+        path = clip_path(self.folder, row())
+        path.parent.mkdir(parents=True)
+        sf.write(path, samples, rate, subtype="PCM_16")
+
+    def test_reads_the_samples_as_floats_between_minus_one_and_one(self) -> None:
+        self.write(SAMPLE_RATE, np.array([0.0, 0.5, -0.5, 0.25], dtype=np.float32))
+
+        samples = read_clip(self.folder, row())
+
+        self.assertEqual(samples.dtype, np.float32)
+        np.testing.assert_allclose(samples, [0.0, 0.5, -0.5, 0.25], atol=1e-4)
+
+    def test_a_clip_at_another_rate_is_an_error_that_names_the_clip(self) -> None:
+        self.write(8000, np.zeros(800, dtype=np.float32))
+
+        with self.assertRaisesRegex(ClipError, "train_pos_00001_abcd1234.wav is at 8000 Hz"):
+            read_clip(self.folder, row())
 
 
 class ManifestTest(unittest.TestCase):

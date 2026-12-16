@@ -19,7 +19,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import soundfile as sf
@@ -33,9 +32,9 @@ from beni_wake_word.clips import (
     TRAIN_SENTENCE_BOUNDS,
     Bounds,
     ClipRow,
-    clip_path,
     keep_plausible,
     made_rows,
+    read_clip,
 )
 from beni_wake_word.downloads import Log
 from beni_wake_word.errors import RecipeError
@@ -79,13 +78,6 @@ def balance_languages(rows: Sequence[ClipRow], max_english: int) -> list[ClipRow
     return list(rows)
 
 
-def _read_clip(work_dir: Path, row: ClipRow) -> np.ndarray:
-    samples, rate = sf.read(clip_path(work_dir, row), dtype="float32")
-    if rate != SAMPLE_RATE:
-        raise DatasetError(f"{row.file} is at {rate} Hz, not {SAMPLE_RATE} Hz")
-    return np.asarray(samples, dtype=np.float32)
-
-
 def _meta(
     row: ClipRow, category: str, label: int, index: int, phrase: str
 ) -> dict[str, str | int | float | bool]:
@@ -116,11 +108,11 @@ def _write_bench_dataset(
 ) -> None:
     writer = ShardWriter(out, "train", SAMPLE_RATE, shard_size=SHARD_CLIPS)
     for index, row in enumerate(positives):
-        writer.add(_read_clip(work_dir, row), _meta(row, "positive", 1, index, bank.WAKE_WORD))
+        writer.add(read_clip(work_dir, row), _meta(row, "positive", 1, index, bank.WAKE_WORD))
     for index, row in enumerate(adversarial):
-        writer.add(_read_clip(work_dir, row), _meta(row, "adversarial", 0, index, row.phrase_text))
+        writer.add(read_clip(work_dir, row), _meta(row, "adversarial", 0, index, row.phrase_text))
     for index, row in enumerate(speech):
-        writer.add(_read_clip(work_dir, row), _meta(row, "speech", 0, index, ""))
+        writer.add(read_clip(work_dir, row), _meta(row, "speech", 0, index, ""))
     writer.flush()
     hard_negatives = sorted({text for lang in LANGUAGES for text in bank.NEAR_MISSES_TRAIN[lang]})
     config = {
@@ -163,9 +155,7 @@ def _write_pool(
         cells = []
         for row in shuffled[start : start + POOL_SHARD_CLIPS]:
             buffer = io.BytesIO()
-            sf.write(
-                buffer, _read_clip(work_dir, row), SAMPLE_RATE, format="FLAC", subtype="PCM_16"
-            )
+            sf.write(buffer, read_clip(work_dir, row), SAMPLE_RATE, format="FLAC", subtype="PCM_16")
             cells.append({"audio": {"bytes": buffer.getvalue(), "path": f"{row.id}.flac"}})
         table = pa.Table.from_pylist(cells, schema=schema)
         shard = directory / f"{prefix}-{start // POOL_SHARD_CLIPS:05d}.parquet"

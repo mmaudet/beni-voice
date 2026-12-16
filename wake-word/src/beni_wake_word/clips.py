@@ -12,6 +12,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import numpy as np
+import soundfile as sf
+
+from beni_wake_word.errors import RecipeError
 from beni_wake_word.languages import Lang
 from beni_wake_word.plan import Job, SetName
 from beni_wake_word.voices import Engine
@@ -73,6 +77,18 @@ class ClipRow:
 
 def clip_path(work_dir: Path, row: ClipRow) -> Path:
     return work_dir / "clips" / row.file
+
+
+class ClipError(RecipeError):
+    """A made clip is not what the recipe makes."""
+
+
+def read_clip(work_dir: Path, row: ClipRow) -> np.ndarray:
+    """The samples of a made clip, as floats between -1 and 1."""
+    samples, rate = sf.read(clip_path(work_dir, row), dtype="float32")
+    if rate != SAMPLE_RATE:
+        raise ClipError(f"{row.file} is at {rate} Hz, not {SAMPLE_RATE} Hz")
+    return np.asarray(samples, dtype=np.float32)
 
 
 def manifest_path(work_dir: Path, set_name: SetName) -> Path:
