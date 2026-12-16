@@ -32,6 +32,18 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def folder_size(path: Path) -> int:
+    """The bytes in the files under `path`, which counts for nothing when it is not there."""
+    total = 0
+    for folder, _names, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(folder, name)).st_size
+            except OSError:
+                continue  # a file that goes away while it is counted
+    return total
+
+
 def matching_files(directory: Path, patterns: Iterable[str]) -> list[str]:
     """The files under `directory` whose path matches a pattern, as the Hub's filters match them."""
     found = []

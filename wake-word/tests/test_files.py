@@ -5,7 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from beni_wake_word.files import format_bytes, matching_files, replacing, sha256_file
+from beni_wake_word.files import (
+    folder_size,
+    format_bytes,
+    matching_files,
+    replacing,
+    sha256_file,
+)
 
 
 class FormatBytesTest(unittest.TestCase):
@@ -33,6 +39,15 @@ class FilesTest(unittest.TestCase):
         path = self.write("f", body)
 
         self.assertEqual(sha256_file(path), hashlib.sha256(body).hexdigest())
+
+    def test_the_size_of_a_folder_is_that_of_its_files(self) -> None:
+        self.write("a/one", b"1" * 10)
+        self.write("a/b/two", b"2" * 32)
+
+        self.assertEqual(folder_size(self.root), 42)
+
+    def test_a_folder_that_is_not_there_has_no_size(self) -> None:
+        self.assertEqual(folder_size(self.root / "nothing"), 0)
 
     def test_patterns_match_as_the_hub_matches_them(self) -> None:
         for name in ("noise/a/one.wav", "noise/b/c/two.wav", "noise/top.wav", "music/a/x.wav"):
