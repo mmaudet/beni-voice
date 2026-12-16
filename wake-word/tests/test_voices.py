@@ -1,14 +1,17 @@
 """The voices: which `say` voices the recipe finds, and which of them only test."""
 
+import json
 import subprocess
 import unittest
 from unittest import mock
 
+from beni_wake_word.sources import PIPER_VOICES, PiperSpec
 from beni_wake_word.voices import (
     SayError,
     Voice,
     list_say_voices,
     parse_say_voices,
+    split_piper_speakers,
     split_say_voices,
 )
 
@@ -118,6 +121,49 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(Voice("say", "fr", "Jacques").voice_id, "say:Jacques")
         self.assertEqual(
             Voice("piper", "fr", "fr_FR-mls-medium", 3).voice_id, "piper:fr_FR-mls-medium:3"
+        )
+
+
+class SplitPiperSpeakersTest(unittest.TestCase):
+    def spec(self, name: str) -> PiperSpec:
+        return next(voice for voice in PIPER_VOICES if voice.name == name)
+
+    def split(self, name: str, config: str) -> tuple[list[int | None], list[int | None]]:
+        train, test = split_piper_speakers(self.spec(name), config)
+        return [voice.speaker for voice in train], [voice.speaker for voice in test]
+
+    def test_a_voice_of_one_speaker_trains_whole(self) -> None:
+        self.assertEqual(self.split("fr_FR-siwis-medium", '{"num_speakers": 1}'), ([None], []))
+
+    def test_a_voice_that_only_tests_has_no_training_speaker(self) -> None:
+        self.assertEqual(self.split("fr_FR-gilles-low", '{"num_speakers": 1}'), ([], [None]))
+
+    def test_every_nth_speaker_of_a_voice_with_many_is_held_out(self) -> None:
+        train, test = self.split("fr_FR-mls-medium", '{"num_speakers": 25}')
+
+        self.assertEqual(test, [0, 10, 20])
+        self.assertEqual(len(train), 22)
+        self.assertNotIn(10, train)
+
+    def test_a_voice_that_names_its_speakers_uses_only_the_named_ones(self) -> None:
+        licensed = ["awb", "bdl", "clb", "jmk", "ksp", "rms", "slt"]
+        others = ["aew", "ahw", "aup"]
+        speakers = {name: number for number, name in enumerate([*others, *licensed])}
+        config = json.dumps({"num_speakers": len(speakers), "speaker_id_map": speakers})
+
+        train, test = self.split("en_US-arctic-medium", config)
+
+        self.assertEqual(train, sorted(speakers[name] for name in licensed))
+        self.assertEqual(test, [])
+
+    def test_the_speakers_are_voices_of_the_piper_engine_in_the_language_of_their_voice(
+        self,
+    ) -> None:
+        train, _test = split_piper_speakers(self.spec("fr_FR-mls-medium"), '{"num_speakers": 3}')
+
+        self.assertEqual(
+            [(v.engine, v.lang, v.name, v.speaker) for v in train],
+            [("piper", "fr", "fr_FR-mls-medium", 1), ("piper", "fr", "fr_FR-mls-medium", 2)],
         )
 
 

@@ -2,18 +2,21 @@
 
 Each voice is either a training voice or a test voice, never both, so that the measurement is made
 on voices that the model never heard. A `say` voice is a test voice when it is one of a fixed few
-by name.
+by name, and a Piper speaker when its number is a multiple of the voice's `holdout_every`.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from beni_wake_word.errors import RecipeError
 from beni_wake_word.languages import LANGUAGES, Lang, language_of
+from beni_wake_word.sources import PiperSpec
 
 Engine = Literal["say", "piper"]
 
@@ -132,3 +135,33 @@ def split_say_voices(
         elif voice.base_name not in HELD_OUT_NAMES:
             train[voice.lang].append(Voice("say", voice.lang, voice.name))
     return train, test
+
+
+def split_piper_speakers(spec: PiperSpec, config_text: str) -> tuple[list[Voice], list[Voice]]:
+    """The speakers of a Piper voice that train and those that test, from its config.
+
+    A voice with one speaker has the speaker None. The test speakers are every `holdout_every`th
+    one, or all of them for a voice that only tests.
+    """
+    config = json.loads(config_text)
+    count = int(config.get("num_speakers", 1))
+    ids: list[int | None]
+    if count <= 1:
+        ids = [None]
+    elif spec.speakers is None:
+        ids = list(range(count))
+    else:
+        speaker_map: dict[str, int] = config["speaker_id_map"]
+        ids = [*sorted(speaker_map[name] for name in spec.speakers)]
+
+    def voices(speakers: Sequence[int | None]) -> list[Voice]:
+        return [Voice("piper", spec.lang, spec.name, speaker) for speaker in speakers]
+
+    if spec.test_only:
+        return [], voices(ids)
+    if spec.holdout_every is None:
+        return voices(ids), []
+    every = spec.holdout_every
+    train = [i for i in ids if i is not None and i % every != 0]
+    test = [i for i in ids if i is not None and i % every == 0]
+    return voices(train), voices(test)
