@@ -75,7 +75,11 @@ beforeAll(async () => {
   if (failures.length > 0) {
     throw new Error(`these tests need the servers of the Twake services: ${failures.join('; ')}`);
   }
-  const tools = { servers: [...servers.values()], maxRounds: config.tools.maxRounds };
+  const tools = {
+    servers: [...servers.values()],
+    maxRounds: config.tools.maxRounds,
+    inboxId: null,
+  };
   brain = makeChatBrain(
     makeTestChatModel(config, apiKey),
     makeBrainSettings(config, 'fr'),

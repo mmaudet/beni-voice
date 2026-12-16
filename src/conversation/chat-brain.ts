@@ -39,10 +39,15 @@ export interface BrainSettings {
   readonly place: string;
 }
 
-/** The servers whose tools the model may call, and how many rounds of calls a turn may take. */
+/**
+ * The servers whose tools the model may call, how many rounds of calls a turn may take, and what
+ * the startup found by calling them.
+ */
 export interface BrainTools {
   readonly servers: readonly ToolServer[];
   readonly maxRounds: number;
+  /** The id of the mail's inbox, for the mail's line; null when the startup found none. */
+  readonly inboxId: string | null;
 }
 
 /** An allowed tool, with the server that runs it and the source whose data it reads. */
@@ -83,7 +88,9 @@ export function makeChatBrain(
   clock: Clock,
 ): Brain {
   const { language, place } = settings;
-  const persona = computePersona(language, findActiveSources(tools.servers));
+  const persona = computePersona(language, findActiveSources(tools.servers), {
+    inboxId: tools.inboxId,
+  });
   const offered = findOfferedTools(tools.servers);
   const chatTools = [...offered].map(([name, { tool }]): ChatTool => ({
     name,

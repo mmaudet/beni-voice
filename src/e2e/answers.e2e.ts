@@ -33,7 +33,7 @@ import {
 const KEY_LIKE = /sk-[\w-]{6,}/;
 
 /** These tests are about the persona's answers, which need no tool. */
-const NO_TOOLS: BrainTools = { servers: [], maxRounds: 0 };
+const NO_TOOLS: BrainTools = { servers: [], maxRounds: 0, inboxId: null };
 
 /** What Beni says of what it cannot consult. */
 const CANNOT_CONSULT = /ne (peux|pouvez) pas|pas accès|impossible/i;
@@ -110,6 +110,7 @@ describe("Beni's answers with the mail turned off", () => {
     const tools: BrainTools = {
       servers: selectSources(['calendar', 'chat']).map(makeIdleServer),
       maxRounds: config.tools.maxRounds,
+      inboxId: null,
     };
     const brain = makeChatBrain(
       makeTestChatModel(config, apiKey),

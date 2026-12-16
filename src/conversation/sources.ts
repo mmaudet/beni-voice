@@ -8,13 +8,25 @@ export const SOURCE_NAMES = ['calendar', 'mail', 'chat'] as const;
 /** What the brain reads with the tools of a server, such as the presenter's calendar. */
 export type SourceName = (typeof SOURCE_NAMES)[number];
 
+/** What the startup found of the sources' data, which their persona may tell the model. */
+export interface SourceFacts {
+  /** The id of the mail's inbox, which search_emails takes as its mailboxId; null if not found. */
+  readonly inboxId: string | null;
+}
+
+/**
+ * A line of a source's persona: its text, or a function of the facts when the text depends on
+ * them.
+ */
+export type PersonaLine = string | ((facts: SourceFacts) => string);
+
 /**
  * What a source adds to the French system message: lines of its own, and the pieces of the lines
  * that speak of several sources at once, which the persona puts together.
  */
 export interface FrenchPersonaPart {
   /** How to read the source, and how to answer about it. */
-  readonly lines: readonly string[];
+  readonly lines: readonly PersonaLine[];
   /** What its tools let the model consult, after "consulter": "ses mails". */
   readonly reads: string;
   /** What a question about it is about, after "pour toute question sur": "ses mails". */
@@ -28,7 +40,7 @@ export interface FrenchPersonaPart {
 /** What a source adds to the English system message, as FrenchPersonaPart does to the French. */
 export interface EnglishPersonaPart {
   /** How to read the source, and how to answer about it. */
-  readonly lines: readonly string[];
+  readonly lines: readonly PersonaLine[];
   /** What its tools let the model read, after "the person's": "chat messages". */
   readonly reads: string;
   /** What stands for it after "about" and "read" when the message names no other source. */
@@ -64,6 +76,31 @@ const TWAKE_LAUNCHER = 'mcp-twake-ai';
 
 /** The agent for which the launcher keeps beni-voice's own sessions with Twake. */
 const TWAKE_AGENT = 'beni-voice';
+
+/** How the French line of the unread mail has the model answer, once it can search the mail. */
+const FRENCH_UNREAD_MAIL_ANSWER =
+  'et commencez par l’expéditeur du plus récent, avec son sujet résumé en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « Le plus récent vient de Claire Martin, sur le budget ; vous avez cent mails non lus. » Un mail suivi passe avant le plus récent, s’il y en a un ; ne dites pas si un mail est suivi ou non. Ne citez les autres expéditeurs que par leur nom, s’ils tiennent dans vos trois phrases courtes.';
+
+/**
+ * The French line of the important unread mail. With the inbox's id, the model searches the inbox
+ * directly: a model left to find the inbox may search the unread mail of every mailbox.
+ */
+function computeFrenchUnreadMailLine({ inboxId }: SourceFacts): string {
+  return inboxId === null
+    ? `Pour ses mails importants non lus, trouvez sa boîte de réception avec list_mailboxes, puis ses mails non lus avec search_emails, ${FRENCH_UNREAD_MAIL_ANSWER}`
+    : `Pour ses mails importants non lus, trouvez ses mails non lus avec search_emails, en passant toujours mailboxId "${inboxId}", qui est sa boîte de réception, ${FRENCH_UNREAD_MAIL_ANSWER}`;
+}
+
+/** How the English line of the unread mail has the model answer, once it can search the mail. */
+const ENGLISH_UNREAD_MAIL_ANSWER =
+  'and start with the sender of the latest one, with its subject summed up in a few words, then say how many there are, in one sentence, as in “The latest is from Claire Martin, about the budget; you have a hundred unread emails.” A flagged mail comes before the latest, if there is one; do not say whether a mail is flagged. Mention the other senders only by name, if they fit in your three short sentences.';
+
+/** The English line of the important unread mail, as computeFrenchUnreadMailLine's in French. */
+function computeEnglishUnreadMailLine({ inboxId }: SourceFacts): string {
+  return inboxId === null
+    ? `For their important unread mail, find their inbox with list_mailboxes, then its unread mail with search_emails, ${ENGLISH_UNREAD_MAIL_ANSWER}`
+    : `For their important unread mail, find their unread mail with search_emails, always passing mailboxId "${inboxId}", which is their inbox, ${ENGLISH_UNREAD_MAIL_ANSWER}`;
+}
 
 /** Every source, by name: the presenter's Twake Calendar, Mail and Chat. */
 export const SOURCES: Readonly<Record<SourceName, Source>> = {
@@ -114,7 +151,7 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
     persona: {
       fr: {
         lines: [
-          'Pour ses mails importants non lus, trouvez sa boîte de réception avec list_mailboxes, puis ses mails non lus avec search_emails, et commencez par l’expéditeur du plus récent, avec son sujet résumé en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « Le plus récent vient de Claire Martin, sur le budget ; vous avez cent mails non lus. » Un mail suivi passe avant le plus récent, s’il y en a un ; ne dites pas si un mail est suivi ou non. Ne citez les autres expéditeurs que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
+          computeFrenchUnreadMailLine,
           'Pour ce que dit un mail, lisez-le avec get_email, puis résumez-le en quelques mots plutôt que de le lire en entier.',
         ],
         reads: 'ses mails',
@@ -124,7 +161,7 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
       },
       en: {
         lines: [
-          'For their important unread mail, find their inbox with list_mailboxes, then its unread mail with search_emails, and start with the sender of the latest one, with its subject summed up in a few words, then say how many there are, in one sentence, as in “The latest is from Claire Martin, about the budget; you have a hundred unread emails.” A flagged mail comes before the latest, if there is one; do not say whether a mail is flagged. Mention the other senders only by name, if they fit in your three short sentences.',
+          computeEnglishUnreadMailLine,
           'For what a mail says, read it with get_email, then sum it up in a few words rather than read it out in full.',
         ],
         reads: 'mail',

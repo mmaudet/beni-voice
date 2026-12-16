@@ -179,7 +179,7 @@ async function main(): Promise<number> {
       brain: makeChatBrain(
         chatModel,
         makeBrainSettings(config),
-        { servers: toolServers, maxRounds: config.tools.maxRounds },
+        { servers: toolServers, maxRounds: config.tools.maxRounds, inboxId: null },
         SYSTEM_CLOCK,
       ),
       voices,
