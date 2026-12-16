@@ -119,7 +119,7 @@ describe('the live MCP servers of the Twake services', () => {
     ]);
     const unreadAfter = await fetchUnreadMail({});
 
-    expect(reads.every((content) => !content.startsWith('Error: '))).toBe(true);
+    expect(reads.every((content) => !isReportedError(content))).toBe(true);
     expect(unreadAfter.some(({ id }) => id === newest.id)).toBe(true);
   });
 
@@ -138,7 +138,7 @@ describe('the live MCP servers of the Twake services', () => {
     ]);
     const unreadAfter = new Set(await fetchUnreadRoomIds());
 
-    expect(reads.every((content) => !content.startsWith('Error: '))).toBe(true);
+    expect(reads.every((content) => !isReportedError(content))).toBe(true);
     expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
   });
 });
@@ -343,13 +343,22 @@ async function fetchUnreadRoomIds(): Promise<string[]> {
   );
 }
 
-/** What a tool of the source's server gives, with the error it reports, if any. */
+/**
+ * What a tool of the source's server gives, with the error it reports, if any. These reads only
+ * prepare and check what Beni does, so a read that fails, or comes back as an error, is made once
+ * more: a fresh server sometimes answers its first call with an error, which stopped 2 runs of 10
+ * on 2026-12-16 before Beni was asked.
+ */
 async function fetchToolContent(
   source: Source,
   tool: string,
   args: Readonly<Record<string, unknown>>,
 ): Promise<string> {
-  const result = await readers.get(source)?.callTool(tool, args);
+  const reader = readers.get(source);
+  let result = await reader?.callTool(tool, args);
+  if (!result?.ok || isReportedError(result.content)) {
+    result = await reader?.callTool(tool, args);
+  }
   if (!result?.ok) {
     throw new Error(`${source.displayName}'s ${tool} failed: ${result?.error ?? 'no server'}`);
   }
@@ -366,9 +375,18 @@ async function fetchToolJson(
   try {
     return JSON.parse(content);
   } catch {
-    // The parser's own error would quote what the source holds.
-    throw new Error(`${source.displayName}'s ${tool} did not give JSON`);
+    // The parser's own error would quote what the source holds, and so would the tool's.
+    throw new Error(
+      isReportedError(content)
+        ? `${source.displayName}'s ${tool} reported an error`
+        : `${source.displayName}'s ${tool} did not give JSON`,
+    );
   }
+}
+
+/** Whether a tool's content is the error that it reported, as the MCP adapter marks it. */
+function isReportedError(content: string): boolean {
+  return content.startsWith('Error: ');
 }
 
 /** The words of a text of three letters or more, lowercase and without accents. */
