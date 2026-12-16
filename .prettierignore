@@ -1,3 +1,4 @@
 *.md
 package-lock.json
 transcription/
+wake-word/
