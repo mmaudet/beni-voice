@@ -69,6 +69,10 @@ async function fetchWavFromSay(
   }
 }
 
+/** Where System Settings adds a voice for say, as the path through its panes. */
+export const MANAGE_VOICES_PATH =
+  'System Settings > Accessibility > Spoken Content > System voice > Manage Voices';
+
 /**
  * Tells whether a say voice is installed. say falls back to the default voice without any error
  * when the one asked for is missing, so this is the only way to know.

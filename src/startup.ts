@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { describeAddCommand, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
 import type { OpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { runProcess } from './adapters/processes.ts';
-import { hasSayVoice } from './adapters/say-voice.ts';
+import { hasSayVoice, MANAGE_VOICES_PATH } from './adapters/say-voice.ts';
 import {
   describeLoginCommand,
   describeStartCommand,
@@ -146,9 +146,8 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
   const voice = config.voices.say[config.language];
   if (config.voices.order.includes('say') && !(await hasSayVoice(voice, signal))) {
     problems.push(
-      `The macOS voice ${voice} is not installed. Add it in System Settings > Accessibility > ` +
-        'Spoken Content > System voice > Manage Voices, or choose an installed one in ' +
-        `voices.say.${config.language} of beni-voice.config.json.`,
+      `The macOS voice ${voice} is not installed. Add it in ${MANAGE_VOICES_PATH}, or choose an ` +
+        `installed one in voices.say.${config.language} of beni-voice.config.json.`,
     );
   }
 
