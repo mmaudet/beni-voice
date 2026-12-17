@@ -21,6 +21,14 @@ const WEB_SERVER = fileURLToPath(new URL('web-server.ts', import.meta.url));
 
 const KEY = 'fake-staan-key';
 
+/** A sentence of 50 characters, with which the tests make excerpts of a length that they know. */
+const SENTENCE = 'Le second tour a lieu dimanche, dans chaque ville.';
+
+/** An excerpt of this many sentences, set apart by spaces: 51 characters each, less the last. */
+function makeExcerpt(sentences: number): string {
+  return Array.from({ length: sentences }, () => SENTENCE).join(' ');
+}
+
 /** What Staan answers for a search with excerpts, as its documentation shows it. */
 const ANSWER_FOR_AN_ELECTION = {
   search_id: 'search-1',
@@ -113,6 +121,12 @@ describe('the web server', () => {
       required: ['query'],
     });
     expect(Object.keys(server.tools[0]?.inputSchema.properties ?? {})).toEqual(['query']);
+  });
+
+  it('tells the model in its description how many characters of excerpts a result gives', async () => {
+    const { server } = await startTheServer();
+
+    expect(server.tools[0]?.description).toContain('500 characters of excerpts');
   });
 
   it('does not start without its key, and says where it looks for it', async () => {
@@ -267,6 +281,68 @@ describe('the web server', () => {
         { title: 'Résultat 5' },
       ],
     });
+  });
+
+  it('gives at most 500 characters of excerpts for each result, cut at the end of a sentence', async () => {
+    const { server, staan } = await startTheServer();
+    staan.changeAnswer({
+      status: 200,
+      body: {
+        web: {
+          results: [
+            {
+              title: 'Un long article',
+              hostname: 'long.exemple.fr',
+              extra_snippets: [
+                { chunk: makeExcerpt(2), score: 0.9 },
+                { chunk: makeExcerpt(20), score: 0.8 },
+                { chunk: 'Un extrait qui arrive trop tard.', score: 0.7 },
+              ],
+            },
+            {
+              title: 'Un autre article',
+              hostname: 'autre.exemple.fr',
+              extra_snippets: [{ chunk: makeExcerpt(20), score: 0.6 }],
+            },
+          ],
+        },
+      },
+    });
+
+    const report = readReport(await server.callTool('search_web', { query: 'second tour' }));
+
+    // The first excerpt has 101 characters, so the second has room for 399, its space and ellipsis
+    // included: its seven first sentences, of 356 characters, and the 2 of the ellipsis. The third
+    // comes after the cut one, so it is left out.
+    expect(report).toMatchObject({
+      results: [
+        { title: 'Un long article', excerpts: [makeExcerpt(2), `${makeExcerpt(7)} …`] },
+        { title: 'Un autre article', excerpts: [`${makeExcerpt(9)} …`] },
+      ],
+    });
+  });
+
+  it('gives at most 500 characters of the preview of a page that Staan picked no excerpt of', async () => {
+    const { server, staan } = await startTheServer();
+    staan.changeAnswer({
+      status: 200,
+      body: {
+        web: {
+          results: [
+            {
+              title: 'Un blog',
+              snippet: makeExcerpt(20),
+              hostname: 'blog.exemple.fr',
+              extra_snippets: [],
+            },
+          ],
+        },
+      },
+    });
+
+    const report = readReport(await server.callTool('search_web', { query: 'second tour' }));
+
+    expect(report).toMatchObject({ results: [{ excerpts: [`${makeExcerpt(9)} …`] }] });
   });
 
   it('gives a null for the site and the date that Staan does not give, and leaves out a result with no title', async () => {

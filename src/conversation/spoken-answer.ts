@@ -1,3 +1,4 @@
+import { computeSentenceEnds } from '../text.ts';
 import type { TextLength } from './ports.ts';
 
 /**
@@ -5,12 +6,6 @@ import type { TextLength } from './ports.ts';
  * about 10 s of speech with Phonon.
  */
 export const SPOKEN_LIMITS: TextLength = { sentences: 3, characters: 200 };
-
-/**
- * Titles written before a name, after which a period ends no sentence, as after an initial such as
- * the F of John F. Kennedy, or the M of M. Dupont.
- */
-const TITLES: ReadonlySet<string> = new Set(['MM', 'Mme', 'Mmes', 'Mlle', 'Dr', 'Mr', 'Mrs', 'Ms']);
 
 /** What Beni says of the model's answer, and how much of it was left out, if any. */
 export interface SpokenAnswer {
@@ -67,23 +62,6 @@ function computeSentenceStart(sentence: string): string {
 export function computeTextLength(text: string): TextLength {
   const trimmed = text.trim();
   return { sentences: computeSentenceEnds(trimmed).length, characters: trimmed.length };
-}
-
-/**
- * Where each sentence of the text ends: at its final punctuation, before a space and the start of
- * the next one, a capital letter or a digit, maybe after an opening quote, but not at the period of
- * a title; the last one at the end of the text.
- */
-function computeSentenceEnds(text: string): number[] {
-  const ends = [...text.matchAll(/[.!?…]+(?=\s+(?:["«“‘(]\s*)?[\p{Lu}\p{Nd}])/gu)]
-    .filter((match) => match[0] !== '.' || !isAfterTitle(text.slice(0, match.index)))
-    .map((match) => match.index + match[0].length);
-  return [...ends, text.length];
-}
-
-function isAfterTitle(before: string): boolean {
-  const word = /\p{L}+$/u.exec(before)?.[0] ?? '';
-  return TITLES.has(word) || /^\p{Lu}$/u.test(word);
 }
 
 /** True when the text ends a sentence, maybe inside closing quotes, French spaced ones included. */
