@@ -8,8 +8,8 @@
 #     as "Qui es-tu ?", and an English one, spoken by macOS `say`;
 #   - once warm, it transcribes the French question well under a second;
 #   - its warm route opens a warm period, which a transcription ends;
-#   - after 15 s of idle, the French question asked during a warm period is transcribed in
-#     under 0.3 s;
+#   - after 15 s of idle, the French question asked during a warm period takes at most 0.2 s
+#     more than the same question asked again at once;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
 # Checks on scripts/robot-daemon.sh, which runs the oh-my-beni daemon in mock mode:
@@ -73,7 +73,10 @@ WARM_BUDGET_SECONDS=0.5
 IDLE_SECONDS=15
 # How long the presenter speaks, while the warm period runs, before the question is sent.
 SPEAKING_SECONDS=3
-AFTER_IDLE_BUDGET_SECONDS=0.3
+# How much longer than the same question asked again at once the question after idle may take. The
+# Mac's load slows both alike, while the first request after idle takes 0.4 to 1.1 s without a warm
+# period, against 0.1 to 0.2 s when requests follow each other (on an M4 Pro).
+AFTER_IDLE_MARGIN_SECONDS=0.2
 
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 pass() { log "PASS $*"; }
@@ -150,6 +153,12 @@ is_under() {
   awk -v s="$1" -v budget="$2" 'BEGIN { exit !(s < budget) }'
 }
 
+# Usage: is_within_margin <seconds> <reference in seconds> <margin in seconds>
+# Succeeds when the seconds are at most the reference plus the margin.
+is_within_margin() {
+  awk -v s="$1" -v reference="$2" -v margin="$3" 'BEGIN { exit !(s <= reference + margin) }'
+}
+
 # Usage: list_listening_addresses <lsof selection, all of which must match>
 # Prints each TCP address that the selected sockets listen on, once.
 list_listening_addresses() {
@@ -211,9 +220,9 @@ check_warm_route() {
 
 # Times the French question after IDLE_SECONDS of idle: first without a warm period, for
 # reference only, then with one opened SPEAKING_SECONDS before, as beni-voice opens it when
-# recording starts.
+# recording starts, against the same question asked again at once.
 check_latency_after_idle() {
-  local status seconds
+  local status seconds again_status again_seconds
   sleep "$IDLE_SECONDS"
   read -r status seconds < <(post_french_question)
   log "after ${IDLE_SECONDS}s of idle, without a warm period, the French question takes ${seconds}s"
@@ -221,10 +230,12 @@ check_latency_after_idle() {
   curl -sS -o /dev/null -X POST "$URL/warm" || true
   sleep "$SPEAKING_SECONDS"
   read -r status seconds < <(post_french_question)
-  if [ "$status" = 200 ] && is_under "$seconds" "$AFTER_IDLE_BUDGET_SECONDS"; then
-    pass "after ${IDLE_SECONDS}s of idle, with a warm period, the French question takes ${seconds}s (budget ${AFTER_IDLE_BUDGET_SECONDS}s)"
+  read -r again_status again_seconds < <(post_french_question)
+  if [ "$status" = 200 ] && [ "$again_status" = 200 ] &&
+    is_within_margin "$seconds" "$again_seconds" "$AFTER_IDLE_MARGIN_SECONDS"; then
+    pass "after ${IDLE_SECONDS}s of idle, with a warm period, the French question takes ${seconds}s, and ${again_seconds}s asked again at once (margin ${AFTER_IDLE_MARGIN_SECONDS}s)"
   else
-    fail "after ${IDLE_SECONDS}s of idle, with a warm period: HTTP ${status:-none} in ${seconds:-?}s (budget ${AFTER_IDLE_BUDGET_SECONDS}s)"
+    fail "after ${IDLE_SECONDS}s of idle, with a warm period: HTTP ${status:-none} in ${seconds:-?}s, and HTTP ${again_status:-none} in ${again_seconds:-?}s asked again at once (margin ${AFTER_IDLE_MARGIN_SECONDS}s)"
   fi
 }
 
