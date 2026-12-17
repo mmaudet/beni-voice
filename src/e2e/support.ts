@@ -427,9 +427,10 @@ export interface BeniVoiceOptions {
 
 /**
  * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
- * on the Mac with say only, uses the tests' services, and waits longer for the silence that ends a
- * question, unless env says otherwise, whatever the config file says. Only the tests of Gradium pay
- * for its voice.
+ * on the Mac with say only, uses the tests' services, waits longer for the silence that ends a
+ * question, and listens for Enter alone, as the real microphone that it opens would hear the room,
+ * not a phrase, unless env says otherwise, whatever the config file says. Only the tests of
+ * Gradium pay for its voice.
  */
 export class BeniVoiceProcess {
   readonly exited: Promise<number | null>;
@@ -450,6 +451,7 @@ export class BeniVoiceProcess {
         BENI_LOG_LEVEL: 'info',
         BENI_OUTPUT: 'mac',
         BENI_VOICES: 'say',
+        BENI_HANDS_FREE: 'off',
         BENI_QUESTION_SILENCE_MS: QUESTION_SILENCE_MS,
         ...makeTestServiceEnv(),
         ...env,
