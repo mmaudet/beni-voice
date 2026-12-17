@@ -4,7 +4,8 @@ import type { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { TestProject } from 'vitest/node';
 
-import { findFreePort, ROOT } from './support.ts';
+import { fetchSayVoices, findFreePort, ROOT } from './support.ts';
+import { fetchWarmUpPhrase, findTranscriptionProblem } from './warm-up.ts';
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -23,9 +24,13 @@ const KEPT_LOG_CHARS = 4_000;
 
 /**
  * Starts a transcription service from the checkout, on a free port, so that the end-to-end tests
- * measure the code under test rather than a service started before the last change. A service
- * that BENI_TRANSCRIPTION_URL names, such as the self-test's, is used as it is. Returns the
- * teardown that stops the service it started, or null when it started none.
+ * measure the code under test rather than a service started before the last change. Before it
+ * hands the service's URL out, the service transcribes a phrase that say speaks, as a first
+ * transcription once came back empty, during #92, and passed on a rerun. A transcription that
+ * fails or comes back empty is made once more, which a line on stderr tells when the second one
+ * answers; the setup fails, with the service's log, when the second one fails or comes back empty
+ * too. A service that BENI_TRANSCRIPTION_URL names, such as the self-test's, is used as it is.
+ * Returns the teardown that stops the service it started, or null when it started none.
  */
 export async function setup(project: TestProject): Promise<(() => Promise<void>) | null> {
   const given = process.env.BENI_TRANSCRIPTION_URL;
@@ -33,6 +38,8 @@ export async function setup(project: TestProject): Promise<(() => Promise<void>)
     project.provide('transcriptionUrl', given);
     return null;
   }
+  // Made first, so that nothing is left to stop when say cannot make it.
+  const phrase = await fetchWarmUpPhrase(await fetchSayVoices());
   const port = String(await findFreePort());
   const url = `http://127.0.0.1:${port}`;
   const service = spawn(
@@ -59,6 +66,10 @@ export async function setup(project: TestProject): Promise<(() => Promise<void>)
       return failSetup(service, watch, problem);
     }
     await sleep(250);
+  }
+  const warmUpProblem = await findTranscriptionProblem(url, phrase);
+  if (warmUpProblem !== null) {
+    return failSetup(service, watch, warmUpProblem);
   }
   project.provide('transcriptionUrl', url);
   return () => stopService(service);
