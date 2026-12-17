@@ -45,7 +45,7 @@ import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type { Logger, OutputTarget, VoiceProvider } from './conversation/ports.ts';
 import { findActiveSources, selectSources } from './conversation/sources.ts';
-import { describeError } from './errors.ts';
+import { makeFailureLogger } from './errors.ts';
 import {
   describeStartupChecks,
   fetchInboxLookup,
@@ -396,9 +396,7 @@ async function waitUntilTheOperatorQuits(
 }
 
 function pushToTalkAndForget(conversation: Conversation, logger: Logger): void {
-  conversation.pushToTalk().catch((error: unknown) => {
-    logger.error('turn_failed', { message: describeError(error) });
-  });
+  conversation.pushToTalk().catch(makeFailureLogger(logger, 'turn_failed'));
 }
 
 process.exit(await main());
