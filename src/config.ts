@@ -89,6 +89,12 @@ export interface Config {
    * the microphone opens only for a question asked with the talk key.
    */
   readonly handsFree: boolean;
+  /**
+   * Whether Beni listens for a follow-up question, with no wake word, after each answer that it
+   * says to its end, while hands-free listening is on. When it is off, Beni waits for its wake word
+   * after each answer.
+   */
+  readonly followUps: boolean;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -127,8 +133,8 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * BENI_PHONON_URL, BENI_PHONON_VOICE_FR, BENI_GRADIUM_URL, BENI_GRADIUM_VOICE_FR,
  * BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_QUESTION_SILENCE_MS,
- * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_HANDS_FREE, BENI_OUTPUT,
- * BENI_DAEMON_URL, BENI_TTS_PORT and BENI_LOG_LEVEL.
+ * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_HANDS_FREE, BENI_FOLLOW_UPS,
+ * BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -161,6 +167,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const history = parseHistory(file, setting);
   const question = parseQuestion(file, setting);
   const handsFree = parseSwitch(setting('BENI_HANDS_FREE', 'handsFree', file.handsFree));
+  const followUps = parseSwitch(setting('BENI_FOLLOW_UPS', 'followUps', file.followUps));
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
@@ -175,6 +182,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !history.ok ||
     !question.ok ||
     !handsFree.ok ||
+    !followUps.ok ||
     !output.ok ||
     !logLevel.ok
   ) {
@@ -190,6 +198,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...(history.ok ? [] : history.errors),
       ...(question.ok ? [] : question.errors),
       ...listRejection(handsFree),
+      ...listRejection(followUps),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -208,6 +217,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       history: history.value,
       question: question.value,
       handsFree: handsFree.value === 'on',
+      followUps: followUps.value === 'on',
       output: output.value,
       logLevel: logLevel.value,
     },
@@ -229,6 +239,7 @@ export function makeConversationSettings(
     historyExchanges: config.history.exchanges,
     sources,
     question: config.question,
+    followUps: config.followUps,
   };
 }
 

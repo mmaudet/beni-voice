@@ -76,6 +76,12 @@ export interface ConversationSettings {
   readonly sources: readonly SourceName[];
   /** How long a silence, a wait for speech and a question may last. */
   readonly question: QuestionSettings;
+  /**
+   * Whether Beni listens for a follow-up question, with no wake word, after an answer that it says
+   * to its end to a question asked in the open microphone. Off, Beni waits for its wake word after
+   * each answer.
+   */
+  readonly followUps: boolean;
 }
 
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {

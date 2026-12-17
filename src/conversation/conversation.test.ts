@@ -162,6 +162,12 @@ interface Script {
   readonly historyExchanges?: number;
   /** How long a silence, a wait for speech and a question may last; 0.8 s, 5 s and 30 s by default. */
   readonly question?: QuestionSettings;
+  /**
+   * Whether Beni listens for a follow-up after an answer; off by default, unlike the config's, so
+   * that the tests of the answers and of hands-free listening, which end with Beni waiting for the
+   * wake word, are those of Beni without follow-ups.
+   */
+  readonly followUps?: boolean;
   /** How the scripted voice detector goes wrong; by default it hears every frame at once. */
   readonly voiceDetection?: {
     /** The first question's verdicts wait for this promise. */
@@ -1034,6 +1040,7 @@ function setUp(script: Script = {}): Beni {
       // The sources that Beni reads are those of the servers it was given, as in the command.
       sources: findActiveSources(servers),
       question: script.question ?? { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
+      followUps: script.followUps ?? false,
     },
   );
   return { ...beni, conversation };
