@@ -25,3 +25,26 @@ export function normalizeToOneLine(text: string): string {
 export function ensureFullStop(text: string): string {
   return /[.!?…]$/.test(text) ? text : `${text}.`;
 }
+
+/**
+ * Titles written before a name, after which a period ends no sentence, as after an initial such as
+ * the F of John F. Kennedy, or the M of M. Dupont.
+ */
+const TITLES: ReadonlySet<string> = new Set(['MM', 'Mme', 'Mmes', 'Mlle', 'Dr', 'Mr', 'Mrs', 'Ms']);
+
+/**
+ * Where each sentence of the text ends: at its final punctuation, before a space and the start of
+ * the next one, a capital letter or a digit, maybe after an opening quote, but not at the period of
+ * a title; the last one at the end of the text.
+ */
+export function computeSentenceEnds(text: string): number[] {
+  const ends = [...text.matchAll(/[.!?…]+(?=\s+(?:["«“‘(]\s*)?[\p{Lu}\p{Nd}])/gu)]
+    .filter((match) => match[0] !== '.' || !isAfterTitle(text.slice(0, match.index)))
+    .map((match) => match.index + match[0].length);
+  return [...ends, text.length];
+}
+
+function isAfterTitle(before: string): boolean {
+  const word = /\p{L}+$/u.exec(before)?.[0] ?? '';
+  return TITLES.has(word) || /^\p{Lu}$/u.test(word);
+}
