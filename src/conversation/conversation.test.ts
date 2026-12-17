@@ -7610,6 +7610,60 @@ describe('follow-ups: where there is no window', () => {
     expect(beni.clock.callsToCome).toBe(0);
   });
 
+  it('opens none when M muted hands-free listening during the turn', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      followUps: true,
+      transcriptionGate: transcription.promise,
+      questions: ['Quelle heure est-il ?'],
+    });
+    await wakeBeniAndAsk(beni);
+
+    await beni.conversation.muteOrUnmute();
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Quelle heure est-il ?']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(logsOf(beni, 'follow_up_opened')).toEqual([]);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('opens none when the microphone that stays open was lost during the turn', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      followUps: true,
+      transcriptionGate: transcription.promise,
+      questions: ['Quelle heure est-il ?'],
+    });
+    await wakeBeniAndAsk(beni);
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Quelle heure est-il ?']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(logsOf(beni, 'follow_up_opened')).toEqual([]);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('opens none when the microphone that stays open is lost in the margin', async () => {
+    const beni = setUp({ wakeWord: {}, followUps: true, questions: ['Quelle heure est-il ?'] });
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    await passTheMargin(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(logsOf(beni, 'follow_up_opened')).toEqual([]);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
   it.each([
     ['no voice speaks', { voices: [{ name: 'gradium', error: 'Gradium is down' }] }],
     [
