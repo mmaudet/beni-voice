@@ -67,8 +67,11 @@ export type SourceLaunch =
       readonly kind: 'own';
       /** Its script in src/servers, such as weather-server.ts. */
       readonly script: string;
-      /** The account, in beni-voice's service of the Keychain, that holds the key it needs. */
-      readonly keyAccount: string;
+      /**
+       * The account, in beni-voice's service of the Keychain, that holds the key it needs. A server
+       * whose service takes no key declares none, and starts without reading the Keychain.
+       */
+      readonly keyAccount?: string;
     };
 
 /**

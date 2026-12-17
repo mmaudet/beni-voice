@@ -12,10 +12,19 @@ const ANSWER_MARGIN_MS = 500;
 const MIN_DEADLINE_MS = 100;
 
 /** What beni-voice gives each server that it runs itself, through its environment. */
-export interface ServerSettings {
-  readonly apiKey: string;
+export interface CallSettings {
   /** How long all the requests of a call may take. */
   readonly deadlineMs: number;
+}
+
+/** What beni-voice gives a server whose service takes a key, on top of the rest. */
+export interface ServerSettings extends CallSettings {
+  readonly apiKey: string;
+}
+
+/** The deadline of a server's calls, from its environment, for a server that needs no key. */
+export function readCallSettings(env: Readonly<Record<string, string | undefined>>): CallSettings {
+  return { deadlineMs: computeDeadlineMs(env[TOOL_TIMEOUT_ENV]) };
 }
 
 /**
@@ -33,7 +42,7 @@ export function readServerSettings(
       error: `The ${name} server needs its API key in ${API_KEY_ENV}, which beni-voice sets from the Keychain.`,
     };
   }
-  return { ok: true, value: { apiKey, deadlineMs: computeDeadlineMs(env[TOOL_TIMEOUT_ENV]) } };
+  return { ok: true, value: { apiKey, ...readCallSettings(env) } };
 }
 
 /**

@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { API_KEY_ENV, LANGUAGE_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
-import { readServerSettings, readSessionLanguage, type ServerSettings } from './server-settings.ts';
+import {
+  readCallSettings,
+  readServerSettings,
+  readSessionLanguage,
+  type ServerSettings,
+} from './server-settings.ts';
 
 const KEY = 'fake-api-key';
 
@@ -60,6 +65,13 @@ describe('the settings of a server that beni-voice runs', () => {
     });
 
     expect(settings.deadlineMs).toBe(4_500);
+  });
+});
+
+describe('the settings of a server that needs no key', () => {
+  it('hold the same deadline as those of a server that does, with no key to read', () => {
+    expect(readCallSettings({ [TOOL_TIMEOUT_ENV]: '10000' })).toEqual({ deadlineMs: 9_500 });
+    expect(readCallSettings({})).toEqual({ deadlineMs: 4_500 });
   });
 });
 

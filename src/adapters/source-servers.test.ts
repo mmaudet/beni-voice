@@ -44,6 +44,31 @@ const NEEDS_NO_KEY: SourceServerSettings = {
 };
 
 describe('the servers of the sources', () => {
+  it('start a source that declares no key without reading the Keychain, and still tell its server its limit and the language', async () => {
+    const keyless: Source = { ...SOURCES.weather, launch: { kind: 'own', script: FAKE_SCRIPT } };
+
+    const servers = await startSourceServers([keyless], {
+      ...NEEDS_NO_KEY,
+      callTimeoutMs: 4_000,
+      language: 'en',
+    });
+    keepToolServers(servers.started.values());
+    const server = servers.started.get(keyless);
+
+    expect(await server?.callTool('reads_the_environment', { name: API_KEY_ENV })).toEqual({
+      ok: true,
+      content: 'unset',
+    });
+    expect(await server?.callTool('reads_the_environment', { name: TOOL_TIMEOUT_ENV })).toEqual({
+      ok: true,
+      content: '4000',
+    });
+    expect(await server?.callTool('reads_the_environment', { name: LANGUAGE_ENV })).toEqual({
+      ok: true,
+      content: 'en',
+    });
+  });
+
   it('start for the sources that can, and say why the others cannot', async () => {
     const calendar = makeSourceStartedBy(SOURCES.calendar, process.execPath, [FAKE_SERVER]);
     const mail = makeSourceStartedBy(SOURCES.mail, process.execPath, [
