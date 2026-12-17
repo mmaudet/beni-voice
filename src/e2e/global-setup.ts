@@ -56,8 +56,7 @@ export async function setup(project: TestProject): Promise<(() => Promise<void>)
       watch.stopped ??
       (Date.now() > deadline ? `was not ready in ${String(READY_TIMEOUT_MS / 1000)} s` : null);
     if (problem !== null) {
-      await stopService(service);
-      throw new Error(`The tests' transcription service ${problem}. Its log:\n${watch.log}`);
+      return failSetup(service, watch, problem);
     }
     await sleep(250);
   }
@@ -102,6 +101,16 @@ async function isServiceUp(url: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Stops the service that the tests cannot use, and fails the setup with why and its log. */
+async function failSetup(
+  service: ServiceProcess,
+  watch: ServiceWatch,
+  problem: string,
+): Promise<never> {
+  await stopService(service);
+  throw new Error(`The tests' transcription service ${problem}. Its log:\n${watch.log}`);
 }
 
 /** Stops the service, killing it if it does not stop in time; stopping cannot fail. */
