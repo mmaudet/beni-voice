@@ -28,6 +28,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import type {
   Brain,
   Logger,
+  Phase,
   Recorder,
   Speaker,
   TurnEvent,
@@ -251,6 +252,17 @@ export function makeReplayRecorder(questions: readonly Uint8Array[]): Recorder {
   };
 }
 
+/** A silence of the given length, as the microphone records it. */
+export function makeSilentWav(durationMs: number): Uint8Array {
+  const samples = Math.ceil((durationMs * MICROPHONE_SAMPLE_RATE) / 1000);
+  return encodeWav(new Uint8Array(2 * samples), MICROPHONE_SAMPLE_RATE);
+}
+
+/** The sounds, each a WAV as the microphone records it, one after the other as one WAV. */
+export function joinWavs(sounds: readonly Uint8Array[]): Uint8Array {
+  return encodeWav(Buffer.concat(sounds.map(getMicrophonePcm)), MICROPHONE_SAMPLE_RATE);
+}
+
 /**
  * The samples of a question as the microphone records it. A WAV in another format, or without
  * samples, is refused.
@@ -346,8 +358,13 @@ export function textsOf(
   return shown.flatMap((event) => (event.type === type ? [event.text] : []));
 }
 
+/** The phases that the conversation went through, in order. */
+export function phasesOf(shown: readonly TurnEvent[]): Phase[] {
+  return shown.flatMap((event) => (event.type === 'phase' ? [event.phase] : []));
+}
+
 /** A tenth of a second of silence, as the microphone records it. */
-const SILENT_QUESTION = encodeWav(new Uint8Array(3_200), MICROPHONE_SAMPLE_RATE);
+const SILENT_QUESTION = makeSilentWav(100);
 
 /** What a test chooses of a conversation that is asked its question as text. */
 export interface TextConversationParts {

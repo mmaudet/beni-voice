@@ -7,20 +7,21 @@ import { SILERO_MODEL_PATH } from '../adapters/silero-model.ts';
 import { startSileroVoiceDetector } from '../adapters/silero-vad.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
-import { MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
-import { encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { Phase, TurnEvent, VoiceDetector } from '../conversation/ports.ts';
+import type { TurnEvent, VoiceDetector } from '../conversation/ports.ts';
 import {
   ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
+  joinWavs,
   makeCapturedLogs,
   makeReplayRecorder,
+  makeSilentWav,
   makeTestTempDir,
   parseLogRecords,
+  phasesOf,
   PRIMER_WORD,
   SILENT_PLAYBACK,
   textsOf,
@@ -82,7 +83,7 @@ describe.each(QUESTIONS)(
           {
             clock: SYSTEM_CLOCK,
             recorder: makeReplayRecorder([
-              followedBySilence(said, config.question.silenceMs + MARGIN_OF_SILENCE_MS),
+              joinWavs([said, makeSilentWav(config.question.silenceMs + MARGIN_OF_SILENCE_MS)]),
             ]),
             voiceDetector,
             transcriber: makeTranscriptionClient({
@@ -144,18 +145,3 @@ describe.each(QUESTIONS)(
     });
   },
 );
-
-/** The phases that the turn went through, in order. */
-function phasesOf(shown: readonly TurnEvent[]): Phase[] {
-  return shown.flatMap((event) => (event.type === 'phase' ? [event.phase] : []));
-}
-
-/** A question as the microphone records it, WAV in, WAV out, then the given time of silence. */
-function followedBySilence(wav: Uint8Array, silenceMs: number): Uint8Array {
-  const pcm = findWavPcm(wav, MICROPHONE_SAMPLE_RATE);
-  if (pcm === null) {
-    throw new Error('the question is not as the microphone records it');
-  }
-  const bytesOfSilence = 2 * Math.ceil((silenceMs * MICROPHONE_SAMPLE_RATE) / 1000);
-  return encodeWav(Buffer.concat([pcm, new Uint8Array(bytesOfSilence)]), MICROPHONE_SAMPLE_RATE);
-}
