@@ -17,10 +17,16 @@ import {
   type KeychainSecret,
   LLM_API_KEY_ITEM,
 } from '../adapters/keychain.ts';
+import {
+  startLivekitWakeWordDetector,
+  WAKE_WORD_MODEL_PATH,
+} from '../adapters/livekit-wake-word.ts';
 import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
 import { runProcess } from '../adapters/processes.ts';
+import { SILERO_MODEL_PATH } from '../adapters/silero-model.ts';
+import { startSileroVoiceDetector } from '../adapters/silero-vad.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
-import { cutIntoFrames } from '../adapters/test-speech.ts';
+import { cutIntoFrames, findWakeWordSkipReason } from '../adapters/test-speech.ts';
 import { type AudioFrame, FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
@@ -35,6 +41,7 @@ import type {
   TurnEvent,
   VoiceDetector,
   VoiceProvider,
+  WakeWordDetector,
 } from '../conversation/ports.ts';
 import type { SourceName } from '../conversation/sources.ts';
 import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
@@ -155,6 +162,9 @@ export function findSpeechProblems(answer: string): string[] {
 /** The word that the transcription service has the model hear before a French question. */
 export const PRIMER_WORD = /^\s*bonjour\b/i;
 
+/** Words that start as Beni's name does, however the transcription spells it: Béni, Benny... */
+export const BENI_NAME = /\bb[eéè]r?n/iu;
+
 /** A brain that says the question back, for the tests of the voice chain around the brain. */
 export const ECHO_BRAIN: Brain = {
   answer: (question) =>
@@ -262,6 +272,56 @@ export function makeSilentWav(durationMs: number): Uint8Array {
 /** The sounds, each a WAV as the microphone records it, one after the other as one WAV. */
 export function joinWavs(sounds: readonly Uint8Array[]): Uint8Array {
   return encodeWav(Buffer.concat(sounds.map(getMicrophonePcm)), MICROPHONE_SAMPLE_RATE);
+}
+
+/** The room before anyone speaks, and the pause that the presenter leaves after the wake phrase. */
+export const LEAD_IN_MS = 500;
+export const PAUSE_AFTER_PHRASE_MS = 500;
+
+/** How much silence follows a question beyond the silence that ends it, as a presenter leaves. */
+export const MARGIN_OF_SILENCE_MS = 1_000;
+
+/**
+ * The real detectors of hands-free listening, Silero VAD and the wake word model, which the tests
+ * of the wake word run against.
+ */
+export interface HandsFreeDetectors {
+  readonly ok: true;
+  readonly voiceDetector: VoiceDetector;
+  readonly wakeWord: WakeWordDetector;
+}
+
+/** Why the tests of the wake word cannot run on this machine. */
+export interface HandsFreeDetectorsSkip {
+  readonly ok: false;
+  readonly skipReason: string;
+}
+
+/**
+ * Starts the real detectors of hands-free listening, unless this machine lacks the wake word model
+ * or the macOS voices that say the phrase, in which case it returns why. The reason is also written
+ * to stderr, once, as vitest shows why a test is skipped only for a single file run in a terminal,
+ * or with the verbose reporter: the notice reads "The end-to-end tests of" what testsOf says,
+ * "are skipped".
+ */
+export async function startHandsFreeDetectors(
+  config: Config,
+  testsOf: string,
+): Promise<HandsFreeDetectors | HandsFreeDetectorsSkip> {
+  const skipReason = await findWakeWordSkipReason(Object.values(config.voices.say));
+  if (skipReason !== null) {
+    process.stderr.write(`The end-to-end tests of ${testsOf} are skipped. ${skipReason}\n`);
+    return { ok: false, skipReason };
+  }
+  const silero = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
+  if (!silero.ok) {
+    throw new Error(silero.error);
+  }
+  const model = await startLivekitWakeWordDetector({ modelPath: WAKE_WORD_MODEL_PATH });
+  if (!model.ok) {
+    throw new Error(model.error);
+  }
+  return { ok: true, voiceDetector: silero.detector, wakeWord: model.detector };
 }
 
 /** A microphone that stays open, as the one of hands-free listening does, and tells whether it is. */

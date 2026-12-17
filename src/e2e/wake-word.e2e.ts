@@ -2,15 +2,8 @@ import { readdirSync, rmSync } from 'node:fs';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { makeFfplaySpeaker } from '../adapters/ffplay-speaker.ts';
-import {
-  startLivekitWakeWordDetector,
-  WAKE_WORD_MODEL_PATH,
-} from '../adapters/livekit-wake-word.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
-import { SILERO_MODEL_PATH } from '../adapters/silero-model.ts';
-import { startSileroVoiceDetector } from '../adapters/silero-vad.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
-import { findWakeWordSkipReason } from '../adapters/test-speech.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { computeWavAudioMs } from '../audio/wav.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
@@ -18,19 +11,24 @@ import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { TurnEvent, VoiceDetector, WakeWordDetector } from '../conversation/ports.ts';
 import {
+  BENI_NAME,
   ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
   hasWholePhrase,
   joinWavs,
+  LEAD_IN_MS,
   makeCapturedLogs,
   makeReplayMicrophone,
   makeSilentWav,
   makeTestTempDir,
+  MARGIN_OF_SILENCE_MS,
   parseLogRecords,
+  PAUSE_AFTER_PHRASE_MS,
   phasesOf,
   PRIMER_WORD,
   SILENT_PLAYBACK,
+  startHandsFreeDetectors,
   textsOf,
 } from './support.ts';
 
@@ -102,16 +100,8 @@ const CASES: readonly Case[] = [
   },
 ];
 
-/** Words that start as Beni's name does, however the transcription spells it: Béni, Benny... */
-const BENI_NAME = /\bb[eéè]r?n/iu;
-
-/** The room before anyone speaks, and the pauses that the presenter leaves between sayings. */
-const LEAD_IN_MS = 500;
+/** The pause that the presenter leaves between what they say to someone else and the phrase. */
 const PAUSE_BEFORE_PHRASE_MS = 700;
-const PAUSE_AFTER_PHRASE_MS = 500;
-
-/** How much silence follows the question beyond the silence that ends it, as a presenter leaves. */
-const MARGIN_OF_SILENCE_MS = 1_000;
 
 /**
  * How much of the phrase the question's audio may hold: the detector hears the phrase through,
@@ -130,23 +120,12 @@ let wakeWord: WakeWordDetector;
 
 beforeAll(async () => {
   config = await fetchTestConfig();
-  skipReason = await findWakeWordSkipReason(Object.values(config.voices.say));
-  if (skipReason !== null) {
-    // vitest shows why a test is skipped only for a single file run in a terminal, or with the
-    // verbose reporter, so the reason is printed here, once, whatever the run.
-    process.stderr.write(`The end-to-end tests of the wake word are skipped. ${skipReason}\n`);
+  const detectors = await startHandsFreeDetectors(config, 'the wake word');
+  if (!detectors.ok) {
+    skipReason = detectors.skipReason;
     return;
   }
-  const silero = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
-  if (!silero.ok) {
-    throw new Error(silero.error);
-  }
-  voiceDetector = silero.detector;
-  const model = await startLivekitWakeWordDetector({ modelPath: WAKE_WORD_MODEL_PATH });
-  if (!model.ok) {
-    throw new Error(model.error);
-  }
-  wakeWord = model.detector;
+  ({ voiceDetector, wakeWord } = detectors);
 });
 
 describe.each(CASES)(
