@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
-import { readServerSettings, type ServerSettings } from './server-settings.ts';
+import { API_KEY_ENV, LANGUAGE_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
+import { readServerSettings, readSessionLanguage, type ServerSettings } from './server-settings.ts';
 
 const KEY = 'fake-api-key';
 
@@ -60,5 +60,26 @@ describe('the settings of a server that beni-voice runs', () => {
     });
 
     expect(settings.deadlineMs).toBe(4_500);
+  });
+});
+
+describe('the language of the session that a server reads', () => {
+  it.each(['fr', 'en'] as const)('is %s, as beni-voice sets it from its config', (language) => {
+    expect(readSessionLanguage({ [LANGUAGE_ENV]: language }, 'weather')).toEqual({
+      ok: true,
+      value: language,
+    });
+  });
+
+  it.each([
+    ['is not set', {}],
+    ['is empty', { [LANGUAGE_ENV]: '' }],
+    ['is not one that Beni speaks', { [LANGUAGE_ENV]: 'de' }],
+  ])('is refused, and says where it is read, when it %s', (_, env) => {
+    const language = readSessionLanguage(env, 'weather');
+
+    expect(!language.ok && language.error).toBe(
+      `The weather server needs the language of the session, fr or en, in ${LANGUAGE_ENV}, which beni-voice sets from its config.`,
+    );
   });
 });

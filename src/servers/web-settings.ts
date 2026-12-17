@@ -1,6 +1,5 @@
-import { type SessionLanguage, toSessionLanguage } from '../conversation/language.ts';
-import { LANGUAGE_ENV } from '../server-env.ts';
-import { readServerSettings, type ServerSettings } from './server-settings.ts';
+import type { SessionLanguage } from '../conversation/language.ts';
+import { readServerSettings, readSessionLanguage, type ServerSettings } from './server-settings.ts';
 import type { Reading } from './service-reading.ts';
 import { type Market, STAAN_URL, type StaanSettings } from './staan.ts';
 
@@ -27,7 +26,7 @@ export function readWebSettings(
   if (!server.ok) {
     return server;
   }
-  const language = readSessionLanguage(env[LANGUAGE_ENV]);
+  const language = readSessionLanguage(env, 'web');
   if (!language.ok) {
     return language;
   }
@@ -39,14 +38,4 @@ export function readWebSettings(
       url: env[STAAN_URL_ENV] ?? STAAN_URL,
     },
   };
-}
-
-function readSessionLanguage(raw: string | undefined): Reading<SessionLanguage> {
-  const language = raw === undefined ? null : toSessionLanguage(raw);
-  return language === null
-    ? {
-        ok: false,
-        error: `The web server needs the language of the session, fr or en, in ${LANGUAGE_ENV}, which beni-voice sets from its config.`,
-      }
-    : { ok: true, value: language };
 }
