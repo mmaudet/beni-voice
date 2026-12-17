@@ -37,7 +37,7 @@ const TITLES: ReadonlySet<string> = new Set(['MM', 'Mme', 'Mmes', 'Mlle', 'Dr', 
  * the next one, a capital letter or a digit, maybe after an opening quote, but not at the period of
  * a title; the last one at the end of the text.
  */
-export function computeSentenceEnds(text: string): number[] {
+export function computeSentenceEnds(text: string): readonly number[] {
   const ends = [...text.matchAll(/[.!?…]+(?=\s+(?:["«“‘(]\s*)?[\p{Lu}\p{Nd}])/gu)]
     .filter((match) => match[0] !== '.' || !isAfterTitle(text.slice(0, match.index)))
     .map((match) => match.index + match[0].length);
