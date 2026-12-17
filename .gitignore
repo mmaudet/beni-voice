@@ -1,7 +1,8 @@
 # Node
 node_modules/
 
-# The voice detection model, which `npm run vad-model` fetches
+# The voice detection model that `npm run vad-model` fetches, and the wake word model that
+# `npm run wake-word-model` trains
 models/
 
 # The mock robot daemon's working directory: its settings, log and socket

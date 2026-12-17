@@ -53,6 +53,7 @@ As of 2026-12-16:
 - Beni can answer the weather from Open-Meteo ([#86](https://github.com/mmaudet/beni-voice/issues/86)) and search the web with Staan ([#87](https://github.com/mmaudet/beni-voice/issues/87)), each through a small MCP server of beni-voice's own that only reads. A source is off until its key is in the Keychain, and neither API has been checked with a real key yet (see [Open-Meteo key](#open-meteo-key) and [Staan key](#staan-key)).
 - The robot output works against the daemon's mock robot. The real robot waits for the SDK's test access ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
 - For hands-free listening, Enter starts the question and Silero VAD ends it after 0.8 s of silence, so one press is enough ([#89](https://github.com/mmaudet/beni-voice/issues/89)). The terminal reads keys one by one, and the wake word engine is chosen: livekit-wakeword, run in Node, trained on synthetic voices only ([#90](https://github.com/mmaudet/beni-voice/issues/90)).
+- The recipe that trains the "Hé Beni" model on the Mac is in the repo: `npm run wake-word-model` (see [Wake word model](#wake-word-model), [#102](https://github.com/mmaudet/beni-voice/issues/102)). Its first full run, on 2026-12-16, gave a model that wakes on 89 % of the test phrases, said by synthetic voices that it never heard, with no false wake-up in 3.9 h of sentences. Nothing loads the model yet ([#92](https://github.com/mmaudet/beni-voice/issues/92)).
 - Each pull request runs the check on GitHub Actions ([#101](https://github.com/mmaudet/beni-voice/issues/101)). The end-to-end tests and the self-test run on the Mac (see [Checks](#checks)).
 
 ## Roadmap
@@ -60,7 +61,7 @@ As of 2026-12-16:
 Each item is a GitHub issue, and its spec says why and how.
 
 - **General assistant ([#81](https://github.com/mmaudet/beni-voice/issues/81)):** the keys that the weather ([#86](https://github.com/mmaudet/beni-voice/issues/86)) and the web ([#87](https://github.com/mmaudet/beni-voice/issues/87)) wait for, Open-Meteo's commercial key and Staan's. The first run of the end-to-end tests with each key checks its API, which no test has asked yet. For the web, the presenter also asks Staan to turn off its US fallback, and reads its terms, which must allow reading results aloud in public demos (see [Staan key](#staan-key)).
-- **Hands-free listening ([#82](https://github.com/mmaudet/beni-voice/issues/82)):** start listening on "Hé Beni", with a model that each Mac trains from the repo's recipe ([#102](https://github.com/mmaudet/beni-voice/issues/102)), and mute that with the M key ([#92](https://github.com/mmaudet/beni-voice/issues/92)), then interrupt Beni with "Hé Beni" ([#93](https://github.com/mmaudet/beni-voice/issues/93)). Enter keeps working throughout. Everything runs on the Mac, and the audio heard before the wake word is neither kept nor sent.
+- **Hands-free listening ([#82](https://github.com/mmaudet/beni-voice/issues/82)):** start listening on "Hé Beni", with a model that each Mac trains from the repo's recipe ([#102](https://github.com/mmaudet/beni-voice/issues/102), see [Wake word model](#wake-word-model)), and mute that with the M key ([#92](https://github.com/mmaudet/beni-voice/issues/92)), then interrupt Beni with "Hé Beni" ([#93](https://github.com/mmaudet/beni-voice/issues/93)). Enter keeps working throughout. Everything runs on the Mac, and the audio heard before the wake word is neither kept nor sent.
 - **Closing v1 ([#1](https://github.com/mmaudet/beni-voice/issues/1)):** the presenter's acceptance run on the Mac, with the real Twake account ([#9](https://github.com/mmaudet/beni-voice/issues/9)), and the check of the robot output next to the real robot, once the SDK's test access is granted ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
 - **Later:** follow-up questions without the wake word; Apple's echo cancellation on the Mac, if false wake-ups stay too frequent; the twake-harness assistant over Matrix, as v2.
 
@@ -68,7 +69,7 @@ beni-voice only reads: sending, replying, creating or deleting stays out of scop
 
 ## License
 
-beni-voice is licensed under the [Apache License 2.0](LICENSE). The models and voices that it downloads keep their own licenses, such as Phonon's French model, under CC BY-NC 4.0 (see [Phonon server](#phonon-server)).
+beni-voice is licensed under the [Apache License 2.0](LICENSE). The models, voices and data that it downloads keep their own licenses, such as Phonon's French model, under CC BY-NC 4.0 (see [Phonon server](#phonon-server)), and the voices and noise of the wake word recipe (see [Downloads and licenses](#downloads-and-licenses)).
 
 ## Layout
 
@@ -78,8 +79,10 @@ beni-voice is licensed under the [Apache License 2.0](LICENSE). The models and v
   - `src/servers/` is the code of the MCP servers that beni-voice runs itself, for the sources that no existing server covers, what they share to start, to serve read-only tools over stdio with the MCP SDK, to read their settings from the environment and to read a service's JSON, and the weather and web servers (see [Weather](#weather) and [Web](#web)).
 - `beni-voice.config.json`: the assistant's non-secret settings.
 - `transcription/`: the local speech-to-text service, in Python.
+- `wake-word/`: the recipe that trains the wake word model on the Mac, in Python (see [Wake word model](#wake-word-model)).
 - `scripts/robot-daemon.sh`: starts and stops the oh-my-beni daemon in mock mode.
 - `scripts/phonon.sh`: prepares, starts and stops Phonon's server, in Docker.
+- `scripts/wake-word-model.sh`: sets up the recipe's environment with uv and runs it, as `npm run wake-word-model`.
 - `scripts/selftest.sh`: the integration self-test against real local services.
 
 ## Conversation
@@ -209,7 +212,7 @@ npm run e2e
 
 They take about three minutes, and the robot tests need the daemon built (see [Robot output](#robot-output)). ffplay plays to a silent audio driver during these tests, so nothing is heard. A missing microphone permission is not covered, as a test cannot revoke it, and neither is a real terminal: the tests drive beni-voice through a pipe, where Enter is a line and Ctrl-C a SIGINT sent to the process.
 
-GitHub Actions runs `npm run check` on each pull request to main and each push to main, on a macOS runner with Node 22 and no secret (`.github/workflows/ci.yml`): it installs the dependencies with `npm ci`, fetches Silero VAD's model with `npm run vad-model`, then runs the check, so that each pull request shows its result. The runner is a Mac because the unit tests use `say` and the Keychain's `security` command. Where Thomas or Samantha is not installed, the unit tests that need speech from `say` are skipped, and the output says which voices are missing. The end-to-end tests and the [self-test](#self-test) stay local: they need the microphone, the keys in the Keychain, Docker, the transcription service and the Twake account, which a runner does not have.
+GitHub Actions runs `npm run check` on each pull request to main and each push to main, on a macOS runner with Node 22 and no secret (`.github/workflows/ci.yml`): it installs the dependencies with `npm ci`, fetches Silero VAD's model with `npm run vad-model`, then runs the check, so that each pull request shows its result. The runner is a Mac because the unit tests use `say` and the Keychain's `security` command. Where Thomas or Samantha is not installed, the unit tests that need speech from `say` are skipped, and the output says which voices are missing. The end-to-end tests and the [self-test](#self-test) stay local: they need the microphone, the keys in the Keychain, Docker, the transcription service and the Twake account, which a runner does not have. The Python checks of `transcription/` and `wake-word/` stay local too (see [Transcription service](#transcription-service) and [Wake word model](#wake-word-model)).
 
 ## Answers
 
@@ -579,6 +582,142 @@ scripts/phonon.sh stop
 - Extra voices, such as one exported from Gradium Studio with "Download for Phonon", go in `~/.cache/beni-voice/phonon/voices`, mounted read only. The server serves each file under its name: `beni.safetensors` as `beni`.
 - `BENI_PHONON_HOME` moves these folders, `BENI_PHONON_CONTAINER` names the container, `beni-phonon` by default, and `BENI_PHONON_VOICE_DIR` points at another folder of extra voices, or at none when empty.
 - The script only ever stops the container it started. It refuses to start when something else listens on the server's port, or when its container listens on another port. An interrupted start removes its container.
+
+## Wake word model
+
+Hands-free listening starts on "Hé Beni" (see [Roadmap](#roadmap)). The model that hears it is not in the repo: each Mac trains its own with `npm run wake-word-model`, from the recipe in `wake-word/`. The recipe trains [livekit-wakeword](https://github.com/livekit/livekit-wakeword) 2.1.4 (Apache-2.0), the engine that [#90](https://github.com/mmaudet/beni-voice/issues/90) chose, on synthetic speech only, which macOS `say` and [Piper](https://github.com/OHF-voice/piper1-gpl) make on the Mac, over background noise from which it filters out the recorded speech (see [The noise filter](#the-noise-filter)). It records nobody, needs no key and calls no cloud text-to-speech. Nothing in beni-voice loads the model yet: that is the detector of [#92](https://github.com/mmaudet/beni-voice/issues/92).
+
+### Prerequisites
+
+- An Apple silicon Mac: `say` makes part of the speech, and the Mac's GPU trains the model. The script refuses to run on any other machine, with a message, and `wake-word/uv.lock` covers Apple silicon only.
+- [uv](https://docs.astral.sh/uv/): `brew install uv`. It installs Python 3.12 and the packages that `wake-word/uv.lock` pins, into `wake-word/.venv`.
+- French and English voices of `say`, which come with macOS: the recipe tries each one, keeps those that say a sentence, 47 of 47 on the Mac that it was written on, and stops when none does.
+- Free disk and memory, and the network on the first run (see [Time, disk and memory](#time-disk-and-memory)).
+
+### Train
+
+```sh
+npm run wake-word-model
+```
+
+The command runs these stages, logs each one with its duration, and ends with a summary:
+
+- Checks: the free disk, and the installed trainer, which it patches (see [The patch](#the-patch)).
+- Downloads: what the cache does not hold yet, each item in a folder of its own and checked against a pinned SHA-256 (see [Downloads and licenses](#downloads-and-licenses)). A second run downloads nothing.
+- Noise filter: the noise that the trainer mixes into the clips is scanned for speech, and what holds some is left out (see [The noise filter](#the-noise-filter)). A second run reads the list that the scan made, and scans again only when the downloads or the rules changed.
+- Voices and texts: each `say` voice says a sentence, which keeps the voices that work, and some voices and speakers are put aside for the test: they never train.
+- Clips: about 10,600 on 4 processes, on the Mac that the recipe was written on: 4,000 by `say` and 6,600 by Piper. They say "Hé Beni" in several ways and at three paces, names that sound close such as "Hé Benoît", Beni's name inside sentences, and ordinary sentences, for the training, the calibration and the test. A clip that exists is not made again, so a run that was interrupted goes on where it stopped.
+- Training sets and training: the sets are written as the trainer reads them, and the trainer runs 3000 steps in a process of its own, with the Hub offline, so that it reads local files only.
+- Install and measure: the model goes to `models/he_beni.onnx`, which git ignores as it does `models/silero_vad.onnx`, and is then measured (see [Measurement](#measurement)).
+
+Four settings, from the environment, change the run, and `npm run wake-word-model -- --help` lists them:
+
+- `BENI_WAKE_WORD_HOME`: the cache, `~/.cache/beni-voice/wake-word` by default. It holds several GiB, so it can go to a larger disk.
+- `BENI_WAKE_WORD_CLIPS`: the share of the clips to make, above 0 and at most 1, 1 by default.
+- `BENI_WAKE_WORD_STEPS`: the training steps, 3000 by default.
+- `BENI_WAKE_WORD_JOBS`: the processes that make clips and scan the noise, 4 by default. The Mac may have other work to do, and a full run is long: lower it to leave the Mac some room.
+
+The clips and the steps exist to check the pipeline without waiting for a full run, which takes one to two hours. A run with fewer clips or steps than the defaults writes `models/he_beni-clips<share>-steps<steps>.onnx`, so that it never replaces a `models/he_beni.onnx` that took that hour, and says that its numbers mean nothing. This one takes a few minutes once the downloads are in the cache:
+
+```sh
+BENI_WAKE_WORD_CLIPS=0.03 BENI_WAKE_WORD_STEPS=40 npm run wake-word-model
+```
+
+### Time, disk and memory
+
+A full run took 1 h 37 min on 2026-12-16, with the downloads already in the cache, on a Mac that ran other work: the load was 43 to 54 when it was checked during the training. These figures are measured on that run, on reduced runs and on a fresh install, or extrapolated from them and from the timings of the prototype of [#90](https://github.com/mmaudet/beni-voice/issues/90), and the text says which. On a Mac that does nothing else, expect 65 to 75 minutes the first time, extrapolated, and 9 minutes less afterwards, once the downloads are in the cache and the noise is scanned. A busy Mac takes longer, up to about 2 h 15 min: the clips took twice as long in a reduced run at a load of 12 to 35, and the training took 65 minutes for 3000 steps in the prototype, while other work ran.
+
+- The environment, measured: 24 s from a fresh uv cache.
+- The downloads, measured: 5 min 24 s for the first 1.3 GiB, and 2 min 40 s for the room responses, the labels and the detector's model that came after, which makes 8 minutes for the 1.6 GiB (OpenSLR served at 1.1 MiB/s). A second run checks them in 2 s.
+- The noise filter, measured: 41 s on 4 processes the first time, at a load of about 16, then under a second, as the run reads the list that the scan made. The `say` voices that work are probed once: 16 s at a load above 30, then 0 s.
+- The clips, measured: 39 min 17 s for the 10,599 of a full run on 4 processes, 3,992 by `say` in about 25 minutes and 6,607 by Piper in about 14, where reduced runs gave 26 to 55 minutes. A reduced run made 164 clips by `say` in 68 s and 238 by Piper in 58 s on 4 processes, at a load of 12 to 35, and an earlier one 162 in 39 s and 240 in 21 s, which gives 28 and 27 minutes in the first case and 16 and 10 in the second, and less once the voices are warm.
+- The training sets, measured: 12 s.
+- The training, measured: 54 min 16 s for 3000 steps, at 0.93 to 1.16 s a step at the load above. On an idle Mac, the prototype took 0.48 to 0.61 s a step, which makes 25 to 35 minutes, plus about a minute and a half to start, calibrate and write the model, and one more the first time, to build the trainer's pools from the noise and the room responses. Those two are measured: a reduced run of 40 steps took 2 min 58 s the first time and 1 min 49 s the second.
+- The measurement, measured: 3 min 13 s, within the 2 to 4 minutes that the prototype's 7 to 8 ms of CPU per second of audio gave. A reduced run took 7 s, then 3 s.
+
+On disk, a full run takes about 6.3 GiB:
+
+- `wake-word/.venv`, 1.5 GiB, and uv's cache of the packages, 1.6 GiB, measured on a fresh install. The two folders add up to 3.1 GiB, but uv clones the cached files into the environment on APFS, and the free space fell by 1.6 GiB.
+- The recipe's cache, `~/.cache/beni-voice/wake-word` or `BENI_WAKE_WORD_HOME`, 4.7 GiB after the full run, measured, where a reduced run left 2.8 GiB. `downloads/` holds 1.6 GiB. `trainer-home/` is the trainer's own home folder, 1.3 GiB: the noise and room responses converted for it (0.4 GiB) and decoded into its pools (0.6 GiB), which the filter leaves smaller, and its copy of the training sets (0.3 GiB). `work/clips-<share>/` holds the clips, the training sets and the trained model, 1.7 GiB for a full run. `hf/` holds 13 MiB.
+- The model in `models/`: 7 MiB.
+
+The command stops at the start when the disk has less than 6 GiB of room for its cache, counting what the cache holds already, so that a disk that fills halfway does not waste the hour that the run has taken by then. `rm -rf ~/.cache/beni-voice/wake-word` gives the cache back, and the next run downloads again.
+
+On a reduced run, the training process held up to 1.2 GiB of resident memory, and its 6 loader workers up to 0.4 GiB each, 2.2 GiB together at most, as `ps` showed. `top` showed about 5 GB for the training process on an earlier small run, so plan on that much. A full run was not measured. Close the apps that you do not need before it.
+
+### Measurement
+
+The command ends by measuring the model on clips that no training set holds: some `say` voices and some Piper speakers only test, and so do the near misses, the sentences, which come from FLEURS's dev split, and Beni's own answers of the test. The model runs as beni-voice will run it, as a stateful ONNX file that takes 80 ms of audio at a step. A score of 0.5 or more wakes it, and the next wake-up counts after 2 s. It prints:
+
+- the share of the "Hé Beni" clips that wake it, with the median time of the wake-up from the end of the phrase;
+- the false wake-ups per hour, on the test sentences put end to end in streams of 15 minutes, where nobody says "Hé Beni";
+- how many near misses wake it;
+- how many of Beni's own answers wake it, said by the voices that only test, apart those that say Beni from those that do not.
+
+For comparison, [#90](https://github.com/mmaudet/beni-voice/issues/90) measured its prototype on 485 held-out phrase clips from 35 unseen voices, and on 7.8 h of negatives: 3.8 h of synthetic speech and 4.0 h of FLEURS test speech in French and English. With sentences containing "Beni" added as negatives, it detected 93 % of the phrases, with 0.9 false wake-ups per hour. This measurement is synthetic only: it has no recording of a person and no Phonon voice, so its numbers are not those of #90 and say nothing of real voices, of rooms or of the robot's microphone, which it does not check.
+
+### Downloads and licenses
+
+The recipe downloads 1.6 GiB, once, into `downloads/` in the cache. Each item has a folder of its own, a pinned revision and a SHA-256 that `wake-word/src/beni_wake_word/sources.py` pins, and is checked against it before anything reads it. The speech that the model trains on is synthetic: nobody recorded anything for the recipe. The Piper voices were trained on recordings of people who read for the corpora below, and the background noise is a set of recordings of the world, some of which hold people talking. The recipe filters most of that speech out of the noise (see [The noise filter](#the-noise-filter)). The licenses are those that the sources and the model cards give.
+
+- The trainer's pretrained encoders, 36 MiB, from the v2.0.0 release of livekit-wakeword: Apache-2.0.
+- The text of FLEURS, four transcript files of 3.7 MiB in all, French and English, train and dev: CC BY 4.0. The recipe reads the sentences only, and never downloads FLEURS's recordings.
+- Seven Piper voices, 488 MiB in all, from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices):
+  - `fr_FR-mls-medium`: CC BY 4.0, from Multilingual LibriSpeech.
+  - `fr_FR-siwis-medium`: CC BY 4.0, from SIWIS.
+  - `fr_FR-upmc-medium`: CC BY-SA 4.0, from the UPMC corpus of Jessica and Pierre.
+  - `fr_FR-gilles-low`: CC0, from a French single speaker speech dataset. It only tests.
+  - `en_US-libritts_r-medium`: CC BY 4.0, from LibriTTS-R.
+  - `en_GB-vctk-medium`: CC BY 4.0, from VCTK.
+  - `en_US-arctic-medium`: the CMU ARCTIC license, for the seven speakers of the original corpus. Its model card gives no license for the eleven others, which the recipe leaves out.
+  - The recipe leaves out the voices whose card says AGPLv3, a non-commercial license or no license.
+- The Piper engine, `piper-tts` 1.9.1, from PyPI: GPL-3.0-or-later. The recipe's own code is Apache-2.0 and imports it, uv installs it on each Mac, and the repo does not contain or redistribute it.
+- The noise and the room responses that the trainer mixes into the clips:
+  - MUSAN's noise, 774 files, 557 MiB, from [FluidInference/musan](https://huggingface.co/datasets/FluidInference/musan): CC BY 4.0.
+  - Microsoft's DNS Challenge noise, the AudioSet part, two files, 266 MiB, from [humanify/DNS-Noise](https://huggingface.co/datasets/humanify/DNS-Noise): CC BY 4.0.
+  - The simulated room impulse responses of OpenSLR's [SLR26](https://www.openslr.org/26/), `sim_rir_16k.zip`, 170.5 MiB: Apache 2.0. They come from Ko et al., "A Study on Data Augmentation of Reverberant Speech for Robust Speech Recognition", ICASSP 2017. The archive holds 60,000 responses, for 200 rooms of each of three sizes, and the recipe reads 300 of them, the first response of every other room of each size, without unpacking the archive. These replace the environmental impulse responses of the MIT survey, from [davidscripka/MIT_environmental_impulse_responses](https://huggingface.co/datasets/davidscripka/MIT_environmental_impulse_responses), which livekit-wakeword uses by default and for which neither the survey nor the dataset's card states a license.
+- What the noise filter reads (see [The noise filter](#the-noise-filter)):
+  - Silero VAD's model, 2.1 MiB: MIT. It is the file that beni-voice pins for its own voice detection, from the same commit of the v6.3 release.
+  - AudioSet's list of segments and their labels, `unbalanced_train_segments.csv`, 96.8 MiB, from Google: CC BY 4.0, credited to Google Inc. ([AudioSet](https://research.google.com/audioset/download.html), Gemmeke et al., "Audio Set: An ontology and human-labeled dataset for audio events", ICASSP 2017). The recipe reads the labels of the clips of the DNS noise, which come from AudioSet. The ontology that names the classes is under CC BY-SA 4.0, and the recipe's code lists 19 of its classes, with their ids.
+- The Python packages come from PyPI, as `wake-word/uv.lock` pins them.
+
+macOS `say` makes the rest of the speech, with the voices that the Mac has.
+
+### The noise filter
+
+The trainer mixes noise into every clip, and the noise is a set of recordings of the world, some of which hold people talking. The recipe means to train on synthetic speech only, so it scans the noise once, and leaves out of the trainer's pools each clip that holds speech. A clip is left out by the first of three rules that fits:
+
+- Named: two files of MUSAN, `noise/free-sound/noise-free-sound-0001.wav` and `noise/free-sound/noise-free-sound-0761.wav`, in which a review of the recipe found clear sentences. They go whatever the detector says.
+- AudioSet: a clip of the DNS noise to which AudioSet gives a label that is about speech. The clips of the DNS noise come from AudioSet, and `unbalanced_train_segments.csv` lists the labels of each. The 19 labels are Speech, Male speech, Female speech, Child speech, Conversation, Narration, Babbling, Speech synthesizer, Shout, Bellow, Whoop, Yell, Battle cry, Children shouting, Screaming, Whispering, Chatter, Crowd, and Hubbub (`SPEECH_LABELS` in `wake-word/src/beni_wake_word/noise_filter.py` has their ids).
+- Voice detection: Silero VAD, the model that beni-voice runs, hears speech in the clip. A frame of 32 ms counts as speech from a probability of 0.35, the level under which beni-voice calls a frame silence, and lower than the 0.5 from which it calls a frame speech, so that the filter acts on a weaker sign of speech than a question needs. Two frames in a row, 64 ms, make a voice, as a click or a bark is one frame.
+
+On the Mac that the recipe was written on, the scan left out 149 of the 774 files of MUSAN, 2 by name and 147 by voice detection, and 358 of the 1,000 clips of the DNS noise, 70 by AudioSet's labels and 288 by voice detection. AudioSet gives labels to the 1,000 clips. The recipe gives the trainer the other 625 files and 642 clips, and the scan took 41 s on 4 processes.
+
+The scan's result is a list in `work/noise-filter.json` in the cache, which holds the digests of the downloads, of the detector and of the labels, and the threshold: a run reads the list as long as they stay the same, and scans again when one changes. The trainer builds its pools of noise and of room responses once and keeps them, and does not know of the filter, so the recipe writes a fingerprint of the filter and of the room responses beside the pools, and deletes the pools when the fingerprint differs. The next training builds them again from the clips that the filter keeps.
+
+The filter leaves out most of the speech, not all of it: a few words may escape it, as a voice that is faint, short or under a loud sound may escape a detector, and the recipe does not check what is left. The speech of the clips stays synthetic either way.
+
+### The patch
+
+livekit-wakeword streams recordings of people from the Hugging Face Hub as the background speech of its batches and as the speech that calibrates its threshold, and has no setting for local files: its supported path makes the speech on LiveKit Cloud. The recipe uses neither, so it changes the copy of the trainer that is installed in `wake-word/.venv`. Two environment variables, `BENI_WAKE_WORD_SPEECH_DIR` and `BENI_WAKE_WORD_CALIBRATION_DIR`, then name folders of local synthetic clips for the trainer to read, and without them it does what it did.
+
+livekit-wakeword does not support this change. The recipe makes it only to version 2.1.4 and to `data.py` and `loop.py` with the SHA-256 that it knows, keeps each original beside its patched file as `data.py.orig` and `loop.py.orig`, and stops with a message on any other version or file: an upgrade of the trainer needs the patch written again, in `wake-word/src/beni_wake_word/patch.py`. A run that finds the files patched already says so and goes on.
+
+### Why the model is not published
+
+The repo is public: it publishes the recipe, and not the model. A part of the model's training speech is the output of macOS `say`, and Apple's terms for training a model on that output have not been checked, so beni-voice does not distribute a model trained on it. The credit that the CC BY voices and noise ask for, and the share-alike of the UPMC voice, have not been checked against a published model either. Each Mac trains its own model for its own use, and `models/` stays out of git.
+
+### Checks
+
+```sh
+cd wake-word
+uv run ruff check && uv run ruff format --check && uv run mypy
+uv run python -m unittest discover -s tests
+```
+
+The unit tests need no download, no key and no trained model. They cover the settings, the pinned downloads against a local HTTP server, the voices, the plan of the clips, the synthesis with a fake `say` and a fake Piper, the noise filter with a stand-in detector, the training sets read back by livekit-wakeword's own reader, the patch against the installed trainer, the training stage and the refresh of its pools, the measurement with a stand-in ONNX model, and the command. A run with a few clips and steps is the end-to-end test (see [Train](#train)).
+
+Like those of the transcription service, these checks run on the Mac, by hand: `npm run check`, the self-test and GitHub Actions do not run them (see [Checks](#checks)).
 
 ## Self-test
 

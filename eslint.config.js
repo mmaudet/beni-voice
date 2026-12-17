@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
-export default defineConfig({ ignores: ['transcription/'] }, js.configs.recommended, {
+export default defineConfig({ ignores: ['transcription/', 'wake-word/'] }, js.configs.recommended, {
   files: ['src/**/*.ts'],
   extends: [tseslint.configs.strictTypeChecked, tseslint.configs.stylisticTypeChecked],
   languageOptions: {
