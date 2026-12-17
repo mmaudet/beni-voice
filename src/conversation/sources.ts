@@ -249,16 +249,17 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
     },
   },
   weather: {
-    serverName: 'open-meteo',
-    displayName: 'Open-Meteo',
-    launch: { kind: 'own', script: 'weather-server.ts', keyAccount: 'open-meteo.com' },
+    serverName: 'met-norway',
+    displayName: 'MET Norway',
+    // MET Norway takes no key: the weather starts without reading the Keychain.
+    launch: { kind: 'own', script: 'weather-server.ts' },
     tools: ['get_weather'],
     acknowledgements: { fr: 'Je regarde la météo.', en: 'Let me check the weather.' },
     persona: {
       fr: {
         lines: [
-          'Pour la météo, utilisez get_weather avec le lieu demandé, ou avec la ville par défaut de la personne, donnée dans la première ligne, si aucun lieu n’est cité, avec language fr, et days pour le nombre de jours, compté à partir d’aujourd’hui : pour demain, demandez deux jours et ne parlez que du second.',
-          'Pour la météo d’un jour, dites dans une même phrase le ciel, la température la plus basse et la plus haute, et le risque de pluie, comme dans « Aujourd’hui à Lyon, le ciel sera dégagé, entre douze et vingt-trois degrés, avec dix pour cent de risque de pluie. » Pour plusieurs jours, dites une phrase par jour en nommant le jour, et ne donnez les jours suivants que s’ils tiennent dans vos trois phrases courtes.',
+          'Pour la météo, utilisez get_weather avec le lieu demandé, ou avec la ville par défaut de la personne, donnée dans la première ligne, si aucun lieu n’est cité, avec country, à chaque appel, le code ISO à deux lettres du pays du lieu, ou du pays de la personne pour sa ville par défaut, et days pour le nombre de jours, compté à partir d’aujourd’hui : pour demain, demandez deux jours et ne parlez que du second.',
+          'Pour la météo d’un jour, dites dans une même phrase le ciel, la température la plus basse et la plus haute, et la quantité de pluie, comme dans « Aujourd’hui à Lyon, le ciel sera dégagé, entre douze et vingt-trois degrés, sans pluie. » ou « Demain à Lyon, le ciel sera couvert, entre huit et quatorze degrés, avec deux millimètres de pluie. » Pour plusieurs jours, dites une phrase par jour en nommant le jour, et ne donnez les jours suivants que s’ils tiennent dans vos trois phrases courtes.',
           'Pour le temps qu’il fait maintenant, ou la météo d’aujourd’hui, dites d’abord les conditions du moment, le ciel et la température actuelle, dans une même phrase, comme dans « À Lyon, il fait onze degrés, sous un ciel couvert. », puis donnez la journée.',
         ],
         reads: 'la météo',
@@ -268,8 +269,8 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
       },
       en: {
         lines: [
-          'For the weather, use get_weather with the place asked for, or with the person’s default city, given in the first line, when no place is named, with language en, and days for how many days it covers, counted from today: for tomorrow, ask for two days and speak only of the second.',
-          'For a day’s weather, say in one sentence the sky, the lowest and the highest temperature, and the chance of rain, as in “In Lyon today, the sky will be clear, between twelve and twenty-three degrees, with a ten percent chance of rain.” For several days, say one sentence per day, naming the day, and give the following days only if they fit in your three short sentences.',
+          'For the weather, use get_weather with the place asked for, or with the person’s default city, given in the first line, when no place is named, with country, on every call, the two-letter ISO code of the place’s country, or of the person’s own country for their default city, and days for how many days it covers, counted from today: for tomorrow, ask for two days and speak only of the second.',
+          'For a day’s weather, say in one sentence the sky, the lowest and the highest temperature, and the amount of rain, as in “In Lyon today, the sky will be clear, between twelve and twenty-three degrees, with no rain.” or “In Lyon tomorrow, the sky will be overcast, between eight and fourteen degrees, with two millimeters of rain.” For several days, say one sentence per day, naming the day, and give the following days only if they fit in your three short sentences.',
           'For what the weather is like now, or today, first say the current conditions, the sky and the current temperature, in one sentence, as in “In Lyon, it is eleven degrees, under an overcast sky.” Then give the day.',
         ],
         reads: 'local weather',
