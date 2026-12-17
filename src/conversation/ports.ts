@@ -4,10 +4,19 @@ import type { SourceName } from './sources.ts';
 
 /**
  * What Beni does: at rest it is idle, or it waits for its wake word while hands-free listening is
- * on; opening is the microphone starting, either to wait or to listen to a question.
+ * on; opening is the microphone starting, either to wait or to listen to a question. After an
+ * answer, in hands-free listening, Beni stays in its speaking phase for a margin, then listens for
+ * a follow-up question, with no wake word, in the following-up phase, until someone speaks.
  */
 export type Phase =
-  'idle' | 'opening' | 'waiting' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+  | 'idle'
+  | 'opening'
+  | 'waiting'
+  | 'following-up'
+  | 'listening'
+  | 'transcribing'
+  | 'thinking'
+  | 'speaking';
 
 export type Stage =
   | 'recording'

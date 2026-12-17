@@ -85,7 +85,9 @@ const QUESTION_SILENCE_MS = '5000';
  * voice from the config file, whatever BENI_PHONON_VOICE_FR says, as the tests' server has none of
  * the presenter's own voices. The sources are those of Twake, whatever the config file and
  * BENI_SOURCES say: these tests read Twake, and neither ask MET Norway for the weather nor need the
- * web's key, which have tests of their own.
+ * web's key, which have tests of their own. Follow-ups are off, whatever the config file and
+ * BENI_FOLLOW_UPS say, so that Beni waits for its wake word after each answer, as the phases that
+ * the tests expect do: the test of follow-ups turns them on in its own settings.
  */
 function makeTestServiceEnv(): NodeJS.ProcessEnv {
   return {
@@ -93,6 +95,7 @@ function makeTestServiceEnv(): NodeJS.ProcessEnv {
     BENI_PHONON_URL: inject('phononUrl'),
     BENI_PHONON_VOICE_FR: undefined,
     BENI_SOURCES: TWAKE_SOURCE_NAMES.join(','),
+    BENI_FOLLOW_UPS: 'off',
   };
 }
 
