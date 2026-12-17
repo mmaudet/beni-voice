@@ -18,10 +18,17 @@ const COMMAND_TIMEOUT_MS = 2_000;
 // allows 15 s, and playing it.
 const SAY_TIMEOUT_MS = 60_000;
 // The robot's LED ring: the daemon takes up to 14 pixels (oh-my-beni core.rs, set_led_pixels).
+// A pixel holds red, green, blue and white from its top byte down, as the daemon's pack_rgbw packs
+// it, but the docs of its ROS 2 bridge give 0xWWRRGGBB for the pixels of its led/pixels topic. The
+// robot has not shown which is right, for any of these colors (#77).
 const LED_COUNT = 14;
 const LED_PIXELS: Readonly<Record<LedColor, number>> = {
   blue: packRgbw(0, 60, 255, 0),
   amber: packRgbw(255, 110, 0, 0),
+  // A quarter of the brightness of the daemon's warm_white preset, which fills the LEDs with 255,
+  // 170, 68 and 180 (oh-my-beni core.rs, render_led_preset), rounded as its scale_rgbw rounds.
+  // The daemon's own idle_breath, which breathes as softly, peaks at 52 of 255 in its blue.
+  'soft-white': packRgbw(64, 43, 17, 45),
 };
 // The daemon shows a paused or faulted body with its alert_red LED preset, which its LED routes
 // paint over, as they do not look at the body's mode (oh-my-beni core.rs, pause and HMS faults;

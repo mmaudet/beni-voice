@@ -136,6 +136,7 @@ describe('the robot body, through the oh-my-beni daemon', () => {
   it.each([
     { color: 'blue', pixel: 0x00_3c_ff_00 },
     { color: 'amber', pixel: 0xff_6e_00_00 },
+    { color: 'soft-white', pixel: 0x40_2b_11_2d },
   ] as const)('lights all 14 LEDs $color, packed as 0xRRGGBBWW', async ({ color, pixel }) => {
     const daemon = await startFakeHttpServer(makeDaemonAnswer('READY'));
 

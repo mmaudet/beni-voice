@@ -393,7 +393,7 @@ export type BodyCommandResult =
 export type SpeechSwayReading =
   { readonly ok: true; readonly enabled: boolean } | { readonly ok: false; readonly error: string };
 
-export type LedColor = 'blue' | 'amber';
+export type LedColor = 'blue' | 'amber' | 'soft-white';
 
 /** What the robot's LEDs show: a color, the daemon's own animations, or nothing. */
 export type LedState = LedColor | 'released' | 'off';
