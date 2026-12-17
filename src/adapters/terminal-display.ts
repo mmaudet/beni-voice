@@ -50,6 +50,10 @@ function renderEvent(event: TurnEvent): string {
       return `Beni: ${event.text}`;
     case 'stopped':
       return 'Stopped.';
+    case 'hands-free':
+      return event.muted
+        ? 'Hands-free listening is muted. Press M to turn it back on.'
+        : 'Hands-free listening is on.';
     case 'timings':
       return renderTimings(event.timings);
     case 'problem':

@@ -5540,14 +5540,179 @@ describe('hands-free listening: the talk key', () => {
   });
 });
 
+describe('muting hands-free listening', () => {
+  it('closes the microphone and leaves Beni idle, with a notice, when M is pressed while it waits', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await beni.conversation.start();
+
+    await beni.conversation.muteOrUnmute();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.shown.slice(-2)).toEqual([
+      { type: 'hands-free', muted: true },
+      { type: 'phase', phase: 'idle' },
+    ]);
+    expect(logsOf(beni, 'hands_free')).toEqual([
+      { level: 'info', event: 'hands_free', fields: { state: 'muted' } },
+    ]);
+  });
+
+  it('drops the question that Beni listens to, unheard', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await wakeBeni(beni);
+    beni.hear(SPEECH, SPEECH);
+    await settle();
+
+    await beni.conversation.muteOrUnmute();
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.transcribed).toEqual([]);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'idle']);
+    expect(logsOf(beni, 'question_ended')).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'muted', listeningMs: 0 } },
+    ]);
+  });
+
+  it('closes the microphone at once during a turn, which goes on, and then leaves Beni idle', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      transcriptionGate: transcription.promise,
+      questions: ['Bonjour.'],
+    });
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+
+    await beni.conversation.muteOrUnmute();
+    const duringTheTurn = { microphone: [...beni.microphone], phase: phasesOf(beni).at(-1) };
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(duringTheTurn).toEqual({ microphone: ['start', 'discard'], phase: 'transcribing' });
+    expect(beni.shown).toContainEqual({ type: 'hands-free', muted: true });
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('is taken into account as the microphone opens: it is closed once it has', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, microphoneGate: opening.promise });
+
+    const starting = beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+    opening.resolve(undefined);
+    await starting;
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(phasesOf(beni)).toEqual(['opening', 'idle']);
+    expect(beni.shown.filter((event) => event.type === 'hands-free')).toEqual([
+      { type: 'hands-free', muted: true },
+    ]);
+  });
+
+  it('leaves the talk key its own microphone for each question', async () => {
+    const beni = setUp({ wakeWord: {}, questions: ['Bonjour.'] });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+
+    await askAQuestion(beni);
+
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'stop']);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'idle',
+      'opening',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'idle',
+    ]);
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(beni.wakeDetected.frames).toEqual([]);
+  });
+
+  it('does nothing without a wake word detector, as there is no hands-free listening to mute', async () => {
+    const beni = setUp();
+    await beni.conversation.start();
+
+    await beni.conversation.muteOrUnmute();
+
+    expect(beni.shown).toEqual([{ type: 'phase', phase: 'idle' }]);
+    expect(beni.microphone).toEqual([]);
+    expect(beni.logs).toEqual([]);
+  });
+});
+
+describe('turning hands-free listening back on', () => {
+  it('opens the microphone again and waits for the wake word, which then wakes Beni', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+
+    await beni.conversation.muteOrUnmute();
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.shown.slice(3, 7)).toEqual([
+      { type: 'phase', phase: 'idle' },
+      { type: 'hands-free', muted: false },
+      { type: 'phase', phase: 'opening' },
+      { type: 'phase', phase: 'waiting' },
+    ]);
+    expect(beni.microphone).toEqual(['start', 'discard', 'start']);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+    expect(logsOf(beni, 'hands_free').map(({ fields }) => fields)).toEqual([
+      { state: 'muted' },
+      { state: 'on' },
+    ]);
+  });
+
+  it('waits until a question asked with the talk key is answered', async () => {
+    const beni = setUp({ wakeWord: {}, questions: ['Bonjour.'] });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.pushToTalk();
+
+    await beni.conversation.muteOrUnmute();
+    const whileListening = [...beni.microphone];
+    await beni.conversation.pushToTalk();
+
+    expect(whileListening).toEqual(['start', 'discard', 'start']);
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'stop', 'start']);
+    expect(phasesOf(beni).slice(-4)).toEqual(['speaking', 'idle', 'opening', 'waiting']);
+  });
+
+  it('wakes Beni all the same when it was muted and turned back on as the microphone opened', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, microphoneGate: opening.promise });
+
+    const starting = beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.muteOrUnmute();
+    opening.resolve(undefined);
+    await starting;
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.microphone).toEqual(['start']);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening']);
+  });
+});
+
 describe('the robot LEDs in hands-free listening', () => {
-  it('are a soft white while Beni waits, blue while it listens, amber while it thinks', async () => {
+  it('are a soft white while Beni waits, blue while it listens, amber while it thinks, off once muted', async () => {
     const beni = setUp({ output: 'robot', wakeWord: {}, questions: ['Quelle heure est-il ?'] });
 
     await wakeBeni(beni);
     beni.hear(SPEECH, ...silence(25));
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
+    await beni.conversation.muteOrUnmute();
     await settle();
 
     expect(beni.timeline).toEqual([
@@ -5566,6 +5731,8 @@ describe('the robot LEDs in hands-free listening', () => {
       'say',
       'phase waiting',
       'lightLeds soft-white',
+      'phase idle',
+      'turnLedsOff',
     ]);
   });
 

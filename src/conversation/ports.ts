@@ -68,6 +68,8 @@ export type TurnEvent =
   | { readonly type: 'answer'; readonly text: string }
   /** The presenter stopped the turn with the talk key. */
   | { readonly type: 'stopped' }
+  /** Hands-free listening was muted, or turned back on, which the presenter does with a key. */
+  | { readonly type: 'hands-free'; readonly muted: boolean }
   | { readonly type: 'timings'; readonly timings: TurnTimings }
   | { readonly type: 'problem'; readonly stage: Stage; readonly message: string };
 

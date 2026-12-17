@@ -62,6 +62,24 @@ describe('the lines of hands-free listening', () => {
     );
   });
 
+  it('says that hands-free listening is muted, and how to turn it back on', () => {
+    const output = new PassThrough();
+
+    makeTerminalDisplay(output).show({ type: 'hands-free', muted: true });
+
+    expect(String(output.read())).toBe(
+      'Hands-free listening is muted. Press M to turn it back on.\n',
+    );
+  });
+
+  it('says that hands-free listening is on again', () => {
+    const output = new PassThrough();
+
+    makeTerminalDisplay(output).show({ type: 'hands-free', muted: false });
+
+    expect(String(output.read())).toBe('Hands-free listening is on.\n');
+  });
+
   it('names the wake word detection when it is the stage that failed', () => {
     const output = new PassThrough();
 
