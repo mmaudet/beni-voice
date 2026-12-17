@@ -13,6 +13,7 @@
     "vad-model": "node src/fetch-vad-model.ts",
     "wake-word-model": "bash scripts/wake-word-model.sh",
     "places": "node src/build-places.ts",
+    "probes": "node src/selftest/probe-command.ts",
     "check": "npm run typecheck && npm run lint && npm test",
     "typecheck": "tsc",
     "lint": "eslint . && prettier --check .",
