@@ -37,6 +37,11 @@
 # unread, the latest chat mentions and the unread chat messages, which leave the rooms unread, and
 # requests to add an event, to reply to, send or forward a mail, and to write or send a message in
 # the chat, which Beni declines.
+# While the end-to-end tests run, it probes the services that they call every 5 s, without a key,
+# and samples the Mac's 1-minute load (src/selftest/probe-command.ts). At the end it prints the
+# rounds, each outage with its service, start and end, and the load's peak and mean, next to the
+# verdict. The probes explain a failure, they do not excuse it: its exit status follows the checks
+# alone.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -51,6 +56,9 @@ WORK="$(mktemp -d)"
 # A stand-in key, given to the daemon script and to Phonon's, that must reach neither server.
 KEY_CANARY="beni-voice-selftest-canary-$$"
 SERVICE_PID=""
+# The process that probes the services of the end-to-end tests, and whether it was started at all.
+PROBES_PID=""
+PROBES_STARTED=0
 FAILURES=0
 
 # Spoken questions, with the words their transcript must contain and the service log must not.
@@ -75,6 +83,7 @@ fail() {
 }
 
 cleanup() {
+  stop_probes
   if [ -n "$SERVICE_PID" ]; then
     kill "$SERVICE_PID" 2>/dev/null || true
     wait "$SERVICE_PID" 2>/dev/null || true
@@ -322,12 +331,45 @@ check_phonon_script() {
   fi
 }
 
+# Starts probing the services that the end-to-end tests call, and the Mac's load, every 5 s, into a
+# log that report_probes prints. The probes explain a failure and never cause one: nothing here
+# may fail the self-test, whose result follows its checks alone. They are started with node and not
+# with npm, so that this script is their parent, and they stop by themselves if it is killed.
+start_probes() {
+  node "$ROOT/src/selftest/probe-command.ts" run "$WORK/probes.jsonl" \
+    >/dev/null 2>"$WORK/probes.err" &
+  PROBES_PID=$!
+  PROBES_STARTED=1
+}
+
+# Stops the probes, if they run. Safe to call more than once, and from cleanup.
+stop_probes() {
+  if [ -n "$PROBES_PID" ]; then
+    kill "$PROBES_PID" 2>/dev/null || true
+    { wait "$PROBES_PID" || true; } 2>/dev/null
+    PROBES_PID=""
+  fi
+}
+
+# Prints the rounds, the outages and the load that the probes saw, once the checks are over.
+report_probes() {
+  [ "$PROBES_STARTED" = 1 ] || return 0
+  node "$ROOT/src/selftest/probe-command.ts" report "$WORK/probes.jsonl" ||
+    log "the probes' report failed"
+  if [ -s "$WORK/probes.err" ]; then
+    log "the probes said on stderr:"
+    cat "$WORK/probes.err"
+  fi
+}
+
 check_assistant_end_to_end() {
+  start_probes
   if (cd "$ROOT" && BENI_TRANSCRIPTION_URL="$URL" npm run --silent e2e); then
     pass "the assistant's end-to-end tests pass"
   else
     fail "the assistant's end-to-end tests failed"
   fi
+  stop_probes
 }
 
 check_log_has_no_transcript() {
@@ -358,6 +400,7 @@ main() {
   check_phonon_script
   check_assistant_end_to_end
   check_log_has_no_transcript
+  report_probes
   if [ "$FAILURES" -gt 0 ]; then
     log "$FAILURES check(s) failed"
     exit 1
