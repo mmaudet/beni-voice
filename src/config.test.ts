@@ -23,6 +23,7 @@ const BASE_FILE = {
   tools: { maxRounds: 3, timeoutMs: 5000 },
   history: { exchanges: 10 },
   question: { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
+  handsFree: 'on',
   logLevel: 'warn',
 };
 
@@ -501,6 +502,69 @@ describe('the question settings', () => {
       ],
     });
     expect(fromTheEnvironment.ok).toBe(true);
+  });
+});
+
+describe('the hands-free setting', () => {
+  it('is on in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.handsFree).toBe(true);
+  });
+
+  it('is off when the config file says "off"', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', handsFree: 'off' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && loaded.config.handsFree).toBe(false);
+  });
+
+  it('is overridden by the environment, whichever way', async () => {
+    const on = writeConfigFile({ ...BASE_FILE, output: 'mac', handsFree: 'on' });
+    const off = writeConfigFile({ ...BASE_FILE, output: 'mac', handsFree: 'off' });
+
+    const turnedOff = await fetchConfig(on, { BENI_HANDS_FREE: 'off' });
+    const turnedOn = await fetchConfig(off, { BENI_HANDS_FREE: 'on' });
+
+    expect(turnedOff.ok && turnedOff.config.handsFree).toBe(false);
+    expect(turnedOn.ok && turnedOn.config.handsFree).toBe(true);
+  });
+
+  it.each([[true], ['yes'], [1]])('rejects %j in the config file', async (value) => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', handsFree: value });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        `"handsFree" in beni-voice.config.json must be "on" or "off", not ${JSON.stringify(value)}`,
+      ],
+    });
+  });
+
+  it('rejects an override that is neither "on" nor "off", whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_HANDS_FREE: 'true' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['BENI_HANDS_FREE must be "on" or "off", not "true"'],
+    });
+  });
+
+  it('is required in the config file, as every setting is', async () => {
+    const withoutIt = Object.entries(BASE_FILE).filter(([key]) => key !== 'handsFree');
+    const path = writeConfigFile({ ...Object.fromEntries(withoutIt), output: 'mac' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['"handsFree" in beni-voice.config.json must be "on" or "off", not undefined'],
+    });
   });
 });
 

@@ -28,6 +28,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import type {
   Brain,
   Logger,
+  Phase,
   Recorder,
   Speaker,
   TurnEvent,
@@ -251,6 +252,87 @@ export function makeReplayRecorder(questions: readonly Uint8Array[]): Recorder {
   };
 }
 
+/** A silence of the given length, as the microphone records it. */
+export function makeSilentWav(durationMs: number): Uint8Array {
+  const samples = Math.ceil((durationMs * MICROPHONE_SAMPLE_RATE) / 1000);
+  return encodeWav(new Uint8Array(2 * samples), MICROPHONE_SAMPLE_RATE);
+}
+
+/** The sounds, each a WAV as the microphone records it, one after the other as one WAV. */
+export function joinWavs(sounds: readonly Uint8Array[]): Uint8Array {
+  return encodeWav(Buffer.concat(sounds.map(getMicrophonePcm)), MICROPHONE_SAMPLE_RATE);
+}
+
+/** A microphone that stays open, as the one of hands-free listening does, and tells whether it is. */
+export interface ReplayMicrophone extends Recorder {
+  /** Whether it was started, and has been neither stopped nor discarded since. */
+  readonly isOpen: boolean;
+}
+
+/** How many frames the replayed microphone hands out at a time, and how long it waits between. */
+const REPLAY_FRAMES_PER_BURST = 31;
+const REPLAY_INTERVAL_MS = 100;
+
+/**
+ * A microphone that stays open, in place of the real one, and hears the given sounds one after the
+ * other, each a WAV as the microphone records it. Like a microphone it hands out its frames as time
+ * goes by, never all at once, which no detector that keeps pace with a microphone is asked to take
+ * in; it does so ten times as fast, 31 frames every 100 ms, to spare the test the wait, after the
+ * first frame, which it hands out as it starts, as a recorder does. Once the sounds are over it
+ * hears nothing more, and stays open until it is stopped or discarded. It starts once.
+ */
+export function makeReplayMicrophone(sounds: readonly Uint8Array[]): ReplayMicrophone {
+  const cutter = new FrameCutter();
+  const frames = [...cutter.push(Buffer.concat(sounds.map(getMicrophonePcm))), ...cutter.flush()];
+  let isOpen = false;
+  let wasStarted = false;
+  let timer: NodeJS.Timeout | undefined;
+  const close = (): void => {
+    isOpen = false;
+    clearInterval(timer);
+  };
+  return {
+    get isOpen() {
+      return isOpen;
+    },
+    start: (onFrame) => {
+      if (wasStarted) {
+        return Promise.resolve({ ok: false, error: 'the replayed microphone was started already' });
+      }
+      wasStarted = true;
+      isOpen = true;
+      let handedOut = 0;
+      const handOut = (count: number): void => {
+        const next = frames.slice(handedOut, handedOut + count);
+        handedOut += next.length;
+        for (const frame of next) {
+          onFrame(frame);
+        }
+      };
+      handOut(1);
+      timer = setInterval(() => {
+        handOut(REPLAY_FRAMES_PER_BURST);
+        if (handedOut === frames.length) {
+          clearInterval(timer);
+        }
+      }, REPLAY_INTERVAL_MS);
+      return Promise.resolve({
+        ok: true,
+        recording: {
+          stop: () => {
+            close();
+            return Promise.resolve({ ok: true });
+          },
+          discard: () => {
+            close();
+            return Promise.resolve();
+          },
+        },
+      });
+    },
+  };
+}
+
 /**
  * The samples of a question as the microphone records it. A WAV in another format, or without
  * samples, is refused.
@@ -346,8 +428,13 @@ export function textsOf(
   return shown.flatMap((event) => (event.type === type ? [event.text] : []));
 }
 
+/** The phases that the conversation went through, in order. */
+export function phasesOf(shown: readonly TurnEvent[]): Phase[] {
+  return shown.flatMap((event) => (event.type === 'phase' ? [event.phase] : []));
+}
+
 /** A tenth of a second of silence, as the microphone records it. */
-const SILENT_QUESTION = encodeWav(new Uint8Array(3_200), MICROPHONE_SAMPLE_RATE);
+const SILENT_QUESTION = makeSilentWav(100);
 
 /** What a test chooses of a conversation that is asked its question as text. */
 export interface TextConversationParts {
@@ -410,9 +497,10 @@ export interface BeniVoiceOptions {
 
 /**
  * The beni-voice command, run as the presenter runs it, with Enter and Ctrl-C at hand. It speaks
- * on the Mac with say only, uses the tests' services, and waits longer for the silence that ends a
- * question, unless env says otherwise, whatever the config file says. Only the tests of Gradium pay
- * for its voice.
+ * on the Mac with say only, uses the tests' services, waits longer for the silence that ends a
+ * question, and listens for Enter alone, as the real microphone that it opens would hear the room,
+ * not a phrase, unless env says otherwise, whatever the config file says. Only the tests of
+ * Gradium pay for its voice.
  */
 export class BeniVoiceProcess {
   readonly exited: Promise<number | null>;
@@ -433,6 +521,7 @@ export class BeniVoiceProcess {
         BENI_LOG_LEVEL: 'info',
         BENI_OUTPUT: 'mac',
         BENI_VOICES: 'say',
+        BENI_HANDS_FREE: 'off',
         BENI_QUESTION_SILENCE_MS: QUESTION_SILENCE_MS,
         ...makeTestServiceEnv(),
         ...env,

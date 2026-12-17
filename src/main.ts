@@ -15,6 +15,10 @@ import {
   GRADIUM_API_KEY_ITEM,
   LLM_API_KEY_ITEM,
 } from './adapters/keychain.ts';
+import {
+  startLivekitWakeWordDetector,
+  WAKE_WORD_MODEL_PATH,
+} from './adapters/livekit-wake-word.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
 import {
   fetchPhononProblem,
@@ -43,9 +47,14 @@ import {
 import { makeChatBrain } from './conversation/chat-brain.ts';
 import { Conversation } from './conversation/conversation.ts';
 import { LANGUAGE_NAMES } from './conversation/language.ts';
-import type { Logger, OutputTarget, VoiceProvider } from './conversation/ports.ts';
+import type {
+  Logger,
+  OutputTarget,
+  VoiceProvider,
+  WakeWordDetector,
+} from './conversation/ports.ts';
 import { findActiveSources, selectSources } from './conversation/sources.ts';
-import { describeError } from './errors.ts';
+import { makeFailureLogger } from './errors.ts';
 import {
   describeStartupChecks,
   fetchInboxLookup,
@@ -94,6 +103,7 @@ async function main(): Promise<number> {
     process.stderr.write(`The voice detector could not start: ${detectorStart.error}\n`);
     return 1;
   }
+  const wakeWord = config.handsFree ? await startWakeWordDetector(logger) : null;
   // The key is read before the startup checks, as the brain cannot be built without it.
   const apiKey = await fetchKeychainSecret(LLM_API_KEY_ITEM, session.signal);
   if (!apiKey.ok) {
@@ -176,6 +186,7 @@ async function main(): Promise<number> {
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
+    logger,
   });
   const output = makeOutputTarget(config.output, session.signal, logger);
   const display = makeTerminalDisplay(process.stdout);
@@ -184,6 +195,7 @@ async function main(): Promise<number> {
       clock: SYSTEM_CLOCK,
       recorder,
       voiceDetector: detectorStart.detector,
+      ...(wakeWord === null ? {} : { wakeWord }),
       transcriber: makeTranscriptionClient({
         url: config.transcriptionUrl,
         signal: session.signal,
@@ -252,7 +264,8 @@ async function main(): Promise<number> {
       `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
       `${describeOutput(config.output)}\n`,
   );
-  display.show({ type: 'phase', phase: 'idle' });
+  // Beni waits for its wake word, if it can hear one, and else for the talk key.
+  await conversation.start();
 
   await waitUntilTheOperatorQuits(conversation, logger);
   await conversation.shutdown();
@@ -266,6 +279,21 @@ async function main(): Promise<number> {
   await closeServers();
   process.stdout.write('\nBye.\n');
   return 0;
+}
+
+/**
+ * The detector of the wake word "Hé Beni", or null, with why on stderr, when it cannot start. Beni
+ * then waits for the talk key alone, as it does when hands-free listening is off in the config:
+ * the model is one that the presenter trains, so its absence is no reason to refuse to start.
+ */
+async function startWakeWordDetector(logger: Logger): Promise<WakeWordDetector | null> {
+  const started = await startLivekitWakeWordDetector({ modelPath: WAKE_WORD_MODEL_PATH });
+  if (started.ok) {
+    return started.detector;
+  }
+  process.stderr.write(`Hands-free listening is off, as ${started.error}\n`);
+  logger.warn('hands_free_unavailable', { message: started.error });
+  return null;
 }
 
 /** What the presenter can do about each thing that keeps Phonon from speaking. */
@@ -361,8 +389,9 @@ function describeOutput(settings: OutputSettings): string {
 }
 
 /**
- * Enter is the talk key. Ctrl-C, Ctrl-D, a signal, or the end of the input quits. The signals are
- * let go with the terminal, so that a second Ctrl-C ends an exit that hangs.
+ * Enter is the talk key, and M mutes hands-free listening, or turns it back on. Ctrl-C, Ctrl-D, a
+ * signal, or the end of the input quits. The signals are let go with the terminal, so that a
+ * second Ctrl-C ends an exit that hangs.
  */
 async function waitUntilTheOperatorQuits(
   conversation: Conversation,
@@ -378,6 +407,9 @@ async function waitUntilTheOperatorQuits(
   const actions: Readonly<Record<Key, () => void>> = {
     enter: () => {
       pushToTalkAndForget(conversation, logger);
+    },
+    m: () => {
+      muteOrUnmuteAndForget(conversation, logger);
     },
   };
   try {
@@ -396,9 +428,11 @@ async function waitUntilTheOperatorQuits(
 }
 
 function pushToTalkAndForget(conversation: Conversation, logger: Logger): void {
-  conversation.pushToTalk().catch((error: unknown) => {
-    logger.error('turn_failed', { message: describeError(error) });
-  });
+  conversation.pushToTalk().catch(makeFailureLogger(logger, 'turn_failed'));
+}
+
+function muteOrUnmuteAndForget(conversation: Conversation, logger: Logger): void {
+  conversation.muteOrUnmute().catch(makeFailureLogger(logger, 'hands_free_failed'));
 }
 
 process.exit(await main());

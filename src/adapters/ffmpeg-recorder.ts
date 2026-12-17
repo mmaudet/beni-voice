@@ -3,11 +3,14 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import type {
   FrameListener,
+  Logger,
+  LossListener,
   Recorder,
   RecorderStart,
   Recording,
   RecordingStop,
 } from '../conversation/ports.ts';
+import { makeFailureLogger } from '../errors.ts';
 import { describeFailedExit, describeProcessError } from './processes.ts';
 
 const STOP_TIMEOUT_MS = 2_000;
@@ -24,6 +27,8 @@ export interface FfmpegRecorderOptions {
   readonly signal: AbortSignal;
   /** How long to wait for the first audio before giving up on the microphone. */
   readonly startTimeoutMs: number;
+  /** Where a failure of the listener that is told of a loss is logged, as nobody waits for it. */
+  readonly logger: Logger;
 }
 
 /** A running ffmpeg capture. */
@@ -34,6 +39,8 @@ interface Capture {
   /** Holds what has come of the next frame, which only the end of the audio completes. */
   readonly cutter: FrameCutter;
   readonly onFrame: FrameListener;
+  readonly onLost: LossListener | undefined;
+  readonly logger: Logger;
 }
 
 /**
@@ -41,12 +48,13 @@ interface Capture {
  * audio touches the disk.
  */
 export function makeFfmpegRecorder(options: FfmpegRecorderOptions): Recorder {
-  return { start: (onFrame) => startCapture(options, onFrame) };
+  return { start: (onFrame, onLost) => startCapture(options, onFrame, onLost) };
 }
 
 function startCapture(
   options: FfmpegRecorderOptions,
   onFrame: FrameListener,
+  onLost: LossListener | undefined,
 ): Promise<RecorderStart> {
   const ffmpeg = spawn('ffmpeg', CAPTURE_ARGS, { stdio: 'pipe', signal: options.signal });
   const cutter = new FrameCutter();
@@ -80,7 +88,17 @@ function startCapture(
       if (!isFlowing && frames.length > 0) {
         isFlowing = true;
         clearTimeout(giveUp);
-        resolve({ ok: true, recording: makeRecording({ ffmpeg, exited, cutter, onFrame }) });
+        resolve({
+          ok: true,
+          recording: makeRecording({
+            ffmpeg,
+            exited,
+            cutter,
+            onFrame,
+            onLost,
+            logger: options.logger,
+          }),
+        });
       }
     });
     ffmpeg.on('error', (error) => {
@@ -95,9 +113,20 @@ function startCapture(
 }
 
 function makeRecording(capture: Capture): Recording {
-  const { ffmpeg, exited, cutter, onFrame } = capture;
+  const { ffmpeg, exited, cutter, onFrame, onLost, logger } = capture;
+  /** Whether stop or discard ended the recording, as opposed to ffmpeg exiting on its own. */
+  let isEnded = false;
+  const tellTheLoss = async (): Promise<void> => {
+    const failure = await exited;
+    if (!isEnded) {
+      onLost?.(`the capture stopped: ${failure ?? 'ffmpeg exited'}`);
+    }
+  };
+  // No caller waits for the capture to end, so what the listener throws is logged.
+  tellTheLoss().catch(makeFailureLogger(logger, 'capture_loss_listener_failed'));
   return {
     stop: async (): Promise<RecordingStop> => {
+      isEnded = true;
       const stoppedEarly = ffmpeg.exitCode !== null || ffmpeg.signalCode !== null;
       if (!stoppedEarly) {
         // ffmpeg quits on "q" after writing out the audio it still holds, which becomes the last
@@ -122,6 +151,7 @@ function makeRecording(capture: Capture): Recording {
       return { ok: true };
     },
     discard: async () => {
+      isEnded = true;
       ffmpeg.kill('SIGKILL');
       await exited;
     },

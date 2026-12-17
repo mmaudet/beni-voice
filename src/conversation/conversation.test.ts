@@ -13,6 +13,7 @@ import type {
   Clock,
   FrameListener,
   LogFields,
+  LossListener,
   OutputTarget,
   Playback,
   PlayingAudio,
@@ -32,6 +33,8 @@ import type {
   VoiceDetector,
   VoiceProvider,
   VoiceReading,
+  WakeWordDetector,
+  WakeWordReading,
   WallTime,
   WarmPeriod,
   Warmth,
@@ -108,6 +111,8 @@ interface Script {
   /** The default city of the config; DEFAULT_PLACE by default. */
   readonly place?: string;
   readonly microphoneError?: string;
+  /** The microphone starts once this promise settles, as it takes a moment to open. */
+  readonly microphoneGate?: Promise<unknown>;
   /** The frames that the microphone hands out as it starts, before it says that audio flows. */
   readonly framesAtStart?: readonly AudioFrame[];
   /** The frames that it still holds when the question ends, and hands out as it stops. */
@@ -160,6 +165,22 @@ interface Script {
      */
     readonly failure?: string | Error;
     /** The frame of each question, counted from 1, where it cannot tell; the first by default. */
+    readonly failsAtFrame?: number;
+  };
+  /**
+   * Gives Beni a detector for the wake word, so that it listens without the talk key: it hears the
+   * phrase end in the frames of PHRASE_END, and nothing in any other. Without it, Beni has none.
+   * The given fields tell how it goes wrong; by default it hears every frame at once.
+   */
+  readonly wakeWord?: {
+    /** The first wait's verdicts wait for this promise. */
+    readonly firstVerdictsGate?: Promise<unknown>;
+    /**
+     * Why it cannot tell: a string is the error that it gives, an Error is what it throws, as no
+     * adapter should.
+     */
+    readonly failure?: string | Error;
+    /** The frame of each wait, counted from 1, where it cannot tell; the first by default. */
     readonly failsAtFrame?: number;
   };
   /** What the display throws as it is shown a problem, as no display should. */
@@ -477,12 +498,19 @@ interface Beni {
    * not record is wrong, so this throws.
    */
   readonly hear: (...frames: AudioFrame[]) => void;
+  /**
+   * The microphone stops by itself, as when it is unplugged, and says why. A test that has it do
+   * so when it does not record is wrong, so this throws.
+   */
+  readonly loseTheMicrophone: (reason: string) => void;
   readonly microphone: ('start' | 'stop' | 'discard')[];
   /**
    * What the voice detector was asked: how many questions it started, the first sample of each
    * frame it was given, in order, and the most frames that it was asked about at once.
    */
   readonly detected: { questions: number; frames: number[]; mostAtOnce: number };
+  /** What the wake word detector was asked, as the voice detector's: for each wait, not question. */
+  readonly wakeDetected: { waits: number; frames: number[]; mostAtOnce: number };
   /** For each keep-warm request, the microphone events that came before it. */
   readonly keepWarmRequests: string[][];
   /** For each keep-warm request to a voice, the voice and the microphone events before it. */
@@ -525,8 +553,11 @@ interface Beni {
 
 function setUp(script: Script = {}): Beni {
   const clock = new FakeClock(script.wallTime ?? DEFAULT_WALL_TIME);
-  /** Who the microphone hands its frames to, while it records. */
-  const hearing: { listener: FrameListener | null } = { listener: null };
+  /** Who the microphone hands its frames to, and tells when it stops by itself, while it records. */
+  const hearing: { listener: FrameListener | null; onLost: LossListener | null } = {
+    listener: null,
+    onLost: null,
+  };
   const beni: Omit<Beni, 'conversation'> = {
     clock,
     hear: (...frames) => {
@@ -537,8 +568,15 @@ function setUp(script: Script = {}): Beni {
         hearing.listener(frame);
       }
     },
+    loseTheMicrophone: (reason) => {
+      if (hearing.onLost === null) {
+        throw new Error('the microphone is not recording, or has no one to tell that it stopped');
+      }
+      hearing.onLost(reason);
+    },
     microphone: [],
     detected: { questions: 0, frames: [], mostAtOnce: 0 },
+    wakeDetected: { waits: 0, frames: [], mostAtOnce: 0 },
     keepWarmRequests: [],
     voiceKeepWarmRequests: [],
     brainKeepWarmRequests: [],
@@ -699,6 +737,38 @@ function setUp(script: Script = {}): Beni {
       };
     },
   };
+  // Hears the phrase end in a frame of PHRASE_END, and nothing in any other.
+  let wakeAtOnce = 0;
+  const wakeWordScript = script.wakeWord;
+  const wakeWord: WakeWordDetector | undefined =
+    wakeWordScript === undefined
+      ? undefined
+      : {
+          start: () => {
+            beni.wakeDetected.waits += 1;
+            const gate =
+              beni.wakeDetected.waits === 1 ? wakeWordScript.firstVerdictsGate : undefined;
+            let frames = 0;
+            return {
+              detect: async (frame): Promise<WakeWordReading> => {
+                beni.wakeDetected.frames.push(frame[0] ?? 0);
+                wakeAtOnce += 1;
+                beni.wakeDetected.mostAtOnce = Math.max(beni.wakeDetected.mostAtOnce, wakeAtOnce);
+                await gate;
+                wakeAtOnce -= 1;
+                frames += 1;
+                const { failure } = wakeWordScript;
+                if (failure !== undefined && frames === (wakeWordScript.failsAtFrame ?? 1)) {
+                  if (failure instanceof Error) {
+                    throw failure;
+                  }
+                  return { ok: false, error: failure };
+                }
+                return { ok: true, woke: frame.every((sample) => sample === PHRASE_END_SAMPLE) };
+              },
+            };
+          },
+        };
   const questions = [...(script.questions ?? [])];
   const chatReplies = [...(script.chatReplies ?? [])];
   const chatModel: ChatModel = {
@@ -776,16 +846,18 @@ function setUp(script: Script = {}): Beni {
     {
       clock,
       recorder: {
-        start: (onFrame: FrameListener): Promise<RecorderStart> => {
+        start: async (onFrame: FrameListener, onLost?: LossListener): Promise<RecorderStart> => {
           beni.microphone.push('start');
           if (script.microphoneError !== undefined) {
-            return Promise.resolve({ ok: false, error: script.microphoneError });
+            return { ok: false, error: script.microphoneError };
           }
           hearing.listener = onFrame;
+          hearing.onLost = onLost ?? null;
           for (const frame of script.framesAtStart ?? []) {
             onFrame(frame);
           }
-          return Promise.resolve({
+          await script.microphoneGate;
+          return {
             ok: true,
             recording: {
               stop: (): Promise<RecordingStop> => {
@@ -794,6 +866,7 @@ function setUp(script: Script = {}): Beni {
                   onFrame(frame);
                 }
                 hearing.listener = null;
+                hearing.onLost = null;
                 clock.advance(script.durations?.stop ?? 0);
                 if (script.stopError !== undefined) {
                   return Promise.resolve({ ok: false, error: script.stopError });
@@ -803,13 +876,15 @@ function setUp(script: Script = {}): Beni {
               discard: () => {
                 beni.microphone.push('discard');
                 hearing.listener = null;
+                hearing.onLost = null;
                 return Promise.resolve();
               },
             },
-          });
+          };
         },
       },
       voiceDetector,
+      ...(wakeWord === undefined ? {} : { wakeWord }),
       transcriber: {
         keepWarm: (): Promise<WarmPeriod> => {
           beni.keepWarmRequests.push([...beni.microphone]);
@@ -1040,6 +1115,9 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
 function makeFrame(value: number): AudioFrame {
   return new Int16Array(FRAME_SAMPLES).fill(value);
 }
+
+/** The value of the samples of the frame in which the scripted wake word detector hears the phrase end. */
+const PHRASE_END_SAMPLE = 7000;
 
 /** What the header of a WAV of 16-bit mono PCM says, and its samples, read back from its bytes. */
 function readWav(wav: Uint8Array): {
@@ -5161,5 +5239,738 @@ describe('shutting down', () => {
 
     expect(beni.microphone).toEqual(['start', 'discard']);
     expect(beni.transcribed).toEqual([]);
+  });
+});
+
+/**
+ * The last frame of the phrase "Hé Beni", where the scripted wake word detector hears it end, and a
+ * frame of the phrase before it. The voice detector hears both as speech, should it be given them.
+ */
+const PHRASE = makeFrame(3000);
+const PHRASE_END = makeFrame(PHRASE_END_SAMPLE);
+
+/** Starts Beni, which waits for the wake word, and has the phrase heard, so that it then listens. */
+async function wakeBeni(beni: Beni): Promise<void> {
+  await beni.conversation.start();
+  beni.hear(PHRASE, PHRASE_END);
+  await settle();
+}
+
+/** The first sample of each frame in the audio of a WAV made of frames from makeFrame. */
+function framesOfTheWav(wav: Uint8Array): number[] {
+  const { samples } = readWav(wav);
+  return Array.from(
+    { length: samples.length / FRAME_SAMPLES },
+    (_, frame) => samples[frame * FRAME_SAMPLES] ?? Number.NaN,
+  );
+}
+
+/** The logs of the given event. */
+function logsOf(beni: Beni, event: string): LogRecord[] {
+  return beni.logs.filter((record) => record.event === event);
+}
+
+describe('hands-free listening: waiting for the wake word', () => {
+  it('opens the microphone once, and waits for the wake word, as the session begins', async () => {
+    const beni = setUp({ wakeWord: {} });
+
+    await beni.conversation.start();
+
+    expect(beni.microphone).toEqual(['start']);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting']);
+    expect(beni.transcribed).toEqual([]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('is idle at the start, with no microphone, when Beni has no wake word detector', async () => {
+    const beni = setUp();
+
+    await beni.conversation.start();
+
+    expect(beni.shown).toEqual([{ type: 'phase', phase: 'idle' }]);
+    expect(beni.microphone).toEqual([]);
+    expect(beni.logs).toEqual([]);
+  });
+
+  it('gives the frames to the wake word detector alone, one at a time, in order, the first included', async () => {
+    const beni = setUp({ wakeWord: {}, framesAtStart: [makeFrame(1)] });
+
+    await beni.conversation.start();
+    beni.hear(makeFrame(2), makeFrame(3), makeFrame(4));
+    await settle();
+
+    expect(beni.wakeDetected.frames).toEqual([1, 2, 3, 4]);
+    expect(beni.wakeDetected.mostAtOnce).toBe(1);
+    expect(beni.detected).toEqual({ questions: 0, frames: [], mostAtOnce: 0 });
+  });
+
+  it('waits for as long as nobody says the phrase: no question to give up, no turn', async () => {
+    const beni = setUp({ wakeWord: {} });
+
+    await beni.conversation.start();
+    for (let round = 0; round < 40; round += 1) {
+      beni.hear(...silence(25), SPEECH, SPEECH);
+      await settle();
+    }
+
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting']);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.detected.questions).toBe(0);
+    expect(beni.transcribed).toEqual([]);
+  });
+
+  it('ignores the talk key while the microphone opens', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, microphoneGate: opening.promise });
+
+    const starting = beni.conversation.start();
+    await beni.conversation.pushToTalk();
+    opening.resolve(undefined);
+    await starting;
+
+    expect(beni.microphone).toEqual(['start']);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting']);
+  });
+});
+
+describe('hands-free listening: the wake word', () => {
+  it('has Beni listen to the question in the microphone that is open, as the phrase ends', async () => {
+    const beni = setUp({ wakeWord: {} });
+
+    await wakeBeni(beni);
+
+    expect(beni.microphone).toEqual(['start']);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening']);
+    expect(beni.detected.questions).toBe(1);
+  });
+
+  it('starts the question where the phrase ends: the phrase, and what came before, are not heard again', async () => {
+    const beni = setUp({ wakeWord: {}, questions: ["Qu'est-ce que j'ai à l'agenda ?"] });
+    const silenceOfTheEnd = Array.from({ length: 25 }, () => 0);
+
+    await beni.conversation.start();
+    beni.hear(makeFrame(11), makeFrame(12), PHRASE, PHRASE_END);
+    await settle();
+    beni.hear(makeFrame(21), makeFrame(22), ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.detected.frames).toEqual([21, 22, ...silenceOfTheEnd]);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, 22, ...silenceOfTheEnd],
+    ]);
+    expect(beni.played).toEqual(["Qu'est-ce que j'ai à l'agenda ?"]);
+  });
+
+  it('ends the question as for the talk key: after 0.8 s of silence, and then answers it', async () => {
+    const beni = setUp({ wakeWord: {}, questions: ['Quel temps fait-il ?'] });
+
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(24));
+    await settle();
+    const beforeTheLastFrame = phasesOf(beni).at(-1);
+    beni.hear(SILENCE);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beforeTheLastFrame).toBe('listening');
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'waiting',
+    ]);
+    expect(beni.played).toEqual(['Quel temps fait-il ?']);
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE]);
+  });
+
+  it('keeps the frames that came after the phrase in the same breath, whatever the detector took to judge it', async () => {
+    const verdicts = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: { firstVerdictsGate: verdicts.promise },
+      questions: ['Quelle heure est-il ?'],
+    });
+
+    await beni.conversation.start();
+    beni.hear(PHRASE, PHRASE_END, SPEECH, SPEECH, ...silence(25));
+    verdicts.resolve(undefined);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [1000, 1000, ...Array.from({ length: 25 }, () => 0)],
+    ]);
+    expect(beni.played).toEqual(['Quelle heure est-il ?']);
+  });
+
+  it('gives a question up after 5 s without speech, and waits for the wake word again, in the same microphone', async () => {
+    const beni = setUp({ wakeWord: {} });
+
+    await wakeBeni(beni);
+    beni.hear(...silence(157));
+    await settle();
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'waiting', 'listening']);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.transcribed).toEqual([]);
+    expect(logsOf(beni, 'question_ended')).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'no-speech', listeningMs: 0 } },
+    ]);
+  });
+
+  it('answers question after question, each after the phrase, in the one microphone', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Première question.', 'Deuxième question.'],
+    });
+
+    await wakeBeni(beni);
+    beni.hear(makeFrame(31), ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    beni.hear(PHRASE_END);
+    await settle();
+    beni.hear(makeFrame(32), ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Première question.', 'Deuxième question.']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav)[0])).toEqual([31, 32]);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.wakeDetected.waits).toBe(3);
+  });
+
+  it('does not hear the microphone while it answers, so what Beni hears of itself wakes nobody', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, transcriptionGate: transcription.promise });
+
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    beni.hear(PHRASE_END, SPEECH);
+    await settle();
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE]);
+    expect(beni.detected.questions).toBe(1);
+    expect(phasesOf(beni).at(-1)).toBe('waiting');
+  });
+
+  it('hears the phrase handed out as the microphone starts, before it has finished opening', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      framesAtStart: [PHRASE_END],
+      microphoneGate: opening.promise,
+      questions: ['Bonjour.'],
+    });
+
+    const starting = beni.conversation.start();
+    await settle();
+    opening.resolve(undefined);
+    await starting;
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'waiting',
+    ]);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.played).toEqual(['Bonjour.']);
+  });
+
+  it('logs that it woke, which is all it logs of the phrase: no audio, no frame, no text', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      transcription: { ok: true, text: 'Quel temps fait-il à Paris ?' },
+    });
+
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(logsOf(beni, 'wake_word')).toEqual([{ level: 'info', event: 'wake_word', fields: {} }]);
+    expect(JSON.stringify(beni.logs)).not.toContain('Paris');
+    expect([...new Set(beni.logs.map(({ event }) => event))].sort()).toEqual([
+      'phase',
+      'question_ended',
+      'turn',
+      'wake_word',
+    ]);
+  });
+});
+
+describe('hands-free listening: the talk key', () => {
+  it('starts listening while Beni waits, in the microphone that is open, with none of the frames heard before it', async () => {
+    const beni = setUp({ wakeWord: {}, questions: ['Bonjour.'] });
+
+    await beni.conversation.start();
+    beni.hear(makeFrame(11));
+    await settle();
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(12));
+    await beni.conversation.pushToTalk();
+
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'waiting',
+    ]);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([[12]]);
+    expect(logsOf(beni, 'question_ended')).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'enter', listeningMs: 0 } },
+    ]);
+    expect(logsOf(beni, 'wake_word')).toEqual([]);
+  });
+
+  it('is not undone by a verdict that the wake word detector was still to give', async () => {
+    const verdicts = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: { firstVerdictsGate: verdicts.promise } });
+
+    await beni.conversation.start();
+    beni.hear(PHRASE_END);
+    await beni.conversation.pushToTalk();
+    verdicts.resolve(undefined);
+    await settle();
+
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening']);
+    expect(logsOf(beni, 'wake_word')).toEqual([]);
+    expect(beni.detected.questions).toBe(1);
+  });
+
+  it('stops the turn, and Beni waits for the wake word again', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, transcriptionGate: transcription.promise });
+
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    await beni.conversation.pushToTalk();
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.shown).toContainEqual({ type: 'stopped' });
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'transcribing', 'waiting']);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.played).toEqual([]);
+  });
+});
+
+describe('muting hands-free listening', () => {
+  it('closes the microphone and leaves Beni idle, with a notice, when M is pressed while it waits', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await beni.conversation.start();
+
+    await beni.conversation.muteOrUnmute();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.shown.slice(-2)).toEqual([
+      { type: 'hands-free', muted: true },
+      { type: 'phase', phase: 'idle' },
+    ]);
+    expect(logsOf(beni, 'hands_free')).toEqual([
+      { level: 'info', event: 'hands_free', fields: { state: 'muted' } },
+    ]);
+  });
+
+  it('drops the question that Beni listens to, unheard', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await wakeBeni(beni);
+    beni.hear(SPEECH, SPEECH);
+    await settle();
+
+    await beni.conversation.muteOrUnmute();
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.transcribed).toEqual([]);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'idle']);
+    expect(logsOf(beni, 'question_ended')).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'muted', listeningMs: 0 } },
+    ]);
+  });
+
+  it('closes the microphone at once during a turn, which goes on, and then leaves Beni idle', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      transcriptionGate: transcription.promise,
+      questions: ['Bonjour.'],
+    });
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+
+    await beni.conversation.muteOrUnmute();
+    const duringTheTurn = { microphone: [...beni.microphone], phase: phasesOf(beni).at(-1) };
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(duringTheTurn).toEqual({ microphone: ['start', 'discard'], phase: 'transcribing' });
+    expect(beni.shown).toContainEqual({ type: 'hands-free', muted: true });
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('is taken into account as the microphone opens: it is closed once it has', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, microphoneGate: opening.promise });
+
+    const starting = beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+    opening.resolve(undefined);
+    await starting;
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(phasesOf(beni)).toEqual(['opening', 'idle']);
+    expect(beni.shown.filter((event) => event.type === 'hands-free')).toEqual([
+      { type: 'hands-free', muted: true },
+    ]);
+  });
+
+  it('leaves the talk key its own microphone for each question', async () => {
+    const beni = setUp({ wakeWord: {}, questions: ['Bonjour.'] });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+
+    await askAQuestion(beni);
+
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'stop']);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'idle',
+      'opening',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'idle',
+    ]);
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(beni.wakeDetected.frames).toEqual([]);
+  });
+
+  it('does nothing without a wake word detector, as there is no hands-free listening to mute', async () => {
+    const beni = setUp();
+    await beni.conversation.start();
+
+    await beni.conversation.muteOrUnmute();
+
+    expect(beni.shown).toEqual([{ type: 'phase', phase: 'idle' }]);
+    expect(beni.microphone).toEqual([]);
+    expect(beni.logs).toEqual([]);
+  });
+});
+
+describe('turning hands-free listening back on', () => {
+  it('opens the microphone again and waits for the wake word, which then wakes Beni', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+
+    await beni.conversation.muteOrUnmute();
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.shown.slice(3, 7)).toEqual([
+      { type: 'phase', phase: 'idle' },
+      { type: 'hands-free', muted: false },
+      { type: 'phase', phase: 'opening' },
+      { type: 'phase', phase: 'waiting' },
+    ]);
+    expect(beni.microphone).toEqual(['start', 'discard', 'start']);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+    expect(logsOf(beni, 'hands_free').map(({ fields }) => fields)).toEqual([
+      { state: 'muted' },
+      { state: 'on' },
+    ]);
+  });
+
+  it('waits until a question asked with the talk key is answered', async () => {
+    const beni = setUp({ wakeWord: {}, questions: ['Bonjour.'] });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.pushToTalk();
+
+    await beni.conversation.muteOrUnmute();
+    const whileListening = [...beni.microphone];
+    await beni.conversation.pushToTalk();
+
+    expect(whileListening).toEqual(['start', 'discard', 'start']);
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'stop', 'start']);
+    expect(phasesOf(beni).slice(-4)).toEqual(['speaking', 'idle', 'opening', 'waiting']);
+  });
+
+  it('wakes Beni all the same when it was muted and turned back on as the microphone opened', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, microphoneGate: opening.promise });
+
+    const starting = beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.muteOrUnmute();
+    opening.resolve(undefined);
+    await starting;
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.microphone).toEqual(['start']);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening']);
+  });
+});
+
+describe('the robot LEDs in hands-free listening', () => {
+  it('are a soft white while Beni waits, blue while it listens, amber while it thinks, off once muted', async () => {
+    const beni = setUp({ output: 'robot', wakeWord: {}, questions: ['Quelle heure est-il ?'] });
+
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    await beni.conversation.muteOrUnmute();
+    await settle();
+
+    expect(beni.timeline).toEqual([
+      'phase opening',
+      'phase waiting',
+      'lightLeds soft-white',
+      'phase listening',
+      'lightLeds blue',
+      'phase transcribing',
+      'lightLeds amber',
+      'phase thinking',
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase waiting',
+      'lightLeds soft-white',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+  });
+
+  it('go off with the last of the session', async () => {
+    const beni = setUp({ output: 'robot', wakeWord: {} });
+    await beni.conversation.start();
+
+    await beni.conversation.shutdown();
+
+    expect(beni.timeline.slice(-2)).toEqual(['lightLeds soft-white', 'turnLedsOff']);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+});
+
+describe('a wake word detector that cannot tell', () => {
+  it('shows why, mutes hands-free listening and leaves Beni idle, and asks the detector no more', async () => {
+    const beni = setUp({ wakeWord: { failure: 'the model could not run', failsAtFrame: 2 } });
+    await beni.conversation.start();
+
+    beni.hear(makeFrame(1), makeFrame(2), makeFrame(3), makeFrame(4));
+    await settle();
+
+    expect(beni.shown.slice(-3)).toEqual([
+      { type: 'problem', stage: 'wake word detection', message: 'the model could not run' },
+      { type: 'hands-free', muted: true },
+      { type: 'phase', phase: 'idle' },
+    ]);
+    expect(beni.wakeDetected.frames).toEqual([1, 2]);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('counts a detector that throws as one that cannot tell', async () => {
+    const beni = setUp({ wakeWord: { failure: new Error('the model crashed') } });
+    await beni.conversation.start();
+
+    beni.hear(makeFrame(1));
+    await settle();
+
+    expect(beni.shown).toContainEqual({
+      type: 'problem',
+      stage: 'wake word detection',
+      message: 'the model crashed',
+    });
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+  });
+
+  it('leaves the talk key working, and M a way to try again', async () => {
+    const beni = setUp({
+      wakeWord: { failure: 'the model could not run' },
+      questions: ['Bonjour.'],
+    });
+    await beni.conversation.start();
+    beni.hear(makeFrame(1));
+    await settle();
+
+    await askAQuestion(beni);
+    await beni.conversation.muteOrUnmute();
+
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'stop', 'start']);
+    expect(beni.wakeDetected.waits).toBe(2);
+    expect(phasesOf(beni).at(-1)).toBe('waiting');
+  });
+
+  it('still mutes hands-free listening when showing the problem throws, as no display should', async () => {
+    const beni = setUp({
+      wakeWord: { failure: 'the model could not run' },
+      displayFailure: new Error('the terminal is gone'),
+    });
+    await beni.conversation.start();
+
+    beni.hear(makeFrame(1));
+    await settle();
+
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(logsOf(beni, 'wake_listening_failed')).toEqual([
+      {
+        level: 'error',
+        event: 'wake_listening_failed',
+        fields: { message: 'the terminal is gone' },
+      },
+    ]);
+  });
+});
+
+describe('a microphone that cannot stay open', () => {
+  it('shows why, mutes hands-free listening and leaves Beni idle, when it cannot start', async () => {
+    const beni = setUp({ wakeWord: {}, microphoneError: 'the microphone sent no audio' });
+
+    await beni.conversation.start();
+
+    expect(beni.shown).toEqual([
+      { type: 'phase', phase: 'opening' },
+      { type: 'problem', stage: 'recording', message: 'the microphone sent no audio' },
+      { type: 'hands-free', muted: true },
+      { type: 'phase', phase: 'idle' },
+    ]);
+    expect(beni.microphone).toEqual(['start']);
+  });
+
+  it('shows why, mutes hands-free listening and leaves Beni idle, when it stops by itself while Beni waits', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await beni.conversation.start();
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    await settle();
+
+    expect(beni.shown.slice(-3)).toEqual([
+      { type: 'problem', stage: 'recording', message: 'the capture stopped: ffmpeg exited' },
+      { type: 'hands-free', muted: true },
+      { type: 'phase', phase: 'idle' },
+    ]);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('drops the question that was asked in it, when it stops by itself', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await wakeBeni(beni);
+    beni.hear(SPEECH);
+    await settle();
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    await settle();
+
+    expect(beni.transcribed).toEqual([]);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'idle']);
+    expect(logsOf(beni, 'question_ended')).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'failed', listeningMs: 0 } },
+    ]);
+  });
+
+  it('lets the turn that it stops under go on, and leaves Beni idle at its end', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      transcriptionGate: transcription.promise,
+      questions: ['Bonjour.'],
+    });
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'recording', message: 'the capture stopped: ffmpeg exited' },
+    ]);
+  });
+
+  it('is logged, and not thrown to the recorder, when showing why throws, as no display should', async () => {
+    const beni = setUp({ wakeWord: {}, displayFailure: new Error('the terminal is gone') });
+    await beni.conversation.start();
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    await settle();
+
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(logsOf(beni, 'capture_loss_failed')).toEqual([
+      {
+        level: 'error',
+        event: 'capture_loss_failed',
+        fields: { message: 'the terminal is gone' },
+      },
+    ]);
+  });
+});
+
+describe('shutting down in hands-free listening', () => {
+  it('lets go of the microphone that stays open, once', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await beni.conversation.start();
+
+    await beni.conversation.shutdown();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('drops the question that was being asked in it, unheard', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await wakeBeni(beni);
+    beni.hear(SPEECH);
+
+    await beni.conversation.shutdown();
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.transcribed).toEqual([]);
+  });
+
+  it('lets go of the microphone as soon as it has opened, when it was still opening', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, microphoneGate: opening.promise });
+
+    const starting = beni.conversation.start();
+    await beni.conversation.shutdown();
+    opening.resolve(undefined);
+    await starting;
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(phasesOf(beni)).toEqual(['opening']);
   });
 });

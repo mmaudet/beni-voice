@@ -2,10 +2,16 @@ import type { AudioFrame } from '../audio/frames.ts';
 import type { SessionLanguage } from './language.ts';
 import type { SourceName } from './sources.ts';
 
-export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+/**
+ * What Beni does: at rest it is idle, or it waits for its wake word while hands-free listening is
+ * on; opening is the microphone starting, either to wait or to listen to a question.
+ */
+export type Phase =
+  'idle' | 'opening' | 'waiting' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
 export type Stage =
   | 'recording'
+  | 'wake word detection'
   | 'voice detection'
   | 'transcription'
   | 'thinking'
@@ -62,6 +68,11 @@ export type TurnEvent =
   | { readonly type: 'answer'; readonly text: string }
   /** The presenter stopped the turn with the talk key. */
   | { readonly type: 'stopped' }
+  /**
+   * Hands-free listening was muted, or turned back on, which the presenter does with a key, or
+   * which a failure of the microphone or of the wake word detector does.
+   */
+  | { readonly type: 'hands-free'; readonly muted: boolean }
   | { readonly type: 'timings'; readonly timings: TurnTimings }
   | { readonly type: 'problem'; readonly stage: Stage; readonly message: string };
 
@@ -95,13 +106,20 @@ export type RecorderStart =
  */
 export type FrameListener = (frame: AudioFrame) => void;
 
+/**
+ * Told, once, that the capture stopped on its own, with why, as when the microphone is unplugged or
+ * the process that captures it dies. Telling cannot fail the capture, so there is nothing to return.
+ */
+export type LossListener = (reason: string) => void;
+
 export interface Recorder {
   /**
    * Starts capturing the microphone, and resolves once audio is flowing: the listener has been told
    * of the first frame by then. It goes on being told of each frame, whole and in order, until the
-   * recording ends.
+   * recording ends. A capture that stops on its own while it is recording tells the loss listener,
+   * if given, which a capture that a stop or a discard ended never does.
    */
-  start(onFrame: FrameListener): Promise<RecorderStart>;
+  start(onFrame: FrameListener, onLost?: LossListener): Promise<RecorderStart>;
 }
 
 /** What a frame of the microphone's audio holds, as the voice detector hears it. */
@@ -125,6 +143,29 @@ export interface VoiceDetection {
    * The frames come in order, one at a time: the next is given once this verdict has come.
    */
   detect(frame: AudioFrame): Promise<VoiceReading>;
+}
+
+/** The wake word detector's verdict on a frame, or why it could not give one. */
+export type WakeWordReading =
+  { readonly ok: true; readonly woke: boolean } | { readonly ok: false; readonly error: string };
+
+/** Hears the phrase that wakes Beni, "Hé Beni", in the frames of the microphone. */
+export interface WakeWordDetector {
+  /**
+   * Starts a new detection, which knows nothing of the audio before it. A detector runs one
+   * detection at a time: starting one ends the detection before it.
+   */
+  start(): WakeWordDetection;
+}
+
+/** The detection of one stretch of the microphone's audio. */
+export interface WakeWordDetection {
+  /**
+   * Tells whether the phrase has just ended in the frames so far, the given one included. The
+   * frames come in order, one at a time: the next is given once this verdict has come. A phrase
+   * is heard once: the detection hears no other in the 2 s that follow.
+   */
+  detect(frame: AudioFrame): Promise<WakeWordReading>;
 }
 
 export type RecordingStop = { readonly ok: true } | { readonly ok: false; readonly error: string };
@@ -363,7 +404,7 @@ export type BodyCommandResult =
 export type SpeechSwayReading =
   { readonly ok: true; readonly enabled: boolean } | { readonly ok: false; readonly error: string };
 
-export type LedColor = 'blue' | 'amber';
+export type LedColor = 'blue' | 'amber' | 'soft-white';
 
 /** What the robot's LEDs show: a color, the daemon's own animations, or nothing. */
 export type LedState = LedColor | 'released' | 'off';

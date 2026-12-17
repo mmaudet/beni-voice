@@ -21,6 +21,7 @@ import type {
   PlayingAudio,
   Recorder,
   Recording,
+  RecordingStop,
   RobotBody,
   Speaker,
   Stage,
@@ -33,6 +34,7 @@ import type {
   TurnTimings,
   VoiceDetector,
   VoiceProvider,
+  WakeWordDetector,
 } from './ports.ts';
 import {
   type QuestionEnd,
@@ -42,12 +44,18 @@ import {
 import { SOURCES, type SourceName } from './sources.ts';
 import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
+import { WakeListening } from './wake-listening.ts';
 
 export interface ConversationPorts {
   readonly clock: Clock;
   readonly recorder: Recorder;
   /** Tells speech from silence in the question, so that it ends when the presenter stops. */
   readonly voiceDetector: VoiceDetector;
+  /**
+   * Hears the wake word, which has Beni listen without a press of the talk key. Without one, Beni
+   * only listens when the talk key says so, and is idle at rest.
+   */
+  readonly wakeWord?: WakeWordDetector;
   readonly transcriber: Transcriber;
   readonly brain: Brain;
   /** The voice provider chain, tried in order. */
@@ -69,14 +77,22 @@ export interface ConversationSettings {
 
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   idle: ['opening'],
-  opening: ['listening', 'idle'],
+  // The microphone opens either for a question, or to wait for the wake word.
+  opening: ['listening', 'waiting', 'idle'],
+  waiting: ['listening', 'idle'],
   // A question that nobody speaks is given up, with no turn.
-  listening: ['transcribing', 'idle'],
-  // A turn that the presenter stops goes back to idle from wherever it is.
-  transcribing: ['thinking', 'speaking', 'idle'],
-  thinking: ['speaking', 'idle'],
-  speaking: ['idle'],
+  listening: ['transcribing', 'waiting', 'idle'],
+  // A turn that the presenter stops goes back to rest from wherever it is, as does one that ends.
+  transcribing: ['thinking', 'speaking', 'waiting', 'idle'],
+  thinking: ['speaking', 'waiting', 'idle'],
+  speaking: ['waiting', 'idle'],
 };
+
+/** Why hands-free listening stopped: the presenter muted it, or a failure of what it needs did. */
+type HandsFreeStop = 'muted' | 'failed';
+
+/** Whether hands-free listening is on, and if not, why it stopped. */
+type HandsFreeState = 'on' | HandsFreeStop;
 
 interface Heard {
   readonly text: string;
@@ -84,14 +100,31 @@ interface Heard {
 }
 
 /**
- * The question being asked: the recording that captures the microphone, and the frames that it has
- * handed out so far, which are the question's audio from the start of the question to its end.
+ * The microphone that a question is asked in: one that opened for the question alone, which the
+ * question's end stops, or the open one, which stays open for the wake word and is not the
+ * question's to stop.
+ */
+type QuestionMicrophone =
+  { readonly kind: 'own'; readonly recording: Recording } | { readonly kind: 'open' };
+
+const OPEN_MICROPHONE: QuestionMicrophone = { kind: 'open' };
+
+/**
+ * The question being asked: the microphone that it is asked in, and the frames that the microphone
+ * has handed out so far, which are the question's audio from the start of the question to its end.
  */
 interface QuestionAudio {
-  readonly recording: Recording;
+  readonly microphone: QuestionMicrophone;
   readonly frames: AudioFrame[];
   /** Listens for the end of the question in the frames; closed once the question has ended. */
   readonly listening: QuestionListening;
+}
+
+/** Lets go of the microphone that opened for the question alone, if it has one. */
+async function discardTheOwnMicrophone(questionAudio: QuestionAudio | null): Promise<void> {
+  if (questionAudio?.microphone.kind === 'own') {
+    await questionAudio.microphone.recording.discard();
+  }
 }
 
 /** How a turn went, for the logs. */
@@ -182,13 +215,15 @@ function isHeard(attempt: SynthesisAttempt): boolean {
 }
 
 /**
- * The robot's LEDs in each phase: blue while listening, amber from the end of the question until
- * Beni speaks, off at idle. While Beni speaks they are released to the daemon, once the sway
- * guard lets Beni speak; null leaves them as they are.
+ * The robot's LEDs in each phase: a soft white while Beni waits for its wake word, blue while it
+ * listens, amber from the end of the question until Beni speaks, off at idle. While Beni speaks
+ * they are released to the daemon, once the sway guard lets Beni speak; null leaves them as they
+ * are.
  */
 const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   idle: 'off',
   opening: null,
+  waiting: 'soft-white',
   listening: 'blue',
   transcribing: 'amber',
   thinking: null,
@@ -262,7 +297,21 @@ type Acknowledged =
 export class Conversation {
   readonly #ports: ConversationPorts;
   readonly #settings: ConversationSettings;
+  /** Hears the wake word, when Beni has a detector for it. */
+  readonly #wakeWord: WakeWordDetector | null;
   #phase: Phase = 'idle';
+  /**
+   * Hands-free listening is on from the start, as long as Beni has a detector for the wake word,
+   * until the presenter mutes it or the wake word detector or the microphone fails.
+   */
+  #handsFree: HandsFreeState = 'on';
+  /**
+   * The microphone that stays open while hands-free listening is on: Beni waits for the wake word
+   * in it, listens to the question that follows in it, and lets it go on through the turn.
+   */
+  #openMicrophone: Recording | null = null;
+  /** Hears the wake word in the frames of the open microphone while Beni waits for it. */
+  #wakeListening: WakeListening | null = null;
   /** The question being asked, while the presenter speaks. */
   #questionAudio: QuestionAudio | null = null;
   #listeningSince = 0;
@@ -287,12 +336,29 @@ export class Conversation {
   constructor(ports: ConversationPorts, settings: ConversationSettings) {
     this.#ports = ports;
     this.#settings = settings;
+    this.#wakeWord = ports.wakeWord ?? null;
   }
 
   /**
-   * The presenter pressed the talk key: start listening when idle, end the question and answer it
-   * when listening, or stop the turn once the question has ended. Outcomes are shown on the
+   * Begins the session at rest, which the display shows: Beni waits for its wake word when it has
+   * a detector for it, which opens the microphone, and is idle otherwise. Outcomes are shown on the
    * display, so there is nothing to return.
+   */
+  async start(): Promise<void> {
+    if (this.#closed) {
+      return;
+    }
+    if (this.#wakeWord === null) {
+      this.#show({ type: 'phase', phase: 'idle' });
+      return;
+    }
+    await this.#startWaiting(this.#wakeWord);
+  }
+
+  /**
+   * The presenter pressed the talk key: start listening when idle or waiting for the wake word, end
+   * the question and answer it when listening, or stop the turn once the question has ended.
+   * Outcomes are shown on the display, so there is nothing to return.
    */
   async pushToTalk(): Promise<void> {
     if (this.#closed) {
@@ -301,6 +367,9 @@ export class Conversation {
     switch (this.#phase) {
       case 'idle':
         await this.#startListening();
+        return;
+      case 'waiting':
+        this.#startListeningInTheOpenMicrophone();
         return;
       case 'listening':
         this.#turnUnderWay = this.#answerTheQuestion('enter');
@@ -313,6 +382,30 @@ export class Conversation {
         return;
       case 'opening':
         return;
+    }
+  }
+
+  /**
+   * The presenter pressed the mute key: hands-free listening is muted, which closes the microphone
+   * and leaves Beni idle, or turned back on, which has Beni wait for the wake word again. Without a
+   * detector for the wake word there is no hands-free listening, so the key does nothing. A turn
+   * under way goes on either way, and the talk key keeps all its roles.
+   */
+  async muteOrUnmute(): Promise<void> {
+    if (this.#closed || this.#wakeWord === null) {
+      return;
+    }
+    if (this.#handsFree === 'on') {
+      this.#ports.logger.info('hands_free', { state: 'muted' });
+      await this.#stopHandsFree('muted');
+      return;
+    }
+    this.#handsFree = 'on';
+    this.#ports.logger.info('hands_free', { state: 'on' });
+    this.#show({ type: 'hands-free', muted: false });
+    // During a turn, Beni waits for the wake word once the turn ends.
+    if (this.#phase === 'idle') {
+      await this.#startWaiting(this.#wakeWord);
     }
   }
 
@@ -376,7 +469,11 @@ export class Conversation {
     this.#closed = true;
     this.#quitDuring = this.#phase;
     this.#turn.cancellation.abort();
-    await this.#takeTheQuestion()?.recording.discard();
+    const openMicrophone = this.#takeTheOpenMicrophone();
+    await Promise.all([
+      discardTheOwnMicrophone(this.#takeTheQuestion()),
+      openMicrophone?.discard(),
+    ]);
     if (this.#ports.output.kind === 'robot') {
       this.#showOnTheLedsAndForget(this.#ports.output.body, 'off');
       await this.#ledChanges;
@@ -479,13 +576,200 @@ export class Conversation {
       await started.recording.discard();
       return;
     }
-    listening = this.#listenForTheEnd(frames);
-    this.#questionAudio = { recording: started.recording, frames, listening };
+    listening = this.#beginTheQuestion({ kind: 'own', recording: started.recording }, frames);
+  }
+
+  /**
+   * The question begins, with the frames that its audio holds already: the voice detector hears
+   * them, and each frame to come, so that the question ends when the presenter stops speaking.
+   * Beni starts keeping what it reads slowly warm, as the answer will need it.
+   */
+  #beginTheQuestion(microphone: QuestionMicrophone, frames: AudioFrame[]): QuestionListening {
+    const listening = this.#listenForTheEnd(frames);
+    this.#questionAudio = { microphone, frames, listening };
     this.#listeningSince = this.#ports.clock.now();
     this.#keepTranscriptionWarmAndForget();
     this.#keepVoicesWarmAndForget();
     this.#keepTheBrainWarmAndForget();
     this.#enter('listening');
+    return listening;
+  }
+
+  /**
+   * Opens the microphone, which then stays open, and waits for the wake word in what it hears,
+   * from its first frame on, as the recorder hands it out before it says that audio flows.
+   */
+  async #startWaiting(wakeWord: WakeWordDetector): Promise<void> {
+    this.#enter('opening');
+    this.#wakeListening = this.#listenForTheWakeWord(wakeWord);
+    const started = await this.#ports.recorder.start(
+      (frame) => {
+        this.#hearTheOpenMicrophone(frame);
+      },
+      (reason) => {
+        this.#loseTheOpenMicrophone(reason);
+      },
+    );
+    if (!started.ok) {
+      this.#showProblem('recording', started.error);
+      await this.#stopHandsFree('failed');
+      this.#enter('idle');
+      return;
+    }
+    // Hands-free listening may have been muted, or have failed, while the microphone opened.
+    if (this.#closed || this.#handsFree !== 'on') {
+      await started.recording.discard();
+      if (!this.#closed && this.#phase === 'opening') {
+        this.#enter('idle');
+      }
+      return;
+    }
+    this.#openMicrophone = started.recording;
+    // The phrase may have been heard already, if its audio came with the first frames. Whoever
+    // listened for it may have stopped, if hands-free listening was muted and turned on again.
+    if (this.#phase === 'opening') {
+      this.#wakeListening ??= this.#listenForTheWakeWord(wakeWord);
+      this.#enter('waiting');
+    }
+  }
+
+  #listenForTheWakeWord(wakeWord: WakeWordDetector): WakeListening {
+    return new WakeListening({
+      detection: wakeWord.start(),
+      logger: this.#ports.logger,
+      onWake: (laterFrames) => {
+        this.#wakeUp(laterFrames);
+      },
+      onFailure: (message) => {
+        this.#stopHandsFreeForAProblem('wake word detection', message);
+      },
+    });
+  }
+
+  /** Hands a frame of the open microphone to what listens to it: the question, or the wake word. */
+  #hearTheOpenMicrophone(frame: AudioFrame): void {
+    const questionAudio = this.#questionAudio;
+    if (questionAudio === null) {
+      this.#wakeListening?.hearAndForget(frame);
+      return;
+    }
+    questionAudio.frames.push(frame);
+    questionAudio.listening.hearAndForget(frame);
+  }
+
+  /**
+   * The wake word was heard: the question begins, in the microphone that is open, with the frames
+   * that came after the phrase, never with the phrase or what came before it, which are dropped.
+   * The log tells that Beni woke, and when, as the log's lines are dated, and no more.
+   */
+  #wakeUp(laterFrames: readonly AudioFrame[]): void {
+    this.#wakeListening = null;
+    this.#ports.logger.info('wake_word');
+    this.#beginTheQuestion(OPEN_MICROPHONE, [...laterFrames]);
+  }
+
+  /** The presenter pressed the talk key while Beni waited: the question begins now. */
+  #startListeningInTheOpenMicrophone(): void {
+    this.#wakeListening?.close();
+    this.#wakeListening = null;
+    this.#beginTheQuestion(OPEN_MICROPHONE, []);
+  }
+
+  /**
+   * The microphone that stays open stopped by itself, as when it is unplugged. Nobody is there to
+   * be told of a failure, which the recorder could not answer for, so it is logged here.
+   */
+  #loseTheOpenMicrophone(reason: string): void {
+    try {
+      this.#stopHandsFreeForAProblem('recording', reason);
+    } catch (error: unknown) {
+      makeFailureLogger(this.#ports.logger, 'capture_loss_failed')(error);
+    }
+  }
+
+  /**
+   * A wake word detector that cannot tell is not asked again, and a microphone that stopped cannot
+   * be listened to, so Beni would wait for a wake word that it cannot hear: the presenter is told,
+   * and hands-free listening stops, which leaves the talk key. It stops whatever the display does
+   * with the problem, which no display should fail to show. The problem is shown even when the
+   * presenter stopped the turn last under way, which a stop must not hide: only the quit does.
+   */
+  #stopHandsFreeForAProblem(stage: Stage, message: string): void {
+    if (this.#closed) {
+      return;
+    }
+    try {
+      this.#showProblem(stage, message);
+    } finally {
+      this.#stopHandsFreeAndForget('failed');
+    }
+  }
+
+  /** There is no caller to tell of a failure, so it is logged here. */
+  #stopHandsFreeAndForget(why: HandsFreeStop): void {
+    this.#stopHandsFree(why).catch(makeFailureLogger(this.#ports.logger, 'hands_free_stop_failed'));
+  }
+
+  /**
+   * Hands-free listening stops, which the presenter asked for or a failure forced: nothing waits
+   * for the wake word any more, and the microphone that stayed open is let go of, with the question
+   * that was being asked in it, if any, as it cannot go on. The presenter is told, and Beni is
+   * idle, where the talk key starts listening and the mute key turns hands-free listening back on.
+   * A turn under way goes on, and rests in idle. The microphone is closed when this returns.
+   */
+  async #stopHandsFree(why: HandsFreeStop): Promise<void> {
+    this.#handsFree = why;
+    const openMicrophone = this.#takeTheOpenMicrophone();
+    const droppedTheQuestion = this.#dropTheQuestionInTheOpenMicrophone(why);
+    this.#show({ type: 'hands-free', muted: true });
+    if (this.#phase === 'waiting' || droppedTheQuestion) {
+      this.#enter('idle');
+    }
+    await openMicrophone?.discard();
+  }
+
+  /**
+   * The microphone that stays open, if it is open, which the caller then lets go of. Nothing waits
+   * for the wake word in it any more.
+   */
+  #takeTheOpenMicrophone(): Recording | null {
+    const openMicrophone = this.#openMicrophone;
+    this.#openMicrophone = null;
+    this.#wakeListening?.close();
+    this.#wakeListening = null;
+    return openMicrophone;
+  }
+
+  /**
+   * A question asked in the open microphone ends with it: it is dropped, with the audio that it
+   * holds, unheard. Whether there was one is returned.
+   */
+  #dropTheQuestionInTheOpenMicrophone(why: HandsFreeStop): boolean {
+    const questionAudio = this.#questionAudio;
+    // A question asked in a microphone of its own stays open to its end.
+    if (questionAudio === null || questionAudio.microphone.kind === 'own') {
+      return false;
+    }
+    this.#takeTheQuestion();
+    this.#logTheEndOfTheQuestion(why, this.#ports.clock.now());
+    return true;
+  }
+
+  /**
+   * Back at rest, once a question is given up or a turn is over: Beni waits for the wake word in
+   * the microphone that is still open, or else is idle, where the talk key starts listening, and
+   * waits for the wake word only if hands-free listening was turned on again meanwhile.
+   */
+  async #returnToRest(): Promise<void> {
+    if (this.#openMicrophone !== null && this.#wakeWord !== null) {
+      this.#wakeListening = this.#listenForTheWakeWord(this.#wakeWord);
+      this.#enter('waiting');
+      return;
+    }
+    this.#enter('idle');
+    if (this.#wakeWord !== null && this.#handsFree === 'on' && !this.#closed) {
+      await this.#startWaiting(this.#wakeWord);
+    }
   }
 
   /**
@@ -545,10 +829,10 @@ export class Conversation {
     }
     this.#logTheEndOfTheQuestion('no-speech', this.#ports.clock.now());
     try {
-      await questionAudio.recording.discard();
+      await discardTheOwnMicrophone(questionAudio);
     } finally {
       if (!this.#closed) {
-        this.#enter('idle');
+        await this.#returnToRest();
       }
     }
   }
@@ -643,7 +927,7 @@ export class Conversation {
   }
 
   /** Never the audio, nor what was said: only how the question ended, and how long it lasted. */
-  #logTheEndOfTheQuestion(how: QuestionEnd, endedAt: number): void {
+  #logTheEndOfTheQuestion(how: QuestionEnd | HandsFreeStop, endedAt: number): void {
     this.#ports.logger.info('question_ended', {
       how,
       listeningMs: computeDurationMs(this.#listeningSince, endedAt),
@@ -742,7 +1026,7 @@ export class Conversation {
       leftOutCharacters: thought.leftOut?.characters ?? null,
       leftOutSentences: thought.leftOut?.sentences ?? null,
     });
-    this.#enter('idle');
+    await this.#returnToRest();
   }
 
   /**
@@ -767,7 +1051,7 @@ export class Conversation {
     await speechCancel;
     this.#show({ type: 'stopped' });
     this.#ports.logger.info('turn_stopped', { during: stoppedDuring });
-    this.#enter('idle');
+    await this.#returnToRest();
   }
 
   /** Asks the brain; when it cannot answer, Beni apologizes and the turn goes on. */
@@ -910,8 +1194,10 @@ export class Conversation {
   }
 
   /** Returns what Beni heard, empty when the question could not be transcribed. */
-  async #transcribe({ recording, frames }: QuestionAudio): Promise<Heard> {
-    const stopped = await recording.stop();
+  async #transcribe({ microphone, frames }: QuestionAudio): Promise<Heard> {
+    // The open microphone goes on, and the question's frames are all that it handed out.
+    const stopped: RecordingStop =
+      microphone.kind === 'own' ? await microphone.recording.stop() : { ok: true };
     if (!stopped.ok) {
       this.#reportProblem('recording', stopped.error);
       return { text: '', transcriptionMs: null };

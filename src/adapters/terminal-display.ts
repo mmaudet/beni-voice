@@ -12,6 +12,7 @@ import type {
 const PHASE_LINES: Readonly<Record<Phase, string>> = {
   idle: 'Press Enter to talk to Beni, Ctrl-C to quit.',
   opening: 'Opening the microphone…',
+  waiting: 'Waiting for "Hé Beni". Press Enter to talk instead, M to mute, Ctrl-C to quit.',
   listening: 'Listening. Stop speaking, or press Enter, when you are done.',
   transcribing: 'Transcribing…',
   thinking: 'Thinking…',
@@ -20,6 +21,7 @@ const PHASE_LINES: Readonly<Record<Phase, string>> = {
 
 const STAGE_NAMES: Readonly<Record<Stage, string>> = {
   recording: 'recording',
+  'wake word detection': 'wake word detection',
   'voice detection': 'voice detection',
   transcription: 'transcription',
   thinking: 'the language model',
@@ -48,6 +50,10 @@ function renderEvent(event: TurnEvent): string {
       return `Beni: ${event.text}`;
     case 'stopped':
       return 'Stopped.';
+    case 'hands-free':
+      return event.muted
+        ? 'Hands-free listening is muted. Press M to turn it back on.'
+        : 'Hands-free listening is on.';
     case 'timings':
       return renderTimings(event.timings);
     case 'problem':
