@@ -84,6 +84,11 @@ export interface Config {
   readonly tools: ToolSettings;
   readonly history: HistorySettings;
   readonly question: QuestionSettings;
+  /**
+   * Whether Beni listens for its wake word, "Hé Beni", as well as for the talk key. When it is off,
+   * the microphone opens only for a question asked with the talk key.
+   */
+  readonly handsFree: boolean;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -122,8 +127,8 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * BENI_PHONON_URL, BENI_PHONON_VOICE_FR, BENI_GRADIUM_URL, BENI_GRADIUM_VOICE_FR,
  * BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_QUESTION_SILENCE_MS,
- * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT
- * and BENI_LOG_LEVEL.
+ * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_HANDS_FREE, BENI_OUTPUT,
+ * BENI_DAEMON_URL, BENI_TTS_PORT and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -155,6 +160,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const tools = parseTools(file, setting);
   const history = parseHistory(file, setting);
   const question = parseQuestion(file, setting);
+  const handsFree = parseSwitch(setting('BENI_HANDS_FREE', 'handsFree', file.handsFree));
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
@@ -168,6 +174,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !tools.ok ||
     !history.ok ||
     !question.ok ||
+    !handsFree.ok ||
     !output.ok ||
     !logLevel.ok
   ) {
@@ -182,6 +189,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...(tools.ok ? [] : tools.errors),
       ...(history.ok ? [] : history.errors),
       ...(question.ok ? [] : question.errors),
+      ...listRejection(handsFree),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -199,6 +207,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       tools: tools.value,
       history: history.value,
       question: question.value,
+      handsFree: handsFree.value === 'on',
       output: output.value,
       logLevel: logLevel.value,
     },
@@ -442,6 +451,14 @@ function parseOutput(
     ok: true,
     value: { kind: 'robot', daemonUrl: daemonUrl.value, ttsPort: ttsPort.value },
   };
+}
+
+/** A setting that is on or off, as the file and the environment both write it: "on" or "off". */
+function parseSwitch(setting: Setting): Parsed<'on' | 'off'> {
+  if (setting.value !== 'on' && setting.value !== 'off') {
+    return makeRejection(setting, '"on" or "off"');
+  }
+  return { ok: true, value: setting.value };
 }
 
 function parseOutputKind(setting: Setting): Parsed<OutputKind> {
