@@ -61,6 +61,11 @@ export type SourceLaunch =
       readonly args: readonly string[];
       /** The arguments of the same command that open the session its server uses, for a hint. */
       readonly loginArgs: readonly string[];
+      /**
+       * The arguments of the same command that print the environment of its server, with the
+       * addresses of the account's services and no secret, for the self-test's probes.
+       */
+      readonly printEnvArgs: readonly string[];
     }
   | {
       /** A server of beni-voice's own, run over stdio by the Node that runs beni-voice. */
@@ -144,6 +149,7 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
       command: TWAKE_LAUNCHER,
       args: ['run', 'dav', '--agent', TWAKE_AGENT],
       loginArgs: ['login'],
+      printEnvArgs: ['status', '--print-env', 'dav', '--agent', TWAKE_AGENT],
     },
     tools: [
       'get_todays_schedule',
@@ -183,6 +189,7 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
       command: TWAKE_LAUNCHER,
       args: ['run', 'mail', '--agent', TWAKE_AGENT],
       loginArgs: ['login'],
+      printEnvArgs: ['status', '--print-env', 'mail', '--agent', TWAKE_AGENT],
     },
     tools: ['search_emails', 'get_email', 'get_thread', 'get_thread_emails', 'list_mailboxes'],
     acknowledgements: { fr: 'Je regarde vos mails.', en: 'Let me check your mail.' },
@@ -216,6 +223,7 @@ export const SOURCES: Readonly<Record<SourceName, Source>> = {
       command: TWAKE_LAUNCHER,
       args: ['run', 'chat', '--agent', TWAKE_AGENT],
       loginArgs: ['login', '--chat', '--agent', TWAKE_AGENT],
+      printEnvArgs: ['status', '--print-env', 'chat', '--agent', TWAKE_AGENT],
     },
     tools: [
       'get_mentions',

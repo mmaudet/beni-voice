@@ -79,6 +79,7 @@ beni-voice is licensed under the [Apache License 2.0](LICENSE). The models, voic
   - `src/adapters/` connects the ports to ffmpeg, Silero VAD, the wake word model, the transcription service, the language model's API, the MCP servers of Twake, the Keychain, Phonon, Gradium, `say`, ffplay, the robot's daemon and the terminal.
   - `src/servers/` is the code of the MCP servers that beni-voice runs itself, for the sources that no existing server covers, what they share to start, to serve read-only tools over stdio with the MCP SDK, to read their settings from the environment and to read a service's JSON, and the weather and web servers (see [Weather](#weather) and [Web](#web)).
   - `src/build-places.ts` rebuilds the weather's list of places, as `npm run places` (see [Places](#places)).
+  - `src/selftest/` is the code of the probes that the self-test runs beside the end-to-end tests, as `npm run probes`: it finds the services that they call, probes them every 5 s with the Mac's load, logs the rounds and reports the outages (see [The probes of the self-test](#the-probes-of-the-self-test)).
 - `data/places.tsv`: the list of places that the weather finds a place in, built from GeoNames and committed (see [Places](#places)).
 - `beni-voice.config.json`: the assistant's non-secret settings.
 - `transcription/`: the local speech-to-text service, in Python.
@@ -266,6 +267,58 @@ npm run e2e
 They take about three minutes, and the robot tests need the daemon built (see [Robot output](#robot-output)). ffplay plays to a silent audio driver during these tests, so nothing is heard. A missing microphone permission is not covered, as a test cannot revoke it, and neither is a real terminal: the tests drive beni-voice through a pipe, where Enter is a line and Ctrl-C a SIGINT sent to the process.
 
 GitHub Actions runs `npm run check` on each pull request to main and each push to main, on a macOS runner with Node 22 and no secret (`.github/workflows/ci.yml`): it installs the dependencies with `npm ci`, fetches Silero VAD's model with `npm run vad-model`, then runs the check, so that each pull request shows its result. The runner is a Mac because the unit tests use `say` and the Keychain's `security` command. Where Thomas or Samantha is not installed, the unit tests that need speech from `say` are skipped, and the output says which voices are missing. The end-to-end tests and the [self-test](#self-test) stay local: they need the microphone, the keys in the Keychain, Docker, the transcription service and the Twake account, which a runner does not have. The Python checks of `transcription/` and `wake-word/` stay local too (see [Transcription service](#transcription-service) and [Wake word model](#wake-word-model)).
+
+#### The probes of the self-test
+
+While the end-to-end tests run, the [self-test](#self-test) probes the services that they call and samples the Mac's load, so that a failure that the network or the load caused can be told from one that the code did: on 2026-12-17, five self-tests in a row failed 6 to 18 of these tests through no fault of the branch under test.
+
+A round probes each service once, all at the same moment, and one starts every 5 s, from just before the end-to-end tests to just after them: the self-test's other checks are not covered. A probe is a GET request with no key, no account name and nothing of the presenter's data. It follows no redirect and reads no body, and the only header that it sets is the User-Agent that the app sends MET Norway, which only the probe of MET Norway sets. A service is down when it gives no answer within 5 s or a status of 500 or more. Any other status, a 401 included, means that the service is there, which is all that a probe without a key can tell. The services are these, each with the name that heads its column in the report:
+
+- `llm`: the language model's gateway, at the `llm.baseUrl` of the config, asked for its list of models;
+- `calendar`, `mail` and `chat`: Twake Calendar, Mail and Chat, at the addresses that mcp-twake-ai gives them, the chat's asked for the versions that its homeserver speaks;
+- `weather`: MET Norway, at the root of the address that the weather server calls;
+- `web`: Staan, at the root of the address that the web server calls;
+- `gradium`: Gradium, at the root of the `voices.gradium.url` of the config.
+
+MET Norway, Staan and Gradium are asked at the root of their hosts, not at the route that a forecast, a search or a voice uses, so a probe asks none of them for any of these. That should spend none of their quota, as no provider is asked for anything, but it is an expectation that nobody has measured. The probe of MET Norway sends the User-Agent that the weather server sends it, `beni-voice/0.1.0 https://github.com/mmaudet/beni-voice`: the name and the version of the app and the address of its public repository, with no email, as MET Norway refuses a request that does not say who sends it. The code of beni-voice sets a User-Agent in no other call to these services, and the six other probes set none: they send what Node sends by default, so the probes show the address of the repository to MET Norway alone.
+
+The addresses of Twake are not in the config. The probes read each from `mcp-twake-ai status --print-env`, with the agent that beni-voice's own servers use, which prints the environment of the service's server from the launcher's settings file and reads no secret. Of what it prints, they keep the address of the service alone, `DAV_URL`, `JMAP_SESSION_URL` or `MATRIX_HOMESERVER_URL`, never the account's name or the command that gets its token, and they strip any credentials, query and fragment from it. What the launcher says on stderr and the text of a config error are never kept, as they name the instance and the path of a file: when the launcher fails, or the config cannot be read, the services that depend on it are left out and a `PROBES` line of the report says why in fixed words, such as `Twake Calendar is not probed: the launcher gave no address (exit code 2).`, while the other services are still probed. The launcher fails when it is not installed, cannot be started, does not answer in 15 s or gives no address for the service, and a config that cannot be read leaves out the language model's gateway and Gradium, whose addresses it holds.
+
+The report comes once the self-test's checks are over, before its verdict, and each of its lines that says something starts with the time at which it is printed, as the self-test's own lines do. It names the services and none of their hosts, so it can be pasted as it is. This one is made up:
+
+```text
+13:21:42 PROBES 7 rounds of 7 services, from 13:21:07 to 13:21:37, one every 5 s
+         time       load  llm      calendar  mail  chat  weather  web  gradium
+         13:21:07   9.21  401      401       401   200   200      404  404
+         13:21:12   9.84  401      401       401   200   200      404  404
+         13:21:17  14.37  timeout  401       401   200   200      404  404
+         13:21:22  22.10  timeout  401       401   200   200      404  ENOTFOUND
+         13:21:27  31.52  502      401       401   200   200      404  ENOTFOUND
+         13:21:32  27.40  401      401       401   200   200      404  404
+         13:21:37  24.08  401      timeout   401   200   200      404  404
+13:21:42 OUTAGE the language model's gateway: 3 probes failed from 13:21:17 to 13:21:27 (no answer in 5 s, HTTP 502), back at 13:21:32
+13:21:42 OUTAGE Gradium: 2 probes failed from 13:21:22 to 13:21:27 (ENOTFOUND), back at 13:21:32
+13:21:42 OUTAGE Twake Calendar: 1 probe failed at 13:21:37 (no answer in 5 s), still down at the last round
+13:21:42 LOAD of the Mac, as its 1-minute average: peak 31.52 at 13:21:27, mean 19.79 over 7 samples
+```
+
+- The first `PROBES` line gives the number of rounds and of services, the time of the first round and of the last, and the interval. A `PROBES` line for each service that was left out follows, and says why.
+- The lines under it, which have no time of their own before them, are the rounds, one line each: the time of the round, the Mac's 1-minute load at that time, and what each service gave. That is its status, `timeout` for no answer within 5 s, the code of the failure when there is one, such as `ENOTFOUND` for a name that does not resolve or `ECONNREFUSED` for a refused connection, `error` when Node gives none, or `-` for a service that the round did not probe. They are the probes' log: the self-test keeps them in its output, and deletes its own files on exit.
+- An `OUTAGE` line is a service that was down in rounds that follow each other. It gives the service, how many probes failed, the time of the first probe that failed and of the last one, or `at` a time for a single probe, why (`no answer in 5 s`, `HTTP` and a status, or the code of the failure), and when it answered again: `back at` the time of the first round that did, or `still down at the last round` when it had not answered again as the probes stopped. The service went down some time between the last probe that had answered and the first that failed, and was back some time between the last that failed and the round that `back at` gives. A service that went down twice has two lines, and the outage that began first comes first. When there is none, a `PROBES` line says so.
+- The `LOAD` line gives the peak of the Mac's 1-minute load average over the rounds, when it was sampled, and the mean. The average follows the load over a minute, so a peak was built up in the minute before the round that sampled it.
+
+To read a failed run, take the message of each failed test to the service that it comes from, then look for an outage of that service while the tests ran. On 2026-12-17, the failures that lined up with an outage said "Connection error" (the model's gateway), "fetch failed" (MET Norway that day, though any service that the app calls with `fetch` can give it, Gradium among them), `getaddrinfo ENOTFOUND` followed by Gradium's host, and "timed out" (a Twake server). A high load in the rounds around a failure may explain a missed timing, such as the transcription's 0.3 s, or a test that runs out of time. A failure with neither an outage nor a load to explain it is the one to look into first: rerun its file alone, once the load is down, to see whether it comes again.
+
+The probes explain a failure, they do not excuse it, and they do not clear the code or the network either. A probe every 5 s can miss an outage that is shorter than that, and an app can fail before the first probe of its service fails, so the times of an outage are approximate, and a report with no outage does not say that the network held. A service that answers its probe can still fail the call of a test: the probe asks one address without a key, and tells that the service is there, not that it works. Only the services above are probed.
+
+The self-test's exit status follows its checks alone, whatever the probes saw, and a probe that cannot start, a log that cannot be read or a report that cannot be printed changes nothing to it: a line says so and the self-test goes on. The probes stop by themselves when whoever started them is gone, so a self-test that is killed outright, and runs no cleanup, leaves none of them running. To probe beside `npm run e2e` run by hand, start the probes in another terminal, stop them with Ctrl-C when the tests end, and print what they saw; `--interval-ms` changes the 5 s:
+
+```sh
+npm run probes -- run /tmp/probes.jsonl
+npm run probes -- report /tmp/probes.jsonl
+```
+
+The unit tests of the probes run in `npm run check`, against fake HTTP servers, fake launchers and made-up logs. The addresses are found as above, and nothing of the launcher's output but the address of each service is kept, nor any text of a config error: a launcher that is not installed, cannot be started, exits, is stopped by a signal or does not answer in time each gets its fixed words, whatever it wrote on stderr. A probe sends a GET with no header of its own but, when its target has one, a User-Agent, follows no redirect, takes a 401, a 404 or a 429 for a service that is there, takes a 503 or no answer in time for one that is down, and gives up on a service that does not answer. The probes of a round start together, and the rounds start on time and stop when told, dropping the one that they cut short. A log reads back, also when its last line was cut short, and the report finds each outage, the first to begin first, with its reasons, when the service answered again and whether it is still down, and the peak and the mean of the load. The command runs as the self-test runs it, at a short interval, against seven fake servers and a fake launcher: its report names each service and none of their hosts, each server gets the route that is listed above and no key, and only MET Norway's gets the app's User-Agent, a launcher or a config that gives nothing leaves out what depends on it and the rest is probed, and the probes stop by themselves when what started them is killed outright, even before they found the services. It prints the report of a log, says that there is none when the file is missing or is not a log, and says how to use it when it is given anything else.
 
 ## Answers
 
@@ -796,5 +849,7 @@ It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with th
 - `scripts/phonon.sh` starts Phonon's server on port 18880, or on `BENI_SELFTEST_PHONON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
 - the assistant's end-to-end tests pass against it (`npm run e2e`, above), the robot ones against the mock daemon, the Twake ones against the live MCP servers of Twake Calendar, Mail and Chat, which must list each allowed tool, and the weather and web ones against MET Norway and Staan, the web ones being skipped without Staan's key (see [Staan key](#staan-key));
 - its log carries no transcript text.
+
+While the end-to-end tests run, it also probes the services that they call every 5 s, without a key, and samples the Mac's 1-minute load. At the end of its output, after the failed tests and before its verdict, it prints the rounds, each outage with its service, start and end, and the load's peak and mean. That is a report and not a check: the self-test's exit status follows its checks alone (see [The probes of the self-test](#the-probes-of-the-self-test)).
 
 The synthetic test audio goes to a temporary folder that the self-test deletes on exit.

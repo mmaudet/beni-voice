@@ -31,3 +31,17 @@ describe('the active sources of some servers', () => {
     expect(findActiveSources([])).toEqual([]);
   });
 });
+
+describe('the call that has the launcher print the environment of a Twake source', () => {
+  it('names the service and the agent that the call which runs its server names', () => {
+    const launches = Object.values(SOURCES).flatMap(({ launch }) =>
+      launch.kind === 'twake' ? [launch] : [],
+    );
+
+    expect(launches).toHaveLength(3);
+    for (const launch of launches) {
+      expect(launch.args[0]).toBe('run');
+      expect(launch.printEnvArgs).toEqual(['status', '--print-env', ...launch.args.slice(1)]);
+    }
+  });
+});
