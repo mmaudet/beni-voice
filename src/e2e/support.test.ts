@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
 import { encodeWav } from '../audio/wav.ts';
+import { fetchConfig } from '../config.ts';
 import type { Recorder, RecorderStart, RecordingStop } from '../conversation/ports.ts';
 import { joinPieces } from '../conversation/speech.ts';
 import {
+  fetchSayVoices,
   findLatePieces,
   hasInOrder,
   hasWholePhrase,
@@ -16,6 +18,7 @@ import {
   makeReplayRecorder,
   makeTestTempDir,
   parseLogRecords,
+  ROOT,
 } from './support.ts';
 
 /** Log lines as beni-voice writes them. */
@@ -361,5 +364,34 @@ describe('the replay recorder', () => {
 
   it('refuses a question that holds no samples', () => {
     expect(() => makeReplayRecorder([makeCountingWav(0, 16_000)])).toThrow(/holds no samples/);
+  });
+});
+
+describe('the say voices that the setup of the tests reads', () => {
+  it("are the config file's, whatever the environment sets of the other settings", async () => {
+    const file = await fetchConfig(join(ROOT, 'beni-voice.config.json'), {});
+
+    const voices = await fetchSayVoices({
+      BENI_SOURCES: 'no such source',
+      BENI_PHONON_URL: 'not a URL',
+      BENI_TRANSCRIPTION_URL: '',
+    });
+
+    expect(voices).toEqual(file.ok && file.config.voices.say);
+  });
+
+  it('are overridden by the environment, one for each language', async () => {
+    const voices = await fetchSayVoices({
+      BENI_SAY_VOICE_FR: 'Amélie',
+      BENI_SAY_VOICE_EN: 'Daniel',
+    });
+
+    expect(voices).toEqual({ fr: 'Amélie', en: 'Daniel' });
+  });
+
+  it('are refused, as the config refuses them, when a voice name is blank', async () => {
+    await expect(fetchSayVoices({ BENI_SAY_VOICE_FR: ' ' })).rejects.toThrow(
+      'BENI_SAY_VOICE_FR must be a voice name',
+    );
   });
 });
