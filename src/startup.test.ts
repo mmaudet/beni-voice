@@ -209,27 +209,7 @@ describe('what the startup warns of in the sources', () => {
     ]);
   });
 
-  it('names a source whose key could not be read, why, and how to add it, and logs the same', () => {
-    const reason =
-      'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.';
-    const item = { service: 'beni-voice', account: 'open-meteo.com' };
-    const servers = makeSourceServers({
-      failures: [[SOURCES.weather, { kind: 'key', item, reason }]],
-    });
-
-    expect(findSourceWarnings(servers)).toEqual([
-      {
-        line:
-          `Open-Meteo is off, as its key could not be read from the Keychain: ${reason} ` +
-          'Add it with this command, which prompts for the key: ' +
-          'security add-generic-password -U -s beni-voice -a open-meteo.com -w',
-        event: 'source_unavailable',
-        fields: { source: 'weather', reason },
-      },
-    ]);
-  });
-
-  it("names the web when Staan's key could not be read, and the command that adds it", () => {
+  it("names the web when Staan's key could not be read, why, and how to add it, and logs the same", () => {
     const reason =
       'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.';
     const item = { service: 'beni-voice', account: 'staan.ai' };
@@ -256,7 +236,7 @@ describe('what the startup warns of in the sources', () => {
     const [warning] = findSourceWarnings(servers);
 
     expect(warning?.line).toMatch(
-      /^Open-Meteo is off, as its MCP server did not start with .*weather-server\.ts: Connection closed\. It said: Cannot find module\.$/,
+      /^MET Norway is off, as its MCP server did not start with .*weather-server\.ts: Connection closed\. It said: Cannot find module\.$/,
     );
     expect(warning?.fields).toEqual({ source: 'weather', reason });
   });

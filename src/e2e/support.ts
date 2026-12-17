@@ -73,8 +73,8 @@ const QUESTION_SILENCE_MS = '5000';
  * end-to-end setup started, or that BENI_TRANSCRIPTION_URL and BENI_PHONON_URL named, and Phonon's
  * voice from the config file, whatever BENI_PHONON_VOICE_FR says, as the tests' server has none of
  * the presenter's own voices. The sources are those of Twake, whatever the config file and
- * BENI_SOURCES say: these tests read Twake, and need no key for the weather or the web, which have
- * tests of their own.
+ * BENI_SOURCES say: these tests read Twake, and neither ask MET Norway for the weather nor need the
+ * web's key, which have tests of their own.
  */
 function makeTestServiceEnv(): NodeJS.ProcessEnv {
   return {

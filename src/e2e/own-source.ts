@@ -24,12 +24,12 @@ import {
   textsOf,
 } from './support.ts';
 
-// What the end-to-end tests share of a source of beni-voice's own, whose server asks a service with
-// a key from the Keychain: the tests of the weather and of the web. The questions go to the
-// conversation as text, so that the tests check the real language model and the source, not the
-// transcription.
+// What the end-to-end tests share of a source of beni-voice's own, whose server asks a service on
+// the network: the tests of the weather, which needs no key, and of the web, whose key is in the
+// Keychain. The questions go to the conversation as text, so that the tests check the real language
+// model and the source, not the transcription.
 
-/** What the tests of a source need when its key is in the Keychain. */
+/** What the tests of a source need: its server, running, and the language model's key. */
 export interface OwnSourceSetup {
   readonly ok: true;
   readonly config: Config;
@@ -44,10 +44,11 @@ export interface OwnSourceSkip {
 }
 
 /**
- * Starts the server of a source with its key from the Keychain, for a session in French. Without
- * the key, the tests are skipped, before the language model's key is read, so that they need no
- * other key to be skipped. The notice that says so, which is also written to stderr, gives the
- * command that adds it. A server that does not start otherwise is an error.
+ * Starts the server of a source, with its key from the Keychain if it has one, for a session in
+ * French. Without the key, the tests are skipped, before the language model's key is read, so that
+ * they need no other key to be skipped. The notice that says so, which is also written to stderr,
+ * gives the command that adds it. A server that does not start otherwise is an error. A source
+ * with no key, such as the weather, is never skipped.
  */
 export async function prepareOwnSource(source: Source): Promise<OwnSourceSetup | OwnSourceSkip> {
   const config = await fetchTestConfig();

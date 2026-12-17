@@ -17,6 +17,36 @@ export function makeCallLimits(signal: AbortSignal, deadlineMs: number): CallLim
   return { signal, endsAt: performance.now() + deadlineMs };
 }
 
+/** What a service answered, whatever its HTTP status. */
+export interface ServiceReply {
+  readonly status: number;
+  readonly headers: Headers;
+  /** The JSON body, or null when it has none or it is not JSON. */
+  readonly body: unknown;
+}
+
+/**
+ * Sends a request to a service, which a failure calls by this name, and reads its answer whatever
+ * its status, for a call that reads its headers or tells some statuses apart.
+ */
+export async function fetchServiceReply(
+  url: URL,
+  request: Pick<RequestInit, 'method' | 'headers'>,
+  service: string,
+  limits: CallLimits,
+): Promise<Reading<ServiceReply>> {
+  const answer = await fetchServiceAnswer(url, request, {
+    signal: limits.signal,
+    timeoutMs: Math.max(0, Math.ceil(limits.endsAt - performance.now())),
+    service,
+  });
+  if (!answer.ok) {
+    return answer;
+  }
+  const { status, headers, body } = answer;
+  return { ok: true, value: { status, headers, body } };
+}
+
 /**
  * Sends a request to a service, which a failure calls by this name, and reads its JSON answer. An
  * error status is told without what the service said with it, which may echo the key.
@@ -27,18 +57,14 @@ export async function fetchServiceJson(
   service: string,
   limits: CallLimits,
 ): Promise<Reading<unknown>> {
-  const answer = await fetchServiceAnswer(url, request, {
-    signal: limits.signal,
-    timeoutMs: Math.max(0, Math.ceil(limits.endsAt - performance.now())),
-    service,
-  });
-  if (!answer.ok) {
-    return answer;
+  const reply = await fetchServiceReply(url, request, service, limits);
+  if (!reply.ok) {
+    return reply;
   }
-  if (!isSuccess(answer.status)) {
-    return { ok: false, error: `${service} answered HTTP ${String(answer.status)}.` };
+  if (!isSuccess(reply.value.status)) {
+    return { ok: false, error: `${service} answered HTTP ${String(reply.value.status)}.` };
   }
-  return answer.body === null
+  return reply.value.body === null
     ? { ok: false, error: `${service} did not answer with JSON.` }
-    : { ok: true, value: answer.body };
+    : { ok: true, value: reply.value.body };
 }

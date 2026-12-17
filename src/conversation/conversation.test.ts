@@ -245,7 +245,7 @@ const SERVER_NAMES = {
   calendar: 'twake-dav',
   mail: 'twake-mail',
   chat: 'twake-chat',
-  weather: 'open-meteo',
+  weather: 'met-norway',
   web: 'staan',
 } as const satisfies Record<SourceName, string>;
 
@@ -265,7 +265,7 @@ const OFFERED_TOOLS = [
   'twake-chat__get_thread',
   'twake-chat__get_unread',
   'twake-chat__get_mentions',
-  'open-meteo__get_weather',
+  'met-norway__get_weather',
   'staan__search_web',
 ];
 
@@ -996,8 +996,8 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     'Pour ce que dit un mail, lisez-le avec get_email, puis résumez-le en quelques mots plutôt que de le lire en entier.',
     'Pour les mentions dans le chat, utilisez get_mentions, et commencez par qui a mentionné la personne en dernier, dans quel salon et à quel propos, en quelques mots, puis dites combien il y en a, dans une même phrase, comme dans « La dernière fois, c’est Paul, dans le salon Produit, à propos de la démo ; on vous a mentionné trois fois. » Ne citez les autres que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
     'Pour ses messages non lus dans le chat, commencez par l’auteur et le salon du plus récent, puis dites combien il y en a, dans une même phrase, comme dans « Le dernier vient de Sophie, dans le salon Support ; vous avez douze messages non lus. » Ne résumez pas ce qu’ils disent. Ne citez les autres salons que par leur nom, s’ils tiennent dans vos trois phrases courtes.',
-    'Pour la météo, utilisez get_weather avec le lieu demandé, ou avec la ville par défaut de la personne, donnée dans la première ligne, si aucun lieu n’est cité, avec language fr, et days pour le nombre de jours, compté à partir d’aujourd’hui : pour demain, demandez deux jours et ne parlez que du second.',
-    'Pour la météo d’un jour, dites dans une même phrase le ciel, la température la plus basse et la plus haute, et le risque de pluie, comme dans « Aujourd’hui à Lyon, le ciel sera dégagé, entre douze et vingt-trois degrés, avec dix pour cent de risque de pluie. » Pour plusieurs jours, dites une phrase par jour en nommant le jour, et ne donnez les jours suivants que s’ils tiennent dans vos trois phrases courtes.',
+    'Pour la météo, utilisez get_weather avec le lieu demandé, ou avec la ville par défaut de la personne, donnée dans la première ligne, si aucun lieu n’est cité, avec country, à chaque appel, le code ISO à deux lettres du pays du lieu, ou du pays de la personne pour sa ville par défaut, et days pour le nombre de jours, compté à partir d’aujourd’hui : pour demain, demandez deux jours et ne parlez que du second.',
+    'Pour la météo d’un jour, dites dans une même phrase le ciel, la température la plus basse et la plus haute, et la quantité de pluie, comme dans « Aujourd’hui à Lyon, le ciel sera dégagé, entre douze et vingt-trois degrés, sans pluie. » ou « Demain à Lyon, le ciel sera couvert, entre huit et quatorze degrés, avec deux millimètres de pluie. » Pour plusieurs jours, dites une phrase par jour en nommant le jour, et ne donnez les jours suivants que s’ils tiennent dans vos trois phrases courtes.',
     'Pour le temps qu’il fait maintenant, ou la météo d’aujourd’hui, dites d’abord les conditions du moment, le ciel et la température actuelle, dans une même phrase, comme dans « À Lyon, il fait onze degrés, sous un ciel couvert. », puis donnez la journée.',
     'Pour chercher sur le web, utilisez search_web avec quelques mots-clés, quand on vous le demande, ou quand la réponse dépend de faits récents ou qui changent, comme l’actualité, des résultats, des prix ou des horaires d’ouverture ; pour tout le reste, répondez de mémoire, sans chercher.',
     'Ne cherchez qu’une fois par question : répondez ensuite avec ce que vous avez trouvé, ou dites que vous n’avez rien trouvé.',
@@ -1022,8 +1022,8 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
     'For what a mail says, read it with get_email, then sum it up in a few words rather than read it out in full.',
     'For chat mentions, use get_mentions, and start with who mentioned the person last, in which room and about what, in a few words, then say how many there are, in one sentence, as in “The last time was Paul, in the Product room, about the demo; you were mentioned three times.” Mention the others only by name, if they fit in your three short sentences.',
     'For their unread chat messages, start with the author and the room of the latest one, then say how many there are, in one sentence, as in “The latest is from Sophie, in the Support room; you have twelve unread messages.” Do not sum up what they say. Mention the other rooms only by name, if they fit in your three short sentences.',
-    'For the weather, use get_weather with the place asked for, or with the person’s default city, given in the first line, when no place is named, with language en, and days for how many days it covers, counted from today: for tomorrow, ask for two days and speak only of the second.',
-    'For a day’s weather, say in one sentence the sky, the lowest and the highest temperature, and the chance of rain, as in “In Lyon today, the sky will be clear, between twelve and twenty-three degrees, with a ten percent chance of rain.” For several days, say one sentence per day, naming the day, and give the following days only if they fit in your three short sentences.',
+    'For the weather, use get_weather with the place asked for, or with the person’s default city, given in the first line, when no place is named, with country, on every call, the two-letter ISO code of the place’s country, or of the person’s own country for their default city, and days for how many days it covers, counted from today: for tomorrow, ask for two days and speak only of the second.',
+    'For a day’s weather, say in one sentence the sky, the lowest and the highest temperature, and the amount of rain, as in “In Lyon today, the sky will be clear, between twelve and twenty-three degrees, with no rain.” or “In Lyon tomorrow, the sky will be overcast, between eight and fourteen degrees, with two millimeters of rain.” For several days, say one sentence per day, naming the day, and give the following days only if they fit in your three short sentences.',
     'For what the weather is like now, or today, first say the current conditions, the sky and the current temperature, in one sentence, as in “In Lyon, it is eleven degrees, under an overcast sky.” Then give the day.',
     'To search the web, use search_web with a few keywords, when asked to, or when the answer depends on recent or changing facts, such as news, results, prices or opening hours; for anything else, answer from memory, without searching.',
     'Search only once per question: then answer with what you found, or say that you found nothing.',
@@ -2673,8 +2673,8 @@ describe('the calls that a source allows for one question', () => {
   it('limit the web alone, as the other sources may be called as often as the rounds allow', async () => {
     const beni = setUp({
       chatReplies: [
-        callingTool('open-meteo__get_weather', { place: 'Lyon' }),
-        callingTool('open-meteo__get_weather', { place: 'Paris' }),
+        callingTool('met-norway__get_weather', { place: 'Lyon' }),
+        callingTool('met-norway__get_weather', { place: 'Paris' }),
         callingTool('staan__search_web', { query: 'météo Paris' }),
         { ok: true, text: 'Il pleut à Paris.' },
       ],
@@ -2816,12 +2816,12 @@ describe('what Beni says while it reads Twake', () => {
   it.each([
     ['twake-mail__search_emails', 'fr', 'Je regarde vos mails.'],
     ['twake-chat__get_unread', 'fr', 'Je regarde le chat.'],
-    ['open-meteo__get_weather', 'fr', 'Je regarde la météo.'],
+    ['met-norway__get_weather', 'fr', 'Je regarde la météo.'],
     ['staan__search_web', 'fr', 'Je cherche sur le web.'],
     ['twake-dav__get_next_event', 'en', 'Let me check your calendar.'],
     ['twake-mail__get_email', 'en', 'Let me check your mail.'],
     ['twake-chat__get_mentions', 'en', 'Let me check the chat.'],
-    ['open-meteo__get_weather', 'en', 'Let me check the weather.'],
+    ['met-norway__get_weather', 'en', 'Let me check the weather.'],
     ['staan__search_web', 'en', 'Let me search the web.'],
   ] as const)('names the source of %s, in a session in %s', async (tool, language, phrase) => {
     const beni = setUp({

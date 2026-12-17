@@ -13,9 +13,7 @@ const FAKE_SERVER = fileURLToPath(new URL('fake-mcp-server.ts', import.meta.url)
 /** The fake server as an own server names it: by its path from src/servers, where those are. */
 const FAKE_SCRIPT = '../adapters/fake-mcp-server.ts';
 
-const FAKE_KEY = 'fake-open-meteo-key';
-
-const WEATHER_ITEM: KeychainItem = { service: 'beni-voice', account: 'open-meteo.com' };
+const FAKE_KEY = 'fake-staan-key';
 
 const STAAN_ITEM: KeychainItem = { service: 'beni-voice', account: 'staan.ai' };
 
@@ -26,9 +24,12 @@ function makeSourceStartedBy(source: Source, command: string, args: readonly str
   return { ...source, launch: { kind: 'twake', command, args, loginArgs: [] } };
 }
 
-/** The weather source, whose server is this script of src/servers in place of its own. */
+/**
+ * The weather source, whose server is this script of src/servers in place of its own. It declares
+ * no key, as MET Norway takes none.
+ */
 function makeWeatherRunning(script: string): Source {
-  return { ...SOURCES.weather, launch: { kind: 'own', script, keyAccount: 'open-meteo.com' } };
+  return { ...SOURCES.weather, launch: { kind: 'own', script } };
 }
 
 /** The web source, whose server is this script of src/servers in place of its own. */
@@ -44,6 +45,31 @@ const NEEDS_NO_KEY: SourceServerSettings = {
 };
 
 describe('the servers of the sources', () => {
+  it('start a source that declares no key without reading the Keychain, and still tell its server its limit and the language', async () => {
+    const keyless = makeWeatherRunning(FAKE_SCRIPT);
+
+    const servers = await startSourceServers([keyless], {
+      ...NEEDS_NO_KEY,
+      callTimeoutMs: 4_000,
+      language: 'en',
+    });
+    keepToolServers(servers.started.values());
+    const server = servers.started.get(keyless);
+
+    expect(await server?.callTool('reads_the_environment', { name: API_KEY_ENV })).toEqual({
+      ok: true,
+      content: 'unset',
+    });
+    expect(await server?.callTool('reads_the_environment', { name: TOOL_TIMEOUT_ENV })).toEqual({
+      ok: true,
+      content: '4000',
+    });
+    expect(await server?.callTool('reads_the_environment', { name: LANGUAGE_ENV })).toEqual({
+      ok: true,
+      content: 'en',
+    });
+  });
+
   it('start for the sources that can, and say why the others cannot', async () => {
     const calendar = makeSourceStartedBy(SOURCES.calendar, process.execPath, [FAKE_SERVER]);
     const mail = makeSourceStartedBy(SOURCES.mail, process.execPath, [
@@ -66,23 +92,23 @@ describe('the servers of the sources', () => {
     });
   });
 
-  it('start the weather with its key in the environment, and not in the arguments', async () => {
-    const weather = makeWeatherRunning(FAKE_SCRIPT);
+  it('start the web with its key in the environment, and not in the arguments', async () => {
+    const web = makeWebRunning(FAKE_SCRIPT);
     const asked: KeychainItem[] = [];
     const fetchKey = (item: KeychainItem): Promise<KeychainSecret> => {
       asked.push(item);
       return Promise.resolve({ ok: true, secret: FAKE_KEY });
     };
 
-    const servers = await startSourceServers([weather], {
+    const servers = await startSourceServers([web], {
       callTimeoutMs: 4_000,
       language: 'fr',
       fetchKey,
     });
     keepToolServers(servers.started.values());
-    const server = servers.started.get(weather);
+    const server = servers.started.get(web);
 
-    expect(asked).toEqual([WEATHER_ITEM]);
+    expect(asked).toEqual([STAAN_ITEM]);
     expect(await server?.callTool('reads_the_environment', { name: API_KEY_ENV })).toEqual({
       ok: true,
       content: FAKE_KEY,
@@ -92,33 +118,10 @@ describe('the servers of the sources', () => {
     );
   });
 
-  it('tell the server of the weather how long its calls may take, as it answers before then', async () => {
-    const weather = makeWeatherRunning(FAKE_SCRIPT);
-    const fetchKey = (): Promise<KeychainSecret> => Promise.resolve({ ok: true, secret: FAKE_KEY });
-
-    const servers = await startSourceServers([weather], {
-      callTimeoutMs: 4_000,
-      language: 'fr',
-      fetchKey,
-    });
-    keepToolServers(servers.started.values());
-
-    expect(
-      await servers.started.get(weather)?.callTool('reads_the_environment', {
-        name: TOOL_TIMEOUT_ENV,
-      }),
-    ).toEqual({ ok: true, content: '4000' });
-  });
-
   it('tell the server of a source with a limit of its own how long its calls may take', async () => {
     const weather = { ...makeWeatherRunning(FAKE_SCRIPT), callTimeoutMs: 10_000 };
-    const fetchKey = (): Promise<KeychainSecret> => Promise.resolve({ ok: true, secret: FAKE_KEY });
 
-    const servers = await startSourceServers([weather], {
-      callTimeoutMs: 4_000,
-      language: 'fr',
-      fetchKey,
-    });
+    const servers = await startSourceServers([weather], { ...NEEDS_NO_KEY, callTimeoutMs: 4_000 });
     keepToolServers(servers.started.values());
 
     expect(
@@ -159,14 +162,8 @@ describe('the servers of the sources', () => {
     'tell the server of the weather the language of a session in %s, which the model does not choose',
     async (language) => {
       const weather = makeWeatherRunning(FAKE_SCRIPT);
-      const fetchKey = (): Promise<KeychainSecret> =>
-        Promise.resolve({ ok: true, secret: FAKE_KEY });
 
-      const servers = await startSourceServers([weather], {
-        callTimeoutMs: 4_000,
-        language,
-        fetchKey,
-      });
+      const servers = await startSourceServers([weather], { ...NEEDS_NO_KEY, language });
       keepToolServers(servers.started.values());
 
       expect(
@@ -177,16 +174,12 @@ describe('the servers of the sources', () => {
     },
   );
 
-  it('start the script of the weather server, which lists its tool as only reading', async () => {
-    const fetchKey = (): Promise<KeychainSecret> => Promise.resolve({ ok: true, secret: FAKE_KEY });
-
-    const servers = await startSourceServers([SOURCES.weather], {
-      callTimeoutMs: 5_000,
-      language: 'fr',
-      fetchKey,
-    });
+  it('start the script of the weather server without a key, which lists its tool as only reading', async () => {
+    const servers = await startSourceServers([SOURCES.weather], NEEDS_NO_KEY);
     keepToolServers(servers.started.values());
 
+    expect(servers.failures.size).toBe(0);
+    expect(servers.started.get(SOURCES.weather)?.name).toBe('met-norway');
     expect(servers.started.get(SOURCES.weather)?.tools).toMatchObject([
       { name: 'get_weather', readOnly: true },
     ]);
@@ -237,11 +230,11 @@ describe('the servers of the sources', () => {
   it('leave out a source whose key cannot be read, without starting its server', async () => {
     const calendar = makeSourceStartedBy(SOURCES.calendar, process.execPath, [FAKE_SERVER]);
     // Its server would fail to start, and say so, were it started.
-    const weather = makeWeatherRunning('no-such-script.ts');
+    const web = makeWebRunning('no-such-script.ts');
     const fetchKey = (): Promise<KeychainSecret> =>
       Promise.resolve({ ok: false, error: 'the password is empty' });
 
-    const servers = await startSourceServers([calendar, weather], {
+    const servers = await startSourceServers([calendar, web], {
       callTimeoutMs: 5_000,
       language: 'fr',
       fetchKey,
@@ -249,9 +242,9 @@ describe('the servers of the sources', () => {
     keepToolServers(servers.started.values());
 
     expect([...servers.started.keys()]).toEqual([calendar]);
-    expect(servers.failures.get(weather)).toEqual({
+    expect(servers.failures.get(web)).toEqual({
       kind: 'key',
-      item: WEATHER_ITEM,
+      item: STAAN_ITEM,
       reason: 'the password is empty',
     });
   });

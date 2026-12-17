@@ -1,4 +1,5 @@
-import { API_KEY_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
+import { type SessionLanguage, toSessionLanguage } from '../conversation/language.ts';
+import { API_KEY_ENV, LANGUAGE_ENV, TOOL_TIMEOUT_ENV } from '../server-env.ts';
 import type { Reading } from './service-reading.ts';
 
 /** The limit that beni-voice's config gives a call of a tool, when the server is not told. */
@@ -11,10 +12,19 @@ const ANSWER_MARGIN_MS = 500;
 const MIN_DEADLINE_MS = 100;
 
 /** What beni-voice gives each server that it runs itself, through its environment. */
-export interface ServerSettings {
-  readonly apiKey: string;
+export interface CallSettings {
   /** How long all the requests of a call may take. */
   readonly deadlineMs: number;
+}
+
+/** What beni-voice gives a server whose service takes a key, on top of the rest. */
+export interface ServerSettings extends CallSettings {
+  readonly apiKey: string;
+}
+
+/** The deadline of a server's calls, from its environment, for a server that needs no key. */
+export function readCallSettings(env: Readonly<Record<string, string | undefined>>): CallSettings {
+  return { deadlineMs: computeDeadlineMs(env[TOOL_TIMEOUT_ENV]) };
 }
 
 /**
@@ -32,7 +42,27 @@ export function readServerSettings(
       error: `The ${name} server needs its API key in ${API_KEY_ENV}, which beni-voice sets from the Keychain.`,
     };
   }
-  return { ok: true, value: { apiKey, deadlineMs: computeDeadlineMs(env[TOOL_TIMEOUT_ENV]) } };
+  return { ok: true, value: { apiKey, ...readCallSettings(env) } };
+}
+
+/**
+ * The language of the session, which beni-voice sets from its config for every server of its own,
+ * or why the server cannot start. The language is the same for the whole run, so a server reads it
+ * as it starts, and the model has no say in it. The name is the one that the server's source goes
+ * by, for the message.
+ */
+export function readSessionLanguage(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+): Reading<SessionLanguage> {
+  const raw = env[LANGUAGE_ENV];
+  const language = raw === undefined ? null : toSessionLanguage(raw);
+  return language === null
+    ? {
+        ok: false,
+        error: `The ${name} server needs the language of the session, fr or en, in ${LANGUAGE_ENV}, which beni-voice sets from its config.`,
+      }
+    : { ok: true, value: language };
 }
 
 /**

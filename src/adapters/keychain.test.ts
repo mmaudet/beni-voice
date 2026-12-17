@@ -20,9 +20,9 @@ describe('the Keychain items of the keys', () => {
   });
 
   it('are made for any other host in the same service', () => {
-    expect(makeKeychainItem('open-meteo.com')).toEqual({
+    expect(makeKeychainItem('staan.ai')).toEqual({
       service: 'beni-voice',
-      account: 'open-meteo.com',
+      account: 'staan.ai',
     });
   });
 

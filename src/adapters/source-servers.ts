@@ -111,16 +111,16 @@ async function startSourceServer(
   // can be listed.
   let env: Readonly<Record<string, string>> = {};
   if (launch.kind === 'own') {
-    const item = makeKeychainItem(launch.keyAccount);
-    const key = await settings.fetchKey(item);
-    if (!key.ok) {
-      return { ok: false, failure: { kind: 'key', item, reason: key.error } };
+    env = { [TOOL_TIMEOUT_ENV]: String(callTimeoutMs), [LANGUAGE_ENV]: settings.language };
+    // A source whose service takes no key reads nothing from the Keychain.
+    if (launch.keyAccount !== undefined) {
+      const item = makeKeychainItem(launch.keyAccount);
+      const key = await settings.fetchKey(item);
+      if (!key.ok) {
+        return { ok: false, failure: { kind: 'key', item, reason: key.error } };
+      }
+      env = { ...env, [API_KEY_ENV]: key.secret };
     }
-    env = {
-      [API_KEY_ENV]: key.secret,
-      [TOOL_TIMEOUT_ENV]: String(callTimeoutMs),
-      [LANGUAGE_ENV]: settings.language,
-    };
   }
   const { command, args } = makeStartCommand(launch);
   const start = await startMcpToolServer({

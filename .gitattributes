@@ -1,0 +1,2 @@
+# The list of places is built by `npm run places`: GitHub folds it in a diff.
+data/places.tsv linguist-generated=true
