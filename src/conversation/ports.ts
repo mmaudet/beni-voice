@@ -127,6 +127,29 @@ export interface VoiceDetection {
   detect(frame: AudioFrame): Promise<VoiceReading>;
 }
 
+/** The wake word detector's verdict on a frame, or why it could not give one. */
+export type WakeWordReading =
+  { readonly ok: true; readonly woke: boolean } | { readonly ok: false; readonly error: string };
+
+/** Hears the phrase that wakes Beni, "Hé Beni", in the frames of the microphone. */
+export interface WakeWordDetector {
+  /**
+   * Starts a new detection, which knows nothing of the audio before it. A detector runs one
+   * detection at a time: starting one ends the detection before it.
+   */
+  start(): WakeWordDetection;
+}
+
+/** The detection of one stretch of the microphone's audio. */
+export interface WakeWordDetection {
+  /**
+   * Tells whether the phrase has just ended in the frames so far, the given one included. The
+   * frames come in order, one at a time: the next is given once this verdict has come. A phrase
+   * is heard once: the detection hears no other in the 2 s that follow.
+   */
+  detect(frame: AudioFrame): Promise<WakeWordReading>;
+}
+
 export type RecordingStop = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 export interface Recording {

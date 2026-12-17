@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+
 import {
   type AudioFrame,
   FRAME_SAMPLES,
@@ -9,6 +11,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { ensureFullStop, joinInEnglish } from '../text.ts';
+import { WAKE_WORD_MODEL_PATH } from './livekit-wake-word.ts';
 import { findMissingSayVoices, MANAGE_VOICES_PATH } from './say-voice.ts';
 
 // What the tests of the detectors share to hear speech: what say speaks, as the microphone's frames.
@@ -29,6 +32,17 @@ export async function findSpeechSkipReason(voices: readonly string[]): Promise<s
     return null;
   }
   return `Missing macOS voices: ${joinInEnglish(found.missing)}. Add them in ${MANAGE_VOICES_PATH}.`;
+}
+
+/**
+ * Why the tests that need the wake word model and these voices cannot run on this machine, or null
+ * when they can. The model is trained, not fetched, so a checkout that has not trained it has none.
+ */
+export async function findWakeWordSkipReason(voices: readonly string[]): Promise<string | null> {
+  if (!existsSync(WAKE_WORD_MODEL_PATH)) {
+    return `The model is missing at ${WAKE_WORD_MODEL_PATH}. Train it with: npm run wake-word-model.`;
+  }
+  return findSpeechSkipReason(voices);
 }
 
 /** The microphone's frames of what say speaks. */
