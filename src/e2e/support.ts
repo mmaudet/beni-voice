@@ -21,7 +21,7 @@ import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-ch
 import { runProcess } from '../adapters/processes.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { cutIntoFrames } from '../adapters/test-speech.ts';
-import { FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
+import { type AudioFrame, FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import { Conversation, type ConversationSettings } from '../conversation/conversation.ts';
@@ -286,36 +286,47 @@ export function makeReplayMicrophone(sounds: readonly Uint8Array[]): ReplayMicro
   const frames = cutIntoFrames(Buffer.concat(sounds.map(getMicrophonePcm)));
   let isOpen = false;
   let wasStarted = false;
+  let handedOut = 0;
   let timer: NodeJS.Timeout | undefined;
+  let onFrame: ((frame: AudioFrame) => void) | null = null;
+  const handOut = (count: number): void => {
+    const next = frames.slice(handedOut, handedOut + count);
+    handedOut += next.length;
+    for (const frame of next) {
+      onFrame?.(frame);
+    }
+  };
+  /** Hands out the frames that are left, a burst at a time, while the microphone is open. */
+  const handOutWhatIsLeft = (): void => {
+    if (timer !== undefined || !isOpen || handedOut === frames.length) {
+      return;
+    }
+    timer = setInterval(() => {
+      handOut(REPLAY_FRAMES_PER_BURST);
+      if (handedOut === frames.length) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    }, REPLAY_INTERVAL_MS);
+  };
   const close = (): void => {
     isOpen = false;
     clearInterval(timer);
+    timer = undefined;
   };
   return {
     get isOpen() {
       return isOpen;
     },
-    start: (onFrame) => {
+    start: (hearFrame) => {
       if (wasStarted) {
         return Promise.resolve({ ok: false, error: 'the replayed microphone was started already' });
       }
       wasStarted = true;
       isOpen = true;
-      let handedOut = 0;
-      const handOut = (count: number): void => {
-        const next = frames.slice(handedOut, handedOut + count);
-        handedOut += next.length;
-        for (const frame of next) {
-          onFrame(frame);
-        }
-      };
+      onFrame = hearFrame;
       handOut(1);
-      timer = setInterval(() => {
-        handOut(REPLAY_FRAMES_PER_BURST);
-        if (handedOut === frames.length) {
-          clearInterval(timer);
-        }
-      }, REPLAY_INTERVAL_MS);
+      handOutWhatIsLeft();
       return Promise.resolve({
         ok: true,
         recording: {

@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
 import { encodeWav } from '../audio/wav.ts';
@@ -12,6 +12,7 @@ import {
   hasInOrder,
   hasWholePhrase,
   makePathWithout,
+  makeReplayMicrophone,
   makeReplayRecorder,
   makeTestTempDir,
   parseLogRecords,
@@ -203,6 +204,52 @@ async function stopStarted(started: RecorderStart): Promise<RecordingStop> {
   }
   return started.recording.stop();
 }
+
+describe('the replay microphone', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('hands out a frame as it starts, then 31 every 100 ms, and stays open once its sounds are over', async () => {
+    vi.useFakeTimers();
+    const microphone = makeReplayMicrophone([makeCountingWav(40 * FRAME_SAMPLES, 16_000)]);
+
+    const { frames } = await startAndCollect(microphone);
+    const handedOut = [frames.length];
+    for (let burst = 0; burst < 3; burst += 1) {
+      vi.advanceTimersByTime(100);
+      handedOut.push(frames.length);
+    }
+
+    expect(handedOut).toEqual([1, 32, 40, 40]);
+    expect(microphone.isOpen).toBe(true);
+  });
+
+  it('is closed once it is stopped, and hands out nothing more', async () => {
+    vi.useFakeTimers();
+    const microphone = makeReplayMicrophone([makeCountingWav(40 * FRAME_SAMPLES, 16_000)]);
+    const { started, frames } = await startAndCollect(microphone);
+    vi.advanceTimersByTime(100);
+
+    await stopStarted(started);
+    vi.advanceTimersByTime(1_000);
+
+    expect(frames).toHaveLength(32);
+    expect(microphone.isOpen).toBe(false);
+  });
+
+  it('starts once', async () => {
+    const microphone = makeReplayMicrophone([makeCountingWav(FRAME_SAMPLES, 16_000)]);
+    await startAndCollect(microphone);
+
+    const again = await startAndCollect(microphone);
+
+    expect(again.started).toEqual({
+      ok: false,
+      error: 'the replayed microphone was started already',
+    });
+  });
+});
 
 describe('the replay recorder', () => {
   it('hands out a question as whole frames of its samples, in order, by the time it starts', async () => {
