@@ -846,6 +846,7 @@ It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with th
 - once warm, it transcribes the French question in under 0.5 s;
 - `POST /warm` opens a warm period, which a transcription ends;
 - after 15 s of idle, with a warm period opened 3 s before, it transcribes the French question in at most 0.2 s more than the same question asked again at once; without one, the self-test only reports the time, for reference;
+- it then holds at most 3.5 GB of memory, its physical footprint as `vmmap -summary` reads it (see [Transcription service](#transcription-service));
 - it rejects unusable requests with a clear error;
 - `scripts/robot-daemon.sh` starts the mock daemon on port 18770, or on `BENI_SELFTEST_DAEMON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
 - `scripts/phonon.sh` starts Phonon's server on port 18880, or on `BENI_SELFTEST_PHONON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
