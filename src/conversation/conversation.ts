@@ -20,6 +20,7 @@ import type {
   Phase,
   PlayingAudio,
   Recorder,
+  RecorderStart,
   Recording,
   RecordingStop,
   RobotBody,
@@ -98,6 +99,14 @@ type HandsFreeState = 'on' | HandsFreeStop;
 
 /** What the wake word does when it is heard: it wakes Beni as it waits, or interrupts a turn. */
 type WakeWordPurpose = 'wake-up' | 'interruption';
+
+/**
+ * Whether the question has ended and Beni is not at rest yet: the turn transcribes, thinks or
+ * speaks, which the wake word stops when the microphone is open.
+ */
+function isAnswering(phase: Phase): boolean {
+  return phase === 'transcribing' || phase === 'thinking' || phase === 'speaking';
+}
 
 interface Heard {
   readonly text: string;
@@ -403,8 +412,10 @@ export class Conversation {
    * The presenter pressed the mute key: hands-free listening is muted, which closes the microphone
    * and leaves Beni idle, or turned back on, which has Beni wait for the wake word again. Without a
    * detector for the wake word there is no hands-free listening, so the key does nothing. A turn
-   * under way goes on either way, though the wake word no longer stops it once the microphone is
-   * closed, and the talk key keeps all its roles.
+   * under way goes on either way. The wake word stops it only while the microphone is open: muting
+   * closes the microphone, and turning hands-free listening back on opens it again, for the rest
+   * of the turn. While a question is asked with the talk key, in a microphone of its own, Beni
+   * waits for the wake word once the turn ends. The talk key keeps all its roles.
    */
   async muteOrUnmute(): Promise<void> {
     if (this.#closed || this.#wakeWord === null) {
@@ -418,9 +429,10 @@ export class Conversation {
     this.#handsFree = 'on';
     this.#ports.logger.info('hands_free', { state: 'on' });
     this.#show({ type: 'hands-free', muted: false });
-    // During a turn, Beni waits for the wake word once the turn ends.
     if (this.#phase === 'idle') {
       await this.#startWaiting(this.#wakeWord);
+    } else if (isAnswering(this.#phase)) {
+      await this.#openTheMicrophoneForTheTurn(this.#wakeWord);
     }
   }
 
@@ -618,14 +630,7 @@ export class Conversation {
   async #startWaiting(wakeWord: WakeWordDetector): Promise<void> {
     this.#enter('opening');
     this.#wakeListening = this.#listenForTheWakeWord(wakeWord, 'wake-up');
-    const started = await this.#ports.recorder.start(
-      (frame) => {
-        this.#hearTheOpenMicrophone(frame);
-      },
-      (reason) => {
-        this.#loseTheOpenMicrophone(reason);
-      },
-    );
+    const started = await this.#startTheOpenMicrophone();
     if (!started.ok) {
       this.#showProblem('recording', started.error);
       await this.#stopHandsFree('failed');
@@ -647,6 +652,48 @@ export class Conversation {
       this.#wakeListening ??= this.#listenForTheWakeWord(wakeWord, 'wake-up');
       this.#enter('waiting');
     }
+  }
+
+  /**
+   * Hands-free listening was turned back on while a turn goes on, with the microphone closed: the
+   * microphone opens, and the wake word stops the rest of the turn, as it does when the question
+   * was asked in the open microphone. A turn that ends, or hands-free listening that is muted
+   * again, before the microphone is open leaves it no use, so it is let go of: the end of the turn
+   * opens one where there is need.
+   */
+  async #openTheMicrophoneForTheTurn(wakeWord: WakeWordDetector): Promise<void> {
+    this.#wakeListening = this.#listenForTheWakeWord(wakeWord, 'interruption');
+    const started = await this.#startTheOpenMicrophone();
+    if (!started.ok) {
+      this.#showProblem('recording', started.error);
+      await this.#stopHandsFree('failed');
+      return;
+    }
+    if (
+      this.#closed ||
+      this.#handsFree !== 'on' ||
+      this.#openMicrophone !== null ||
+      !isAnswering(this.#phase)
+    ) {
+      await started.recording.discard();
+      return;
+    }
+    this.#openMicrophone = started.recording;
+  }
+
+  /**
+   * Starts the microphone that stays open, whose frames go to whatever listens to them, from its
+   * first on, as the recorder hands it out before it says that audio flows.
+   */
+  #startTheOpenMicrophone(): Promise<RecorderStart> {
+    return this.#ports.recorder.start(
+      (frame) => {
+        this.#hearTheOpenMicrophone(frame);
+      },
+      (reason) => {
+        this.#loseTheOpenMicrophone(reason);
+      },
+    );
   }
 
   /**
