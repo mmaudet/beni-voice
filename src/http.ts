@@ -2,7 +2,13 @@ import { describeError } from './errors.ts';
 
 /** A service's answer, whatever its HTTP status, or why there was none. */
 export type ServiceAnswer =
-  | { readonly ok: true; readonly status: number; readonly body: unknown }
+  | {
+      readonly ok: true;
+      readonly status: number;
+      /** The headers of the response, which a service may use to say how long its answer holds. */
+      readonly headers: Headers;
+      readonly body: unknown;
+    }
   | { readonly ok: false; readonly error: string };
 
 export interface ServiceAnswerOptions {
@@ -28,7 +34,12 @@ export async function fetchServiceAnswer(
   } catch (error: unknown) {
     return { ok: false, error: `${options.service} did not answer: ${describeError(error)}` };
   }
-  return { ok: true, status: response.status, body: await readJson(response) };
+  return {
+    ok: true,
+    status: response.status,
+    headers: response.headers,
+    body: await readJson(response),
+  };
 }
 
 /** Resolves a path against a service's base URL, with or without its trailing slash. */

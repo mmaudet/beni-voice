@@ -23,12 +23,17 @@ export interface FakePiece {
 }
 
 /**
- * What the fake server answers every request with: a status and a JSON body, raw bytes of a
- * content type, a body streamed in timed pieces, or nothing at all. A streamed body that ends with
- * 'drop' loses its connection after its last piece, as a stream cut short does.
+ * What the fake server answers every request with: a status and a JSON body, with the headers that
+ * it adds if any, raw bytes of a content type, a body streamed in timed pieces, or nothing at all.
+ * A streamed body that ends with 'drop' loses its connection after its last piece, as a stream cut
+ * short does.
  */
 export type FakeAnswer =
-  | { readonly status: number; readonly body: unknown }
+  | {
+      readonly status: number;
+      readonly body: unknown;
+      readonly headers?: Readonly<Record<string, string>>;
+    }
   | { readonly status: number; readonly bytes: Uint8Array; readonly contentType: string }
   | {
       readonly status: number;
@@ -177,7 +182,7 @@ async function sendAnswer(
     response.end();
     return;
   }
-  response.writeHead(answer.status, { 'Content-Type': 'application/json' });
+  response.writeHead(answer.status, { 'Content-Type': 'application/json', ...answer.headers });
   response.end(JSON.stringify(answer.body));
 }
 
