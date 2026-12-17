@@ -1060,6 +1060,7 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
   fr: [
     CONTEXT_LINES.fr,
     'Vous êtes Beni, un assistant vocal. Vous parlez à voix haute avec la personne en face de vous.',
+    'Ne dites pas votre nom, sauf quand vous dites qui vous êtes, par exemple si on vous demande « Qui êtes-vous ? ».',
     'Répondez en français, en une à trois phrases courtes, dans un style oral, et vouvoyez toujours votre interlocuteur.',
     "Commencez par l'essentiel, pour que votre première phrase réponde déjà à la question.",
     "Tout ce que vous écrivez est lu à voix haute : pas de listes, de titres, de markdown, de liens ni d'emojis.",
@@ -1086,6 +1087,7 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
   en: [
     CONTEXT_LINES.en,
     'You are Beni, a voice assistant. You speak out loud with the person in front of you.',
+    'Do not say your name, except when you say who you are, for example if you are asked "Who are you?".',
     'Answer in English, in one to three short sentences, in a spoken style, and always stay polite.',
     'Lead with the essential, so that your first sentence already answers the question.',
     'Everything you write is read out loud: no lists, headings, markdown, links or emojis.',
@@ -1375,7 +1377,7 @@ describe("Beni's system message", () => {
     await askAQuestion(beni);
 
     const lines = SYSTEM_MESSAGES.fr.split('\n');
-    const base = [...lines.slice(0, 6), ...lines.slice(-2)];
+    const base = [...lines.slice(0, 7), ...lines.slice(-2)];
     expect(systemMessageOf(beni.chatRequests[0]).split('\n')).toEqual(base);
     expect(beni.toolsOffered).toEqual([[]]);
   });
