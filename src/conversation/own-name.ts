@@ -42,6 +42,10 @@ export function isNameSaid(text: string): boolean {
  * whole, from the moment its audio starts to play to NAME_MARGIN_MS after it ends, and no finer: an
  * answer of three sentences, one of which says the name, covers all three. An utterance that does
  * not name Beni covers nothing.
+ *
+ * The acknowledgements are fixed, and none names Beni (the sources' tests pin it), so on the Mac
+ * only the answers are given to this window. On the robot, which asks the daemon to say a text
+ * whichever it is, the window is given what the daemon is asked to say.
  */
 export class OwnNameWindow {
   /** Whether Beni's voice is saying an utterance that names it. */

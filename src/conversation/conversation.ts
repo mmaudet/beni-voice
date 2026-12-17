@@ -5,6 +5,7 @@ import { hasWords } from '../text.ts';
 import { computeDurationMs, computeTotalMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
+import { OwnNameWindow } from './own-name.ts';
 import type {
   Answer,
   BodyCommandResult,
@@ -246,6 +247,8 @@ const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
 
 /** An utterance the robot is saying; renderSpeech times the audio the daemon fetches for it. */
 interface RobotUtterance {
+  /** What the robot is asked to say, which may name Beni. */
+  readonly text: string;
   rendered: Spoken | null;
 }
 
@@ -335,6 +338,11 @@ export class Conversation {
    * is ending, which are the next question's first, or null while no turn is stopped that way.
    */
   #nextQuestionFrames: AudioFrame[] | null = null;
+  /**
+   * When Beni's own voice may fill the microphone with its name, which the wake word detector must
+   * not hear, as it would take it for the wake phrase.
+   */
+  readonly #ownName = new OwnNameWindow();
   /** The question being asked, while the presenter speaks. */
   #questionAudio: QuestionAudio | null = null;
   #listeningSince = 0;
@@ -554,7 +562,7 @@ export class Conversation {
   /**
    * Renders text to WAV with the voice chain, for the robot's daemon: beni-voice's TTS endpoint
    * passes the daemon's requests here. A phrase rendered at startup comes from memory. The first
-   * request during an utterance times its audio.
+   * request during an utterance times its audio, and is where what the robot says begins.
    */
   async renderSpeech(text: string): Promise<Synthesis> {
     const kept = this.#acknowledgementAudio.get(text);
@@ -566,6 +574,10 @@ export class Conversation {
         attempts,
         firstAudioAt: wav === null ? null : this.#ports.clock.now(),
       };
+      // The daemon plays the audio that it is handed, so what it says begins here.
+      if (wav !== null) {
+        this.#ownName.beginUtterance(utterance.text);
+      }
     }
     return wav === null
       ? { ok: false, error: 'no voice of the chain could speak the text' }
@@ -733,7 +745,10 @@ export class Conversation {
 
   /**
    * Hands a frame of the open microphone to what listens to it: the question, or the wake word, or
-   * the next question that the wake word began while the turn it stopped ends.
+   * the next question that the wake word began while the turn it stopped ends. While Beni's own
+   * voice may be saying its name, and for a moment after, the wake word detector is given nothing,
+   * which keeps the name from stopping Beni: the question, and what follows the wake word, are
+   * heard all the same, as the presenter may speak at any time.
    */
   #hearTheOpenMicrophone(frame: AudioFrame): void {
     const questionAudio = this.#questionAudio;
@@ -746,7 +761,9 @@ export class Conversation {
       this.#nextQuestionFrames.push(frame);
       return;
     }
-    this.#wakeListening?.hearAndForget(frame);
+    if (!this.#ownName.isCovering(this.#ports.clock.now())) {
+      this.#wakeListening?.hearAndForget(frame);
+    }
   }
 
   /**
@@ -1361,6 +1378,7 @@ export class Conversation {
       return await this.#playOnTheSpeaker(voice, text, playing);
     } finally {
       turn.playing = null;
+      this.#ownName.endUtterance(this.#ports.clock.now());
     }
   }
 
@@ -1439,25 +1457,26 @@ export class Conversation {
       }
       waiting.push(piece.bytes);
       if (computeWavAudioMs(joinPieces(waiting)) >= PLAYBACK_START_MS) {
-        firstAudioAt = this.#startSpeaking(playing, waiting);
+        firstAudioAt = this.#startSpeaking(playing, waiting, text);
       }
     }
     if (firstAudioAt !== null) {
       return { kind: 'whole', firstAudioAt };
     }
     return isPlayableWav(joinPieces(waiting))
-      ? { kind: 'whole', firstAudioAt: this.#startSpeaking(playing, waiting) }
+      ? { kind: 'whole', firstAudioAt: this.#startSpeaking(playing, waiting, text) }
       : { kind: 'failed', error: NO_AUDIO };
   }
 
   /**
-   * Beni starts to speak with the voice: the pieces that waited go to the playing audio. Returns the
-   * time Beni starts.
+   * Beni starts to speak with the voice: the pieces that waited go to the playing audio, and the
+   * text that it says may name Beni. Returns the time Beni starts.
    */
-  #startSpeaking(playing: PlayingAudio, waiting: readonly Uint8Array[]): number {
+  #startSpeaking(playing: PlayingAudio, waiting: readonly Uint8Array[], text: string): number {
     for (const piece of waiting) {
       playing.write(piece);
     }
+    this.#ownName.beginUtterance(text);
     return this.#ports.clock.now();
   }
 
@@ -1517,11 +1536,15 @@ export class Conversation {
    * stop cancels the speech: the daemon's answer to the request to speak then goes unheeded.
    */
   async #haveTheRobotSay(text: string, body: RobotBody): Promise<RobotSaying> {
-    const utterance: RobotUtterance = { rendered: null };
+    const utterance: RobotUtterance = { text, rendered: null };
     this.#robotUtterance = utterance;
-    const said = await this.#unlessStopped(body.say(text), CUT_SHORT);
-    this.#robotUtterance = null;
-    return { said, rendered: utterance.rendered };
+    try {
+      const said = await this.#unlessStopped(body.say(text), CUT_SHORT);
+      return { said, rendered: utterance.rendered };
+    } finally {
+      this.#robotUtterance = null;
+      this.#ownName.endUtterance(this.#ports.clock.now());
+    }
   }
 
   /**
