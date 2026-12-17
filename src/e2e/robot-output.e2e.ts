@@ -13,7 +13,7 @@ import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { startTtsEndpoint } from '../adapters/tts-endpoint.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
-import { Conversation } from '../conversation/conversation.ts';
+import { Conversation, type ConversationPorts } from '../conversation/conversation.ts';
 import type { Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import {
@@ -462,53 +462,17 @@ interface RobotTurnOptions {
  * One turn with the presenter's question, through every real adapter but the microphone, then
  * the exit.
  */
-async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> {
-  const session = new AbortController();
-  const tempDir = makeTestTempDir();
-  const logs = makeCapturedLogs();
-  try {
-    const say = makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal });
-    const said = await fetchSaidQuestion(say, QUESTION, 'fr');
-    const voice = options.makeVoice?.(session.signal) ?? say;
+function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> {
+  return runInARobotSession(async (session) => {
+    const said = await fetchSaidQuestion(session.say, QUESTION, 'fr');
     const readsTheCalendar = options.readsTheCalendar ?? false;
-    const shown: TurnEvent[] = [];
-    const conversation = new Conversation(
-      {
-        clock: SYSTEM_CLOCK,
-        recorder: makeReplayRecorder([said]),
-        voiceDetector: ALWAYS_SPEAKING,
-        transcriber: makeTranscriptionClient({
-          url: config.transcriptionUrl,
-          signal: session.signal,
-        }),
-        brain: readsTheCalendar ? CALENDAR_READING_BRAIN : ECHO_BRAIN,
-        voices: [voice],
-        output: {
-          kind: 'robot',
-          body: makeDaemonBody({
-            url: daemonProxy.url,
-            signal: session.signal,
-            logger: logs.logger,
-          }),
-        },
-        display: {
-          show: (event) => {
-            shown.push(event);
-          },
-        },
-        logger: logs.logger,
-      },
-      makeConversationSettings(config, 'fr'),
-    );
-    const tts = await startTtsEndpoint({
-      port: ttsPort,
-      renderSpeech: (text) => conversation.renderSpeech(text),
-      logger: logs.logger,
-    });
-    if (!tts.ok) {
-      throw new Error(`the TTS endpoint did not start: ${tts.error}`);
-    }
-    try {
+    const ports: RobotConversationPorts = {
+      recorder: makeReplayRecorder([said]),
+      voiceDetector: ALWAYS_SPEAKING,
+      brain: readsTheCalendar ? CALENDAR_READING_BRAIN : ECHO_BRAIN,
+      voices: [options.makeVoice?.(session.signal) ?? session.say],
+    };
+    await runWithTheRobotSpeaking(session, ports, async (conversation) => {
       if (readsTheCalendar) {
         await conversation.renderAcknowledgements();
       }
@@ -522,16 +486,87 @@ async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> 
         await conversation.pushToTalk();
       }
       await answering;
-      await options.beforeExit?.(logs);
+      await options.beforeExit?.(session.logs);
       // Exits as beni-voice does, which waits for the LED changes still in flight.
       await conversation.shutdown();
-    } finally {
-      await tts.endpoint.close();
-    }
-    return { shown, logs: logs.text };
+    });
+    return { shown: session.shown, logs: session.logs.text };
+  });
+}
+
+/** What the tests that have the robot speak through beni-voice share in a session. */
+interface RobotSession {
+  /** Aborted as the session ends, which cancels what is still under way. */
+  readonly signal: AbortSignal;
+  /** The voice that speaks, and also says the presenter's questions. */
+  readonly say: VoiceProvider;
+  /** What Beni shows, and what it logs, so far. */
+  readonly shown: TurnEvent[];
+  readonly logs: CapturedLogs;
+}
+
+/** What a session sets up for the conversation: the microphone, the detectors, the brain and the voices. */
+type RobotConversationPorts = Pick<
+  ConversationPorts,
+  'recorder' | 'voiceDetector' | 'wakeWord' | 'brain' | 'voices'
+>;
+
+/**
+ * Runs the work in a session, through every real adapter but the microphone, and ends the session
+ * with it, whether it succeeds or fails: the voice is say.
+ */
+async function runInARobotSession<T>(work: (session: RobotSession) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  const tempDir = makeTestTempDir();
+  try {
+    const say = makeSayVoice({ voices: config.voices.say, tempDir, signal: abort.signal });
+    return await work({ signal: abort.signal, say, shown: [], logs: makeCapturedLogs() });
   } finally {
-    session.abort();
+    abort.abort();
     rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Runs the work with a conversation that speaks through the robot's daemon, and the TTS endpoint
+ * that serves the audio which the daemon fetches. The endpoint closes with the work.
+ */
+async function runWithTheRobotSpeaking(
+  session: RobotSession,
+  ports: RobotConversationPorts,
+  work: (conversation: Conversation) => Promise<void>,
+): Promise<void> {
+  const { signal, shown, logs } = session;
+  const conversation = new Conversation(
+    {
+      clock: SYSTEM_CLOCK,
+      ...ports,
+      transcriber: makeTranscriptionClient({ url: config.transcriptionUrl, signal }),
+      output: {
+        kind: 'robot',
+        body: makeDaemonBody({ url: daemonProxy.url, signal, logger: logs.logger }),
+      },
+      display: {
+        show: (event) => {
+          shown.push(event);
+        },
+      },
+      logger: logs.logger,
+    },
+    makeConversationSettings(config, 'fr'),
+  );
+  const tts = await startTtsEndpoint({
+    port: ttsPort,
+    renderSpeech: (text) => conversation.renderSpeech(text),
+    logger: logs.logger,
+  });
+  if (!tts.ok) {
+    throw new Error(`the TTS endpoint did not start: ${tts.error}`);
+  }
+  try {
+    await work(conversation);
+  } finally {
+    await tts.endpoint.close();
   }
 }
 
