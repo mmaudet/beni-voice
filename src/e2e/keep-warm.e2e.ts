@@ -10,7 +10,9 @@ import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
-import type { TurnEvent } from '../conversation/ports.ts';
+import { computeDurationMs } from '../conversation/durations.ts';
+import type { SessionLanguage } from '../conversation/language.ts';
+import type { Transcriber, TurnEvent } from '../conversation/ports.ts';
 import {
   ALWAYS_SPEAKING,
   ECHO_BRAIN,
@@ -21,10 +23,18 @@ import {
 } from './support.ts';
 
 // The latency of questions asked after a pause, against the real transcription service. The
-// transcription time runs from the end of the recording to the transcript.
+// transcription time runs from the end of the recording to the transcript. Each question is
+// compared with the same audio transcribed again at once, as the warm period is there to make a
+// question asked after a pause as fast as one asked right after another.
 
 const IDLE_MS = 15_000;
-const TRANSCRIPTION_BUDGET_MS = 300;
+/**
+ * How much longer than the same audio transcribed again at once a question asked after a pause may
+ * take. The Mac's load slows both transcriptions alike, while on an M4 Pro the first request after
+ * idle takes 0.4 to 1.1 s without a warm period, against 0.1 to 0.2 s when requests follow each
+ * other.
+ */
+const AFTER_PAUSE_MARGIN_MS = 200;
 /** Questions of 2 to 5 s, one per turn, with how long Thomas takes to say each. */
 const QUESTIONS: readonly { text: string; speakingMs: number; keyWords: readonly string[] }[] = [
   {
@@ -45,9 +55,25 @@ const QUESTIONS: readonly { text: string; speakingMs: number; keyWords: readonly
 ];
 const SPEAKING_MS = QUESTIONS.reduce((total, question) => total + question.speakingMs, 0);
 
+/** A request to the transcription service, as the conversation sent it. */
+interface TranscriptionRequest {
+  readonly wav: Uint8Array;
+  readonly language: SessionLanguage;
+}
+
+/** How long a transcription took, or why it failed. */
+type TimedTranscription =
+  { readonly ok: true; readonly ms: number } | { readonly ok: false; readonly error: string };
+
+/** A question asked after a pause: its transcription time, then that of the same request again. */
+interface TurnTimes {
+  readonly afterPauseMs: number | null;
+  readonly again: TimedTranscription;
+}
+
 describe('questions asked after a pause', () => {
   it(
-    `are transcribed in under ${String(TRANSCRIPTION_BUDGET_MS)} ms, turn after turn`,
+    `are transcribed at most ${String(AFTER_PAUSE_MARGIN_MS)} ms slower than the same audio again at once, turn after turn`,
     { timeout: QUESTIONS.length * IDLE_MS + SPEAKING_MS + 30_000 },
     async ({ annotate }) => {
       const config = await fetchTestConfig();
@@ -72,13 +98,22 @@ describe('questions asked after a pause', () => {
           session.signal,
         );
         await transcriber.transcribe(greeting, 'fr');
+        // The requests that the conversation sends, so that each can be sent again as it was.
+        const sent: TranscriptionRequest[] = [];
+        const observedTranscriber: Transcriber = {
+          keepWarm: () => transcriber.keepWarm(),
+          transcribe: (wav, language) => {
+            sent.push({ wav, language });
+            return transcriber.transcribe(wav, language);
+          },
+        };
         const shown: TurnEvent[] = [];
         const conversation = new Conversation(
           {
             clock: SYSTEM_CLOCK,
             recorder: makeReplayRecorder(questions),
             voiceDetector: ALWAYS_SPEAKING,
-            transcriber,
+            transcriber: observedTranscriber,
             brain: ECHO_BRAIN,
             voices: [],
             output: { kind: 'mac', speaker: SILENT_SPEAKER },
@@ -92,19 +127,28 @@ describe('questions asked after a pause', () => {
           makeConversationSettings(config, 'fr'),
         );
 
+        const turns: TurnTimes[] = [];
         for (const question of QUESTIONS) {
+          const shownBefore = shown.length;
+          const sentBefore = sent.length;
           await sleep(IDLE_MS);
           await conversation.pushToTalk();
           await sleep(question.speakingMs);
+          // The turn has ended once this resolves, its transcription included.
           await conversation.pushToTalk();
+          turns.push({
+            afterPauseMs: findTranscriptionMs(shown.slice(shownBefore)),
+            again: await fetchTimedTranscription(
+              transcriber,
+              sent.slice(sentBefore).at(-1) ?? null,
+            ),
+          });
         }
 
-        const transcriptionMs = shown.flatMap((event) =>
-          event.type === 'timings' ? [event.timings.transcriptionMs] : [],
-        );
         // Other work on the Mac slows the GPU down, so the load tells a slow turn apart from a bug.
         await annotate(
-          `transcription after each pause: ${transcriptionMs.join(', ')} ms, ` +
+          `transcription after each pause, then of the same audio again at once: ` +
+            `${turns.map(describeTurn).join(', ')}, ` +
             `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`,
         );
         expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
@@ -115,10 +159,16 @@ describe('questions asked after a pause', () => {
             expect(heard[turn]?.toLowerCase()).toContain(word);
           }
         });
-        expect(transcriptionMs).toHaveLength(QUESTIONS.length);
-        for (const ms of transcriptionMs) {
-          expect(ms).toBeLessThan(TRANSCRIPTION_BUDGET_MS);
-        }
+        turns.forEach((turn, index) => {
+          const name = `turn ${String(index + 1)}: ${describeTurn(turn)}`;
+          expect(turn.afterPauseMs, name).not.toBeNull();
+          expect(turn.again.ok, name).toBe(true);
+          if (turn.afterPauseMs !== null && turn.again.ok) {
+            expect(turn.afterPauseMs, name).toBeLessThanOrEqual(
+              turn.again.ms + AFTER_PAUSE_MARGIN_MS,
+            );
+          }
+        });
       } finally {
         session.abort();
         rmSync(tempDir, { recursive: true, force: true });
@@ -148,4 +198,35 @@ async function fetchSpokenQuestion(
   } finally {
     await rm(path, { force: true });
   }
+}
+
+/** The transcription time that a turn's events give, or null when they give none. */
+function findTranscriptionMs(events: readonly TurnEvent[]): number | null {
+  for (const event of events) {
+    if (event.type === 'timings') {
+      return event.timings.transcriptionMs;
+    }
+  }
+  return null;
+}
+
+/** Sends the request again, at once, and times it as the conversation times its transcription. */
+async function fetchTimedTranscription(
+  transcriber: Transcriber,
+  request: TranscriptionRequest | null,
+): Promise<TimedTranscription> {
+  if (request === null) {
+    return { ok: false, error: 'the conversation sent no audio in this turn' };
+  }
+  const started = SYSTEM_CLOCK.now();
+  const transcription = await transcriber.transcribe(request.wav, request.language);
+  const ms = computeDurationMs(started, SYSTEM_CLOCK.now());
+  return transcription.ok ? { ok: true, ms } : { ok: false, error: transcription.error };
+}
+
+/** A turn's time after the pause, then that of the same audio again, as "120 ms then 95 ms". */
+function describeTurn(turn: TurnTimes): string {
+  const afterPause = turn.afterPauseMs === null ? 'no time' : `${String(turn.afterPauseMs)} ms`;
+  const again = turn.again.ok ? `${String(turn.again.ms)} ms` : `failed (${turn.again.error})`;
+  return `${afterPause} then ${again}`;
 }
