@@ -20,6 +20,7 @@ import {
 import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
 import { runProcess } from '../adapters/processes.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
+import { cutIntoFrames } from '../adapters/test-speech.ts';
 import { FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
@@ -282,8 +283,7 @@ const REPLAY_INTERVAL_MS = 100;
  * hears nothing more, and stays open until it is stopped or discarded. It starts once.
  */
 export function makeReplayMicrophone(sounds: readonly Uint8Array[]): ReplayMicrophone {
-  const cutter = new FrameCutter();
-  const frames = [...cutter.push(Buffer.concat(sounds.map(getMicrophonePcm))), ...cutter.flush()];
+  const frames = cutIntoFrames(Buffer.concat(sounds.map(getMicrophonePcm)));
   let isOpen = false;
   let wasStarted = false;
   let timer: NodeJS.Timeout | undefined;
