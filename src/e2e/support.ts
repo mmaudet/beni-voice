@@ -31,7 +31,7 @@ import { type AudioFrame, FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/f
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import { Conversation, type ConversationSettings } from '../conversation/conversation.ts';
-import type { SessionLanguage } from '../conversation/language.ts';
+import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type {
   Brain,
   Logger,
@@ -52,6 +52,8 @@ import { isRecord } from '../json.ts';
 
 /** The repository root, where beni-voice runs and finds its config file. */
 export const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+
+const CONFIG_PATH = join(ROOT, 'beni-voice.config.json');
 
 /** The sources whose servers the Twake launcher starts, which the tests of Twake read. */
 export const TWAKE_SOURCE_NAMES = [
@@ -99,10 +101,27 @@ function makeTestServiceEnv(): NodeJS.ProcessEnv {
  * the tests' services.
  */
 export async function fetchTestConfig(): Promise<Config> {
-  const loaded = await fetchConfig(join(ROOT, 'beni-voice.config.json'), {
-    ...process.env,
-    ...makeTestServiceEnv(),
+  return fetchValidConfig({ ...process.env, ...makeTestServiceEnv() });
+}
+
+/**
+ * The voices that say speaks with, from the config file and the environment's BENI_SAY_VOICE_FR
+ * and BENI_SAY_VOICE_EN. The setup of the tests reads them before the services of the tests exist,
+ * so it takes no other setting from the environment: a value that the tests override anyway, such
+ * as BENI_SOURCES, cannot fail it.
+ */
+export async function fetchSayVoices(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<VoicesByLanguage> {
+  const config = await fetchValidConfig({
+    BENI_SAY_VOICE_FR: env.BENI_SAY_VOICE_FR,
+    BENI_SAY_VOICE_EN: env.BENI_SAY_VOICE_EN,
   });
+  return config.voices.say;
+}
+
+async function fetchValidConfig(env: NodeJS.ProcessEnv): Promise<Config> {
+  const loaded = await fetchConfig(CONFIG_PATH, env);
   if (!loaded.ok) {
     throw new Error(loaded.errors.join('\n'));
   }
