@@ -51,6 +51,32 @@ describe('the lines of what Beni says', () => {
   });
 });
 
+describe('the lines of hands-free listening', () => {
+  it('says that Beni waits for the wake word, and how to talk instead and quit', () => {
+    const output = new PassThrough();
+
+    makeTerminalDisplay(output).show({ type: 'phase', phase: 'waiting' });
+
+    expect(String(output.read())).toBe(
+      'Waiting for "Hé Beni". Press Enter to talk instead, Ctrl-C to quit.\n',
+    );
+  });
+
+  it('names the wake word detection when it is the stage that failed', () => {
+    const output = new PassThrough();
+
+    makeTerminalDisplay(output).show({
+      type: 'problem',
+      stage: 'wake word detection',
+      message: 'the detector went on to another detection',
+    });
+
+    expect(String(output.read())).toBe(
+      'Problem with wake word detection: the detector went on to another detection\n',
+    );
+  });
+});
+
 describe('the timings line', () => {
   it('times each stage, with the voice that spoke', () => {
     expect(showTimings([{ voice: 'gradium', durationMs: 2300, outcome: 'spoke' }])).toBe(

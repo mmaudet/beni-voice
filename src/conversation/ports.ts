@@ -2,10 +2,16 @@ import type { AudioFrame } from '../audio/frames.ts';
 import type { SessionLanguage } from './language.ts';
 import type { SourceName } from './sources.ts';
 
-export type Phase = 'idle' | 'opening' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+/**
+ * What Beni does: at rest it is idle, or it waits for its wake word while hands-free listening is
+ * on; opening is the microphone starting, either to wait or to listen to a question.
+ */
+export type Phase =
+  'idle' | 'opening' | 'waiting' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
 export type Stage =
   | 'recording'
+  | 'wake word detection'
   | 'voice detection'
   | 'transcription'
   | 'thinking'
