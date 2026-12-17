@@ -1,10 +1,11 @@
 import { createInterface, emitKeypressEvents, type Key as Keypress } from 'node:readline';
 
 /**
- * A key that Beni acts on. Ctrl-C and Ctrl-D are not, as they quit. To add one, name it here and
- * in decodeKey, and the compiler asks for its action where the keys are read.
+ * A key that Beni acts on: Enter talks, and M, in either case, mutes hands-free listening, or turns
+ * it back on. Ctrl-C and Ctrl-D are not, as they quit. To add one, name it here and in decodeKey,
+ * and the compiler asks for its action where the keys are read.
  */
-export type Key = 'enter';
+export type Key = 'enter' | 'm';
 
 /**
  * Where the keys come from: stdin, which is a terminal or not, or a stand-in for it. Only a
@@ -33,7 +34,7 @@ export interface ReadKeysOptions {
  * and Ctrl-D reach Beni as keys, as raw mode turns neither into a signal nor into the end of the
  * input, so Beni quits on them itself. Ctrl-Z is ignored, as raw mode has no suspend. Any other
  * input, such as the pipe of the end-to-end tests, is read by lines: each is Enter, whatever it
- * holds.
+ * holds, so M is for a terminal.
  */
 export async function readKeys(options: ReadKeysOptions): Promise<void> {
   const { input, onKey, signal } = options;
@@ -133,6 +134,9 @@ function decodeKey(keypress: Keypress): Key | null {
     case 'return':
     case 'enter':
       return 'enter';
+    // Shift gives the capital, which has the same name. Ctrl and Alt give shortcuts, not M.
+    case 'm':
+      return keypress.ctrl === true || keypress.meta === true ? null : 'm';
     default:
       return null;
   }

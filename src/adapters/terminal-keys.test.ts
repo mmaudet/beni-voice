@@ -102,6 +102,43 @@ describe('the key reader on a terminal', () => {
     expect(keys).toEqual(['enter']);
   });
 
+  it.each(['m', 'M'])('reports %s as M, whichever case it is typed in', async (letter) => {
+    const terminal = new FakeTerminal();
+    const { keys, reading } = startReading(terminal);
+
+    terminal.write(letter);
+    terminal.write('\x03');
+    await reading;
+
+    expect(keys).toEqual(['m']);
+  });
+
+  it('reports the keys in the order that they were pressed', async () => {
+    const terminal = new FakeTerminal();
+    const { keys, reading } = startReading(terminal);
+
+    terminal.write('m');
+    terminal.write('\r');
+    terminal.write('M');
+    terminal.write('\x03');
+    await reading;
+
+    expect(keys).toEqual(['m', 'enter', 'm']);
+  });
+
+  it('does not take M with Alt for M, which is a shortcut of the terminal, nor Ctrl-M for it, which is Enter', async () => {
+    const terminal = new FakeTerminal();
+    const { keys, reading } = startReading(terminal);
+
+    // Alt-M is an escape and the letter. Ctrl-M is a carriage return, which is Enter.
+    terminal.write('\x1bm');
+    terminal.write('\x0d');
+    terminal.write('\x03');
+    await reading;
+
+    expect(keys).toEqual(['enter']);
+  });
+
   it('ignores the other keys, those of several characters too, and goes on reading', async () => {
     const terminal = new FakeTerminal();
     const { keys, reading } = startReading(terminal);
@@ -189,6 +226,17 @@ describe('the key reader on an input that is not a terminal', () => {
     await reading;
 
     expect(keys).toEqual(['enter', 'enter', 'enter']);
+  });
+
+  it('reports a line that is only M as Enter too, as every line is', async () => {
+    const pipe = new PassThrough();
+    const { keys, reading } = startReading(pipe);
+
+    pipe.write('m\n');
+    pipe.end();
+    await reading;
+
+    expect(keys).toEqual(['enter']);
   });
 
   it('ends when the signal aborts, as it does on SIGINT', async () => {

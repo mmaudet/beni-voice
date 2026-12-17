@@ -12,7 +12,7 @@ import type {
 const PHASE_LINES: Readonly<Record<Phase, string>> = {
   idle: 'Press Enter to talk to Beni, Ctrl-C to quit.',
   opening: 'Opening the microphone…',
-  waiting: 'Waiting for "Hé Beni". Press Enter to talk instead, Ctrl-C to quit.',
+  waiting: 'Waiting for "Hé Beni". Press Enter to talk instead, M to mute, Ctrl-C to quit.',
   listening: 'Listening. Stop speaking, or press Enter, when you are done.',
   transcribing: 'Transcribing…',
   thinking: 'Thinking…',

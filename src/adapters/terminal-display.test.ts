@@ -52,13 +52,13 @@ describe('the lines of what Beni says', () => {
 });
 
 describe('the lines of hands-free listening', () => {
-  it('says that Beni waits for the wake word, and how to talk instead and quit', () => {
+  it('says that Beni waits for the wake word, and how to talk instead, mute and quit', () => {
     const output = new PassThrough();
 
     makeTerminalDisplay(output).show({ type: 'phase', phase: 'waiting' });
 
     expect(String(output.read())).toBe(
-      'Waiting for "Hé Beni". Press Enter to talk instead, Ctrl-C to quit.\n',
+      'Waiting for "Hé Beni". Press Enter to talk instead, M to mute, Ctrl-C to quit.\n',
     );
   });
 

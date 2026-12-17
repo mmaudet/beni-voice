@@ -362,8 +362,9 @@ function describeOutput(settings: OutputSettings): string {
 }
 
 /**
- * Enter is the talk key. Ctrl-C, Ctrl-D, a signal, or the end of the input quits. The signals are
- * let go with the terminal, so that a second Ctrl-C ends an exit that hangs.
+ * Enter is the talk key, and M mutes hands-free listening, or turns it back on. Ctrl-C, Ctrl-D, a
+ * signal, or the end of the input quits. The signals are let go with the terminal, so that a
+ * second Ctrl-C ends an exit that hangs.
  */
 async function waitUntilTheOperatorQuits(
   conversation: Conversation,
@@ -379,6 +380,9 @@ async function waitUntilTheOperatorQuits(
   const actions: Readonly<Record<Key, () => void>> = {
     enter: () => {
       pushToTalkAndForget(conversation, logger);
+    },
+    m: () => {
+      muteOrUnmuteAndForget(conversation, logger);
     },
   };
   try {
@@ -398,6 +402,10 @@ async function waitUntilTheOperatorQuits(
 
 function pushToTalkAndForget(conversation: Conversation, logger: Logger): void {
   conversation.pushToTalk().catch(makeFailureLogger(logger, 'turn_failed'));
+}
+
+function muteOrUnmuteAndForget(conversation: Conversation, logger: Logger): void {
+  conversation.muteOrUnmute().catch(makeFailureLogger(logger, 'hands_free_failed'));
 }
 
 process.exit(await main());
