@@ -268,6 +268,12 @@ export function joinWavs(sounds: readonly Uint8Array[]): Uint8Array {
 export interface ReplayMicrophone extends Recorder {
   /** Whether it was started, and has been neither stopped nor discarded since. */
   readonly isOpen: boolean;
+  /**
+   * The presenter says the sound, a WAV as the microphone records it, from now on: the microphone
+   * hands it out as it hands out the others, after the frames that are still to come. Said once
+   * the microphone is closed, it is never heard. Saying cannot fail, so there is nothing to return.
+   */
+  say(sound: Uint8Array): void;
 }
 
 /** How many frames the replayed microphone hands out at a time, and how long it waits between. */
@@ -280,7 +286,8 @@ const REPLAY_INTERVAL_MS = 100;
  * goes by, never all at once, which no detector that keeps pace with a microphone is asked to take
  * in; it does so ten times as fast, 31 frames every 100 ms, to spare the test the wait, after the
  * first frame, which it hands out as it starts, as a recorder does. Once the sounds are over it
- * hears nothing more, and stays open until it is stopped or discarded. It starts once.
+ * hears nothing more, until the test has it say another sound, and stays open until it is stopped
+ * or discarded. It starts once.
  */
 export function makeReplayMicrophone(sounds: readonly Uint8Array[]): ReplayMicrophone {
   const frames = cutIntoFrames(Buffer.concat(sounds.map(getMicrophonePcm)));
@@ -317,6 +324,10 @@ export function makeReplayMicrophone(sounds: readonly Uint8Array[]): ReplayMicro
   return {
     get isOpen() {
       return isOpen;
+    },
+    say: (sound) => {
+      frames.push(...cutIntoFrames(getMicrophonePcm(sound)));
+      handOutWhatIsLeft();
     },
     start: (hearFrame) => {
       if (wasStarted) {

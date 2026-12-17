@@ -225,6 +225,52 @@ describe('the replay microphone', () => {
     expect(microphone.isOpen).toBe(true);
   });
 
+  it('hands out a sound that it is told to say once its sounds are over, at the same pace', async () => {
+    vi.useFakeTimers();
+    const microphone = makeReplayMicrophone([makeCountingWav(2 * FRAME_SAMPLES, 16_000)]);
+    const { frames } = await startAndCollect(microphone);
+    vi.advanceTimersByTime(100);
+    const beforeTheSound = frames.length;
+
+    microphone.say(makeCountingWav(40 * FRAME_SAMPLES, 16_000));
+    const atOnce = frames.length;
+    vi.advanceTimersByTime(100);
+    const afterABurst = frames.length;
+    vi.advanceTimersByTime(100);
+
+    expect([beforeTheSound, atOnce, afterABurst, frames.length]).toEqual([2, 2, 33, 42]);
+    expect(frames.slice(2).map((frame) => frame[0])).toEqual(
+      Array.from({ length: 40 }, (_, index) => index * FRAME_SAMPLES),
+    );
+  });
+
+  it('hands out a sound that it is told to say while its sounds still come, after them', async () => {
+    vi.useFakeTimers();
+    const microphone = makeReplayMicrophone([makeCountingWav(40 * FRAME_SAMPLES, 16_000)]);
+    const { frames } = await startAndCollect(microphone);
+
+    microphone.say(makeCountingWav(10 * FRAME_SAMPLES, 16_000));
+    vi.advanceTimersByTime(100);
+    const afterABurst = frames.length;
+    vi.advanceTimersByTime(100);
+
+    expect([afterABurst, frames.length]).toEqual([32, 50]);
+    expect(frames.slice(39, 42).map((frame) => frame[0])).toEqual([39 * FRAME_SAMPLES, 0, 512]);
+  });
+
+  it('hears nothing that is said once it is closed', async () => {
+    vi.useFakeTimers();
+    const microphone = makeReplayMicrophone([makeCountingWav(FRAME_SAMPLES, 16_000)]);
+    const { started, frames } = await startAndCollect(microphone);
+    await stopStarted(started);
+
+    microphone.say(makeCountingWav(10 * FRAME_SAMPLES, 16_000));
+    vi.advanceTimersByTime(1_000);
+
+    expect(frames).toHaveLength(1);
+    expect(microphone.isOpen).toBe(false);
+  });
+
   it('is closed once it is stopped, and hands out nothing more', async () => {
     vi.useFakeTimers();
     const microphone = makeReplayMicrophone([makeCountingWav(40 * FRAME_SAMPLES, 16_000)]);
