@@ -31,6 +31,9 @@ const WAITING_SPAN_MS = 150;
 /** How long the robot's resume may take to show on its LEDs. */
 const RESUME_SHOWN_MS = 1_000;
 
+/** How long a request may take to reach the fake daemon. */
+const REQUEST_SENT_MS = 1_000;
+
 const LEDS_OFF_REQUEST = { route: 'POST /api/led/preset', body: { preset: 'off' } };
 
 interface LogRecord {
@@ -111,6 +114,22 @@ describe('the robot body, through the oh-my-beni daemon', () => {
 
     expect(result).toEqual({ ok: true });
     expect(daemon.requests).toEqual([request]);
+  });
+
+  it("settles the request to speak only once the daemon has answered it, which is what the follow-up window's margin counts from", async () => {
+    const daemon = await startFakeHttpServer({ status: 200, body: { ok: true } });
+    const releaseSayAnswer = daemon.holdNextAnswer();
+
+    const saying = makeBody(daemon).say('Bonjour, je suis Beni.');
+    const isSent = await waitUntil(() => daemon.requests.length === 1, REQUEST_SENT_MS);
+    // What came first: the result of the request, or the end of the wait, which gives nothing.
+    const resultWhileHeld = await Promise.race([saying, sleep(WAITING_SPAN_MS)]);
+    releaseSayAnswer();
+
+    expect(isSent).toBe(true);
+    expect(resultWhileHeld).toBeUndefined();
+    expect(await saying).toEqual({ ok: true });
+    expect(daemon.requests).toHaveLength(1);
   });
 
   it.each([
