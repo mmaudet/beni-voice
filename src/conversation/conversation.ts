@@ -88,8 +88,8 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   speaking: ['waiting', 'idle'],
 };
 
-/** Why hands-free listening stopped: the presenter muted it. */
-type HandsFreeStop = 'muted';
+/** Why hands-free listening stopped: the presenter muted it, or a failure of what it needs did. */
+type HandsFreeStop = 'muted' | 'failed';
 
 /** Whether hands-free listening is on, and if not, why it stopped. */
 type HandsFreeState = 'on' | HandsFreeStop;
@@ -302,7 +302,7 @@ export class Conversation {
   #phase: Phase = 'idle';
   /**
    * Hands-free listening is on from the start, as long as Beni has a detector for the wake word,
-   * until the presenter mutes it.
+   * until the presenter mutes it or the wake word detector or the microphone fails.
    */
   #handsFree: HandsFreeState = 'on';
   /**
@@ -601,19 +601,22 @@ export class Conversation {
    */
   async #startWaiting(wakeWord: WakeWordDetector): Promise<void> {
     this.#enter('opening');
-    const wakeListening = this.#listenForTheWakeWord(wakeWord);
-    this.#wakeListening = wakeListening;
-    const started = await this.#ports.recorder.start((frame) => {
-      this.#hearTheOpenMicrophone(frame);
-    });
+    this.#wakeListening = this.#listenForTheWakeWord(wakeWord);
+    const started = await this.#ports.recorder.start(
+      (frame) => {
+        this.#hearTheOpenMicrophone(frame);
+      },
+      (reason) => {
+        this.#loseTheOpenMicrophone(reason);
+      },
+    );
     if (!started.ok) {
-      wakeListening.close();
-      this.#wakeListening = null;
       this.#showProblem('recording', started.error);
+      await this.#stopHandsFree('failed');
       this.#enter('idle');
       return;
     }
-    // Hands-free listening may have been muted while the microphone opened.
+    // Hands-free listening may have been muted, or have failed, while the microphone opened.
     if (this.#closed || this.#handsFree !== 'on') {
       await started.recording.discard();
       if (!this.#closed && this.#phase === 'opening') {
@@ -638,7 +641,7 @@ export class Conversation {
         this.#wakeUp(laterFrames);
       },
       onFailure: (message) => {
-        this.#showProblem('wake word detection', message);
+        this.#stopHandsFreeForAProblem('wake word detection', message);
       },
     });
   }
@@ -673,11 +676,46 @@ export class Conversation {
   }
 
   /**
-   * Hands-free listening stops, as the presenter asked: nothing waits for the wake word any more,
-   * and the microphone that stayed open is let go of, with the question that was being asked in
-   * it, if any, as it cannot go on. The presenter is told, and Beni is idle, where the talk key
-   * starts listening and the mute key turns hands-free listening back on. A turn under way goes
-   * on, and rests in idle. The microphone is closed when this returns.
+   * The microphone that stays open stopped by itself, as when it is unplugged. Nobody is there to
+   * be told of a failure, which the recorder could not answer for, so it is logged here.
+   */
+  #loseTheOpenMicrophone(reason: string): void {
+    try {
+      this.#stopHandsFreeForAProblem('recording', reason);
+    } catch (error: unknown) {
+      makeFailureLogger(this.#ports.logger, 'capture_loss_failed')(error);
+    }
+  }
+
+  /**
+   * A wake word detector that cannot tell is not asked again, and a microphone that stopped cannot
+   * be listened to, so Beni would wait for a wake word that it cannot hear: the presenter is told,
+   * and hands-free listening stops, which leaves the talk key. It stops whatever the display does
+   * with the problem, which no display should fail to show. The problem is shown even when the
+   * presenter stopped the turn last under way, which a stop must not hide: only the quit does.
+   */
+  #stopHandsFreeForAProblem(stage: Stage, message: string): void {
+    if (this.#closed) {
+      return;
+    }
+    try {
+      this.#showProblem(stage, message);
+    } finally {
+      this.#stopHandsFreeAndForget('failed');
+    }
+  }
+
+  /** There is no caller to tell of a failure, so it is logged here. */
+  #stopHandsFreeAndForget(why: HandsFreeStop): void {
+    this.#stopHandsFree(why).catch(makeFailureLogger(this.#ports.logger, 'hands_free_stop_failed'));
+  }
+
+  /**
+   * Hands-free listening stops, which the presenter asked for or a failure forced: nothing waits
+   * for the wake word any more, and the microphone that stayed open is let go of, with the question
+   * that was being asked in it, if any, as it cannot go on. The presenter is told, and Beni is
+   * idle, where the talk key starts listening and the mute key turns hands-free listening back on.
+   * A turn under way goes on, and rests in idle. The microphone is closed when this returns.
    */
   async #stopHandsFree(why: HandsFreeStop): Promise<void> {
     this.#handsFree = why;

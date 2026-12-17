@@ -13,6 +13,7 @@ import type {
   Clock,
   FrameListener,
   LogFields,
+  LossListener,
   OutputTarget,
   Playback,
   PlayingAudio,
@@ -169,11 +170,18 @@ interface Script {
   /**
    * Gives Beni a detector for the wake word, so that it listens without the talk key: it hears the
    * phrase end in the frames of PHRASE_END, and nothing in any other. Without it, Beni has none.
-   * The given fields tell how it goes; by default it hears every frame at once.
+   * The given fields tell how it goes wrong; by default it hears every frame at once.
    */
   readonly wakeWord?: {
     /** The first wait's verdicts wait for this promise. */
     readonly firstVerdictsGate?: Promise<unknown>;
+    /**
+     * Why it cannot tell: a string is the error that it gives, an Error is what it throws, as no
+     * adapter should.
+     */
+    readonly failure?: string | Error;
+    /** The frame of each wait, counted from 1, where it cannot tell; the first by default. */
+    readonly failsAtFrame?: number;
   };
   /** What the display throws as it is shown a problem, as no display should. */
   readonly displayFailure?: Error;
@@ -490,6 +498,11 @@ interface Beni {
    * not record is wrong, so this throws.
    */
   readonly hear: (...frames: AudioFrame[]) => void;
+  /**
+   * The microphone stops by itself, as when it is unplugged, and says why. A test that has it do
+   * so when it does not record is wrong, so this throws.
+   */
+  readonly loseTheMicrophone: (reason: string) => void;
   readonly microphone: ('start' | 'stop' | 'discard')[];
   /**
    * What the voice detector was asked: how many questions it started, the first sample of each
@@ -540,8 +553,11 @@ interface Beni {
 
 function setUp(script: Script = {}): Beni {
   const clock = new FakeClock(script.wallTime ?? DEFAULT_WALL_TIME);
-  /** Who the microphone hands its frames to, while it records. */
-  const hearing: { listener: FrameListener | null } = { listener: null };
+  /** Who the microphone hands its frames to, and tells when it stops by itself, while it records. */
+  const hearing: { listener: FrameListener | null; onLost: LossListener | null } = {
+    listener: null,
+    onLost: null,
+  };
   const beni: Omit<Beni, 'conversation'> = {
     clock,
     hear: (...frames) => {
@@ -551,6 +567,12 @@ function setUp(script: Script = {}): Beni {
       for (const frame of frames) {
         hearing.listener(frame);
       }
+    },
+    loseTheMicrophone: (reason) => {
+      if (hearing.onLost === null) {
+        throw new Error('the microphone is not recording, or has no one to tell that it stopped');
+      }
+      hearing.onLost(reason);
     },
     microphone: [],
     detected: { questions: 0, frames: [], mostAtOnce: 0 },
@@ -726,6 +748,7 @@ function setUp(script: Script = {}): Beni {
             beni.wakeDetected.waits += 1;
             const gate =
               beni.wakeDetected.waits === 1 ? wakeWordScript.firstVerdictsGate : undefined;
+            let frames = 0;
             return {
               detect: async (frame): Promise<WakeWordReading> => {
                 beni.wakeDetected.frames.push(frame[0] ?? 0);
@@ -733,6 +756,14 @@ function setUp(script: Script = {}): Beni {
                 beni.wakeDetected.mostAtOnce = Math.max(beni.wakeDetected.mostAtOnce, wakeAtOnce);
                 await gate;
                 wakeAtOnce -= 1;
+                frames += 1;
+                const { failure } = wakeWordScript;
+                if (failure !== undefined && frames === (wakeWordScript.failsAtFrame ?? 1)) {
+                  if (failure instanceof Error) {
+                    throw failure;
+                  }
+                  return { ok: false, error: failure };
+                }
                 return { ok: true, woke: frame.every((sample) => sample === PHRASE_END_SAMPLE) };
               },
             };
@@ -815,12 +846,13 @@ function setUp(script: Script = {}): Beni {
     {
       clock,
       recorder: {
-        start: async (onFrame: FrameListener): Promise<RecorderStart> => {
+        start: async (onFrame: FrameListener, onLost?: LossListener): Promise<RecorderStart> => {
           beni.microphone.push('start');
           if (script.microphoneError !== undefined) {
             return { ok: false, error: script.microphoneError };
           }
           hearing.listener = onFrame;
+          hearing.onLost = onLost ?? null;
           for (const frame of script.framesAtStart ?? []) {
             onFrame(frame);
           }
@@ -834,6 +866,7 @@ function setUp(script: Script = {}): Beni {
                   onFrame(frame);
                 }
                 hearing.listener = null;
+                hearing.onLost = null;
                 clock.advance(script.durations?.stop ?? 0);
                 if (script.stopError !== undefined) {
                   return Promise.resolve({ ok: false, error: script.stopError });
@@ -843,6 +876,7 @@ function setUp(script: Script = {}): Beni {
               discard: () => {
                 beni.microphone.push('discard');
                 hearing.listener = null;
+                hearing.onLost = null;
                 return Promise.resolve();
               },
             },
@@ -5747,8 +5781,80 @@ describe('the robot LEDs in hands-free listening', () => {
   });
 });
 
+describe('a wake word detector that cannot tell', () => {
+  it('shows why, mutes hands-free listening and leaves Beni idle, and asks the detector no more', async () => {
+    const beni = setUp({ wakeWord: { failure: 'the model could not run', failsAtFrame: 2 } });
+    await beni.conversation.start();
+
+    beni.hear(makeFrame(1), makeFrame(2), makeFrame(3), makeFrame(4));
+    await settle();
+
+    expect(beni.shown.slice(-3)).toEqual([
+      { type: 'problem', stage: 'wake word detection', message: 'the model could not run' },
+      { type: 'hands-free', muted: true },
+      { type: 'phase', phase: 'idle' },
+    ]);
+    expect(beni.wakeDetected.frames).toEqual([1, 2]);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('counts a detector that throws as one that cannot tell', async () => {
+    const beni = setUp({ wakeWord: { failure: new Error('the model crashed') } });
+    await beni.conversation.start();
+
+    beni.hear(makeFrame(1));
+    await settle();
+
+    expect(beni.shown).toContainEqual({
+      type: 'problem',
+      stage: 'wake word detection',
+      message: 'the model crashed',
+    });
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+  });
+
+  it('leaves the talk key working, and M a way to try again', async () => {
+    const beni = setUp({
+      wakeWord: { failure: 'the model could not run' },
+      questions: ['Bonjour.'],
+    });
+    await beni.conversation.start();
+    beni.hear(makeFrame(1));
+    await settle();
+
+    await askAQuestion(beni);
+    await beni.conversation.muteOrUnmute();
+
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'stop', 'start']);
+    expect(beni.wakeDetected.waits).toBe(2);
+    expect(phasesOf(beni).at(-1)).toBe('waiting');
+  });
+
+  it('still mutes hands-free listening when showing the problem throws, as no display should', async () => {
+    const beni = setUp({
+      wakeWord: { failure: 'the model could not run' },
+      displayFailure: new Error('the terminal is gone'),
+    });
+    await beni.conversation.start();
+
+    beni.hear(makeFrame(1));
+    await settle();
+
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(logsOf(beni, 'wake_listening_failed')).toEqual([
+      {
+        level: 'error',
+        event: 'wake_listening_failed',
+        fields: { message: 'the terminal is gone' },
+      },
+    ]);
+  });
+});
+
 describe('a microphone that cannot stay open', () => {
-  it('shows why and leaves Beni idle, when it cannot start', async () => {
+  it('shows why, mutes hands-free listening and leaves Beni idle, when it cannot start', async () => {
     const beni = setUp({ wakeWord: {}, microphoneError: 'the microphone sent no audio' });
 
     await beni.conversation.start();
@@ -5756,9 +5862,80 @@ describe('a microphone that cannot stay open', () => {
     expect(beni.shown).toEqual([
       { type: 'phase', phase: 'opening' },
       { type: 'problem', stage: 'recording', message: 'the microphone sent no audio' },
+      { type: 'hands-free', muted: true },
       { type: 'phase', phase: 'idle' },
     ]);
     expect(beni.microphone).toEqual(['start']);
+  });
+
+  it('shows why, mutes hands-free listening and leaves Beni idle, when it stops by itself while Beni waits', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await beni.conversation.start();
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    await settle();
+
+    expect(beni.shown.slice(-3)).toEqual([
+      { type: 'problem', stage: 'recording', message: 'the capture stopped: ffmpeg exited' },
+      { type: 'hands-free', muted: true },
+      { type: 'phase', phase: 'idle' },
+    ]);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('drops the question that was asked in it, when it stops by itself', async () => {
+    const beni = setUp({ wakeWord: {} });
+    await wakeBeni(beni);
+    beni.hear(SPEECH);
+    await settle();
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    await settle();
+
+    expect(beni.transcribed).toEqual([]);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'idle']);
+    expect(logsOf(beni, 'question_ended')).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'failed', listeningMs: 0 } },
+    ]);
+  });
+
+  it('lets the turn that it stops under go on, and leaves Beni idle at its end', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      transcriptionGate: transcription.promise,
+      questions: ['Bonjour.'],
+    });
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...silence(25));
+    await settle();
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'recording', message: 'the capture stopped: ffmpeg exited' },
+    ]);
+  });
+
+  it('is logged, and not thrown to the recorder, when showing why throws, as no display should', async () => {
+    const beni = setUp({ wakeWord: {}, displayFailure: new Error('the terminal is gone') });
+    await beni.conversation.start();
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    await settle();
+
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(logsOf(beni, 'capture_loss_failed')).toEqual([
+      {
+        level: 'error',
+        event: 'capture_loss_failed',
+        fields: { message: 'the terminal is gone' },
+      },
+    ]);
   });
 });
 
