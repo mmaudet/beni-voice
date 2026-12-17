@@ -17,8 +17,10 @@ import {
 // Staan's API with the key in the Keychain, and the real language model's API. The questions go to
 // the conversation as text, so that the tests check the model and the web, not the transcription.
 // They are the only tests that ask the real Staan, so the first run with the key is also what
-// checks its API: its address, the parameters that the server sends, and the shape of its answers.
-// Without the key they are skipped, and the notice that says so gives the command that adds it.
+// checks its API: its address, the parameters that the server sends, the shape of its answers, and
+// that its excerpts, which may be longer, reach the model within the limit of 500 characters for
+// each result. Without the key they are skipped, and the notice that says so gives the command that
+// adds it.
 
 let prepared: OwnSourceSetup | OwnSourceSkip = {
   ok: false,
@@ -46,7 +48,8 @@ describe('Beni with the web and the real language model', () => {
 /**
  * Staan answered the first search with results to read, which is what the real API is checked by:
  * the model would answer from memory, or apologize, had the server told it of an error. The
- * session is in French, so the search was made in the French market.
+ * session is in French, so the search was made in the French market. No result gives the model more
+ * than 500 characters of excerpts.
  */
 function expectToHaveFoundResults(turn: OwnSourceTurn): void {
   const [first] = turn.results;
@@ -62,5 +65,16 @@ function expectToHaveFoundResults(turn: OwnSourceTurn): void {
   const [best] = results;
   expect(isRecord(best) && typeof best.title === 'string' && Array.isArray(best.excerpts)).toBe(
     true,
+  );
+  expect(Math.max(...results.map(countExcerptCharacters))).toBeLessThanOrEqual(500);
+}
+
+/** How many characters of excerpts a result gives the model, counted as it does: in code points. */
+function countExcerptCharacters(result: unknown): number {
+  const excerpts: readonly unknown[] =
+    isRecord(result) && Array.isArray(result.excerpts) ? result.excerpts : [];
+  return excerpts.reduce<number>(
+    (total, excerpt) => total + (typeof excerpt === 'string' ? Array.from(excerpt).length : 0),
+    0,
   );
 }
