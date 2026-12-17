@@ -176,6 +176,7 @@ async function main(): Promise<number> {
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
+    logger,
   });
   const output = makeOutputTarget(config.output, session.signal, logger);
   const display = makeTerminalDisplay(process.stdout);

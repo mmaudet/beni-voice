@@ -95,13 +95,20 @@ export type RecorderStart =
  */
 export type FrameListener = (frame: AudioFrame) => void;
 
+/**
+ * Told, once, that the capture stopped on its own, with why, as when the microphone is unplugged or
+ * the process that captures it dies. Telling cannot fail the capture, so there is nothing to return.
+ */
+export type LossListener = (reason: string) => void;
+
 export interface Recorder {
   /**
    * Starts capturing the microphone, and resolves once audio is flowing: the listener has been told
    * of the first frame by then. It goes on being told of each frame, whole and in order, until the
-   * recording ends.
+   * recording ends. A capture that stops on its own while it is recording tells the loss listener,
+   * if given, which a capture that a stop or a discard ended never does.
    */
-  start(onFrame: FrameListener): Promise<RecorderStart>;
+  start(onFrame: FrameListener, onLost?: LossListener): Promise<RecorderStart>;
 }
 
 /** What a frame of the microphone's audio holds, as the voice detector hears it. */
