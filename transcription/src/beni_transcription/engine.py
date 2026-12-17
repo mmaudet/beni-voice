@@ -27,6 +27,15 @@ MODEL_FILES = ("config.json", "model.safetensors")
 MAX_AUDIO_SECONDS = 120
 # A clip this short cannot hold a word, and the model fails on clips of a few samples.
 MIN_SPEECH_SECONDS = 0.1
+# MLX keeps the buffers that it frees, to hand them out again, up to a cache limit that is by
+# default as high as its memory limit: 22.8 GB on a Mac of 24 GB. Loading the model left 2.8 GB of
+# buffers there, most of which no inference used again, and the cache grew to 3.4 GB, for a service
+# of 4.8 GB. An inference allocates 0.55 to 0.93 GB beyond the weights for a silence of 0.25 s or a
+# question of 2 to 9 s, and 1.15 GB for 20 s: 2 GB keeps the buffers of a warm period's silent
+# inferences in the cache together with those of a question of up to about 20 s, where 1 GB cannot
+# hold both. MLX reclaims what goes over the limit as it allocates, so a question of 30 s left the
+# cache at 2 GB too.
+CACHE_LIMIT_BYTES = 2 * 1024**3
 
 
 class ModelNotDownloadedError(Exception):
@@ -101,12 +110,18 @@ class Engine:
 
 
 def load_engine() -> Engine:
-    """Loads the model offline from the local Hugging Face cache, renders the primers, warms up."""
+    """Loads the model offline from the local Hugging Face cache, renders the primers, warms up.
+
+    MLX's cache is capped before the model loads, and emptied of what loading left in it once the
+    model is warm.
+    """
+    mx.set_cache_limit(CACHE_LIMIT_BYTES)
     # Given a directory, from_pretrained reads local files; given a model id, it would query the
     # Hugging Face Hub on every start.
     model = from_pretrained(str(_cached_model_dir()))
     engine = Engine(model, render_primers(model.preprocessor_config.sample_rate))
     engine.warm_up()
+    mx.clear_cache()
     return engine
 
 
