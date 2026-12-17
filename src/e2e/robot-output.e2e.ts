@@ -14,6 +14,7 @@ import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { startTtsEndpoint } from '../adapters/tts-endpoint.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation, type ConversationPorts } from '../conversation/conversation.ts';
+import { NAME_MARGIN_MS } from '../conversation/own-name.ts';
 import type { Brain, Phase, Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import {
@@ -127,6 +128,33 @@ const PHASES_OF_AN_INTERRUPTED_SESSION: readonly Phase[] = [
   'transcribing',
   'thinking',
   'speaking',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'waiting',
+];
+
+/** An answer that names Beni, as the persona lets Beni do when it says who it is. */
+const NAMING_ANSWER = 'Je suis Beni, votre assistant vocal.';
+
+/** How much longer than the window's margin the test waits for it to be over. */
+const MARGIN_AFTER_THE_NAME_MS = 500;
+
+/** The phases of a session in which the answer, which names Beni, is heard to its end. */
+const PHASES_OF_A_NAMED_ANSWER: readonly Phase[] = [
+  'opening',
+  'waiting',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'waiting',
+];
+
+/** The phases of that session once the wake phrase, said a second after the answer, wakes Beni. */
+const PHASES_OF_A_NAMED_ANSWER_THEN_ANOTHER: readonly Phase[] = [
+  ...PHASES_OF_A_NAMED_ANSWER,
   'listening',
   'transcribing',
   'thinking',
@@ -523,6 +551,43 @@ describe('the robot output, against the mock daemon', () => {
       expect(logs).not.toContain('speech_cancel_failed');
       expect(logs).not.toContain('leds_failed');
     });
+
+    it("does not cancel the robot's speech while it says Beni's name, and hears the wake phrase again once a second has gone by", async ({
+      skip,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      clearRecordedRequests();
+
+      const { shown, logs, requests } = await runHandsFreeRobotSession(
+        detectors,
+        makeBrainThatNamesBeniOnce(),
+        async (session) => {
+          sayToBeni(session, null);
+          await waitForPhases(session.shown, PHASES_OF_A_NAMED_ANSWER);
+          // The detector hears nothing for a second after the voice that said the name.
+          await sleep(NAME_MARGIN_MS + MARGIN_AFTER_THE_NAME_MS);
+          sayToBeni(session, session.sounds.laterQuestion);
+          await waitForPhases(session.shown, PHASES_OF_A_NAMED_ANSWER_THEN_ANOTHER);
+        },
+      );
+
+      expect(problemsOf(shown)).toEqual([]);
+      const routes = withoutStateReads(requests.map(({ route }) => route));
+      expect(routes.filter((route) => route === 'POST /api/voice/say')).toHaveLength(2);
+      expect(routes).not.toContain('POST /api/voice/cancel');
+      expect(shown.filter((event) => event.type === 'stopped')).toEqual([]);
+      const [namedAnswer = '', laterAnswer = ''] = textsOf(shown, 'answer');
+      expect(namedAnswer).toBe(NAMING_ANSWER);
+      // The wake phrase said as the voice said the name did not wake Beni: the later question is
+      // its own.
+      expect(textsOf(shown, 'heard')).toHaveLength(2);
+      expect(laterAnswer.toLowerCase()).toContain('temps');
+      const records = parseLogRecords(logs);
+      expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(2);
+      expect(records.filter(({ event }) => event === 'turn_stopped')).toEqual([]);
+    });
   });
 });
 
@@ -746,14 +811,21 @@ function runHandsFreeRobotSession(
   });
 }
 
-/** The presenter says "Hé Beni", then, after a pause, the question and the silence that ends it. */
-function sayToBeni({ microphone, sounds }: HandsFreeSession, question: Uint8Array): void {
+/**
+ * The presenter says "Hé Beni", then, after a pause, the question and the silence that ends it,
+ * when there is one.
+ */
+function sayToBeni({ microphone, sounds }: HandsFreeSession, question: Uint8Array | null): void {
   microphone.say(
     joinWavs([
       sounds.wakePhrase,
-      makeSilentWav(PAUSE_AFTER_PHRASE_MS),
-      question,
-      makeSilentWav(config.question.silenceMs + MARGIN_OF_SILENCE_MS),
+      ...(question === null
+        ? []
+        : [
+            makeSilentWav(PAUSE_AFTER_PHRASE_MS),
+            question,
+            makeSilentWav(config.question.silenceMs + MARGIN_OF_SILENCE_MS),
+          ]),
     ]),
   );
 }
@@ -766,6 +838,25 @@ async function waitForPhases(shown: readonly TurnEvent[], phases: readonly Phase
     },
     { timeout: HANDS_FREE_LIMIT_MS, interval: 100 },
   );
+}
+
+/** A brain that answers its first question with a text that names Beni, then says the questions back. */
+function makeBrainThatNamesBeniOnce(): Brain {
+  let answers = 0;
+  return {
+    answer: (question, history, options) => {
+      answers += 1;
+      return answers === 1
+        ? Promise.resolve({
+            ok: true,
+            text: NAMING_ANSWER,
+            leftOut: null,
+            toolUses: [],
+            modelCalls: [],
+          })
+        : ECHO_BRAIN.answer(question, history, options);
+    },
+  };
 }
 
 /** The text of a request to say something, which the daemon was sent. */
