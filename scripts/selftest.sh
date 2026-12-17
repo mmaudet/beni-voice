@@ -25,7 +25,10 @@
 # daemon's request to beni-voice's TTS endpoint in its contract format, Gradium's audio played by
 # the daemon, and the red LEDs of the paused robot left alone. The answer ones call the language
 # model's real API: Beni's persona, a follow-up in one session, and the startup checks of the key
-# and the model. The Gradium ones call Gradium's real API: a French and an English sentence heard
+# and the model. The wake word ones replay "Hé Beni", a question and silence through the trained
+# model, Silero VAD and the transcription service, and Beni answers without a key press; they are
+# skipped, with a notice, when the model is not trained.
+# The Gradium ones call Gradium's real API: a French and an English sentence heard
 # back, and the command with Gradium first, without its key, and with Gradium refusing. The Phonon
 # ones run against a server that the end-to-end setup starts with scripts/phonon.sh. The Twake
 # ones only read Twake Calendar, Mail and Chat, through their live MCP servers: each allowed tool
