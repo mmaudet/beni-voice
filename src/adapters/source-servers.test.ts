@@ -21,7 +21,7 @@ afterEach(closeToolServers);
 
 /** A source of Twake whose server starts with this command, in place of the launcher. */
 function makeSourceStartedBy(source: Source, command: string, args: readonly string[]): Source {
-  return { ...source, launch: { kind: 'twake', command, args, loginArgs: [] } };
+  return { ...source, launch: { kind: 'twake', command, args, loginArgs: [], printEnvArgs: [] } };
 }
 
 /**
