@@ -20,6 +20,7 @@ import {
   makeReplayRecorder,
   makeSilentWav,
   makeTestTempDir,
+  MARGIN_OF_SILENCE_MS,
   parseLogRecords,
   phasesOf,
   PRIMER_WORD,
@@ -43,9 +44,6 @@ const QUESTIONS: readonly {
   },
   { language: 'en', question: 'What is on my calendar today?', keyWords: ['calendar', 'today'] },
 ];
-
-/** How much silence follows the question beyond the silence that ends it, as a presenter leaves. */
-const MARGIN_OF_SILENCE_MS = 1_000;
 
 /** How long the detector may take to hear the replayed question, which is handed over at once. */
 const QUESTION_END_LIMIT_MS = 10_000;

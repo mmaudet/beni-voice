@@ -31,11 +31,12 @@ export interface WakeListeningOptions {
 }
 
 /**
- * Listens for the wake word in the frames of the microphone while Beni waits. The detector is
- * given one frame at a time, in order, and every frame that it has judged is dropped, the one in
- * which it heard the phrase end included, so that the phrase is not in the question. The frames
- * that came while it judged that one are kept, for the question that follows the wake word: a
- * detector that is slow to judge loses none of what is said after the phrase.
+ * Listens for the wake word in the frames of the microphone, while Beni waits for it and while it
+ * answers, where it stops Beni. The detector is given one frame at a time, in order, and every
+ * frame that it has judged is dropped, the one in which it heard the phrase end included, so that
+ * the phrase is not in the question. The frames that came while it judged that one are kept, for
+ * the question that follows the wake word: a detector that is slow to judge loses none of what is
+ * said after the phrase.
  */
 export class WakeListening {
   readonly #detection: WakeWordDetection;

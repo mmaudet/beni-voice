@@ -17,10 +17,17 @@ import {
   type KeychainSecret,
   LLM_API_KEY_ITEM,
 } from '../adapters/keychain.ts';
+import {
+  startLivekitWakeWordDetector,
+  WAKE_WORD_MODEL_PATH,
+} from '../adapters/livekit-wake-word.ts';
 import { makeOpenAiChatModel, type OpenAiChatModel } from '../adapters/openai-chat-model.ts';
 import { runProcess } from '../adapters/processes.ts';
+import { SILERO_MODEL_PATH } from '../adapters/silero-model.ts';
+import { startSileroVoiceDetector } from '../adapters/silero-vad.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
-import { FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
+import { cutIntoFrames, findWakeWordSkipReason } from '../adapters/test-speech.ts';
+import { type AudioFrame, FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import { Conversation, type ConversationSettings } from '../conversation/conversation.ts';
@@ -34,6 +41,7 @@ import type {
   TurnEvent,
   VoiceDetector,
   VoiceProvider,
+  WakeWordDetector,
 } from '../conversation/ports.ts';
 import type { SourceName } from '../conversation/sources.ts';
 import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
@@ -154,6 +162,9 @@ export function findSpeechProblems(answer: string): string[] {
 /** The word that the transcription service has the model hear before a French question. */
 export const PRIMER_WORD = /^\s*bonjour\b/i;
 
+/** Words that start as Beni's name does, however the transcription spells it: Béni, Benny... */
+export const BENI_NAME = /\bb[eéè]r?n/iu;
+
 /** A brain that says the question back, for the tests of the voice chain around the brain. */
 export const ECHO_BRAIN: Brain = {
   answer: (question) =>
@@ -263,10 +274,66 @@ export function joinWavs(sounds: readonly Uint8Array[]): Uint8Array {
   return encodeWav(Buffer.concat(sounds.map(getMicrophonePcm)), MICROPHONE_SAMPLE_RATE);
 }
 
+/** The room before anyone speaks, and the pause that the presenter leaves after the wake phrase. */
+export const LEAD_IN_MS = 500;
+export const PAUSE_AFTER_PHRASE_MS = 500;
+
+/** How much silence follows a question beyond the silence that ends it, as a presenter leaves. */
+export const MARGIN_OF_SILENCE_MS = 1_000;
+
+/**
+ * The real detectors of hands-free listening, Silero VAD and the wake word model, which the tests
+ * of the wake word run against.
+ */
+export interface HandsFreeDetectors {
+  readonly ok: true;
+  readonly voiceDetector: VoiceDetector;
+  readonly wakeWord: WakeWordDetector;
+}
+
+/** Why the tests of the wake word cannot run on this machine. */
+export interface HandsFreeDetectorsSkip {
+  readonly ok: false;
+  readonly skipReason: string;
+}
+
+/**
+ * Starts the real detectors of hands-free listening, unless this machine lacks the wake word model
+ * or the macOS voices that say the phrase, in which case it returns why. The reason is also written
+ * to stderr, once, as vitest shows why a test is skipped only for a single file run in a terminal,
+ * or with the verbose reporter: the notice reads "The end-to-end tests of" what testsOf says,
+ * "are skipped".
+ */
+export async function startHandsFreeDetectors(
+  config: Config,
+  testsOf: string,
+): Promise<HandsFreeDetectors | HandsFreeDetectorsSkip> {
+  const skipReason = await findWakeWordSkipReason(Object.values(config.voices.say));
+  if (skipReason !== null) {
+    process.stderr.write(`The end-to-end tests of ${testsOf} are skipped. ${skipReason}\n`);
+    return { ok: false, skipReason };
+  }
+  const silero = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
+  if (!silero.ok) {
+    throw new Error(silero.error);
+  }
+  const model = await startLivekitWakeWordDetector({ modelPath: WAKE_WORD_MODEL_PATH });
+  if (!model.ok) {
+    throw new Error(model.error);
+  }
+  return { ok: true, voiceDetector: silero.detector, wakeWord: model.detector };
+}
+
 /** A microphone that stays open, as the one of hands-free listening does, and tells whether it is. */
 export interface ReplayMicrophone extends Recorder {
   /** Whether it was started, and has been neither stopped nor discarded since. */
   readonly isOpen: boolean;
+  /**
+   * The presenter says the sound, a WAV as the microphone records it, from now on: the microphone
+   * hands it out as it hands out the others, after the frames that are still to come. Said once
+   * the microphone is closed, it is never heard. Saying cannot fail, so there is nothing to return.
+   */
+  say(sound: Uint8Array): void;
 }
 
 /** How many frames the replayed microphone hands out at a time, and how long it waits between. */
@@ -279,43 +346,58 @@ const REPLAY_INTERVAL_MS = 100;
  * goes by, never all at once, which no detector that keeps pace with a microphone is asked to take
  * in; it does so ten times as fast, 31 frames every 100 ms, to spare the test the wait, after the
  * first frame, which it hands out as it starts, as a recorder does. Once the sounds are over it
- * hears nothing more, and stays open until it is stopped or discarded. It starts once.
+ * hears nothing more, until the test has it say another sound, and stays open until it is stopped
+ * or discarded. It starts once.
  */
 export function makeReplayMicrophone(sounds: readonly Uint8Array[]): ReplayMicrophone {
-  const cutter = new FrameCutter();
-  const frames = [...cutter.push(Buffer.concat(sounds.map(getMicrophonePcm))), ...cutter.flush()];
+  const frames = cutIntoFrames(Buffer.concat(sounds.map(getMicrophonePcm)));
   let isOpen = false;
   let wasStarted = false;
+  let handedOut = 0;
   let timer: NodeJS.Timeout | undefined;
+  let onFrame: ((frame: AudioFrame) => void) | null = null;
+  const handOut = (count: number): void => {
+    const next = frames.slice(handedOut, handedOut + count);
+    handedOut += next.length;
+    for (const frame of next) {
+      onFrame?.(frame);
+    }
+  };
+  /** Hands out the frames that are left, a burst at a time, while the microphone is open. */
+  const handOutWhatIsLeft = (): void => {
+    if (timer !== undefined || !isOpen || handedOut === frames.length) {
+      return;
+    }
+    timer = setInterval(() => {
+      handOut(REPLAY_FRAMES_PER_BURST);
+      if (handedOut === frames.length) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    }, REPLAY_INTERVAL_MS);
+  };
   const close = (): void => {
     isOpen = false;
     clearInterval(timer);
+    timer = undefined;
   };
   return {
     get isOpen() {
       return isOpen;
     },
-    start: (onFrame) => {
+    say: (sound) => {
+      frames.push(...cutIntoFrames(getMicrophonePcm(sound)));
+      handOutWhatIsLeft();
+    },
+    start: (hearFrame) => {
       if (wasStarted) {
         return Promise.resolve({ ok: false, error: 'the replayed microphone was started already' });
       }
       wasStarted = true;
       isOpen = true;
-      let handedOut = 0;
-      const handOut = (count: number): void => {
-        const next = frames.slice(handedOut, handedOut + count);
-        handedOut += next.length;
-        for (const frame of next) {
-          onFrame(frame);
-        }
-      };
+      onFrame = hearFrame;
       handOut(1);
-      timer = setInterval(() => {
-        handOut(REPLAY_FRAMES_PER_BURST);
-        if (handedOut === frames.length) {
-          clearInterval(timer);
-        }
-      }, REPLAY_INTERVAL_MS);
+      handOutWhatIsLeft();
       return Promise.resolve({
         ok: true,
         recording: {

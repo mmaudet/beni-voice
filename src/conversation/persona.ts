@@ -11,7 +11,11 @@ import {
 
 /** The lines of the system message that come before and after what the sources add. */
 interface PersonaBase {
-  /** Who Beni is and how it speaks. */
+  /**
+   * Who Beni is and how it speaks. Beni says its name only to say who it is, as a voice that says
+   * it can wake the wake word detector: in the full training run, Beni's own answers woke it in 17
+   * of the 107 that said "Beni", and in none of the 168 that did not.
+   */
   readonly opening: readonly string[];
   /** What Beni does when it cannot answer. */
   readonly closing: readonly string[];
@@ -21,6 +25,7 @@ const PERSONA_BASES: Readonly<Record<SessionLanguage, PersonaBase>> = {
   fr: {
     opening: [
       'Vous êtes Beni, un assistant vocal. Vous parlez à voix haute avec la personne en face de vous.',
+      'Ne dites pas votre nom, sauf quand vous dites qui vous êtes, par exemple si on vous demande « Qui êtes-vous ? ».',
       'Répondez en français, en une à trois phrases courtes, dans un style oral, et vouvoyez toujours votre interlocuteur.',
       "Commencez par l'essentiel, pour que votre première phrase réponde déjà à la question.",
       "Tout ce que vous écrivez est lu à voix haute : pas de listes, de titres, de markdown, de liens ni d'emojis.",
@@ -34,6 +39,7 @@ const PERSONA_BASES: Readonly<Record<SessionLanguage, PersonaBase>> = {
   en: {
     opening: [
       'You are Beni, a voice assistant. You speak out loud with the person in front of you.',
+      'Do not say your name, except when you say who you are, for example if you are asked "Who are you?".',
       'Answer in English, in one to three short sentences, in a spoken style, and always stay polite.',
       'Lead with the essential, so that your first sentence already answers the question.',
       'Everything you write is read out loud: no lists, headings, markdown, links or emojis.',

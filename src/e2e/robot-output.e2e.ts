@@ -3,7 +3,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { makeDaemonBody } from '../adapters/daemon-body.ts';
 import { makeGradiumVoice } from '../adapters/gradium-voice.ts';
@@ -13,11 +13,13 @@ import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { startTtsEndpoint } from '../adapters/tts-endpoint.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
-import { Conversation } from '../conversation/conversation.ts';
-import type { Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
+import { Conversation, type ConversationPorts } from '../conversation/conversation.ts';
+import { NAME_MARGIN_MS } from '../conversation/own-name.ts';
+import type { Brain, Phase, Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { isRecord } from '../json.ts';
 import {
   ALWAYS_SPEAKING,
+  BENI_NAME,
   BeniVoiceProcess,
   CALENDAR_READING_BRAIN,
   type CapturedLogs,
@@ -26,11 +28,23 @@ import {
   fetchSaidQuestion,
   fetchTestConfig,
   findFreePort,
+  type HandsFreeDetectors,
+  joinWavs,
+  LEAD_IN_MS,
   makeCapturedLogs,
+  makeReplayMicrophone,
   makeReplayRecorder,
+  makeSilentWav,
   makeTestTempDir,
+  MARGIN_OF_SILENCE_MS,
   occurrences,
+  parseLogRecords,
+  PAUSE_AFTER_PHRASE_MS,
+  phasesOf,
+  PRIMER_WORD,
+  type ReplayMicrophone,
   ROOT,
+  startHandsFreeDetectors,
   textsOf,
 } from './support.ts';
 
@@ -97,6 +111,56 @@ const SPEECH_FETCHED_MS = 10_000;
 
 /** How long the robot speaks before the presenter stops it. */
 const SPEAKING_BEFORE_THE_STOP_MS = 300;
+
+/** What wakes Beni, and the question that the presenter asks as they interrupt it. */
+const WAKE_PHRASE = 'Hé Beni';
+const LATER_QUESTION = 'Quel temps fait-il à Paris ?';
+const LATER_KEY_WORDS = ['temps', 'paris'];
+
+/** How long a hands-free session may take to hear the wake phrase and a question, and to answer. */
+const HANDS_FREE_LIMIT_MS = 30_000;
+
+/** The phases of a session in which "Hé Beni" stops the first answer, and a question follows. */
+const PHASES_OF_AN_INTERRUPTED_SESSION: readonly Phase[] = [
+  'opening',
+  'waiting',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'waiting',
+];
+
+/** An answer that names Beni, as the persona lets Beni do when it says who it is. */
+const NAMING_ANSWER = 'Je suis Beni, votre assistant vocal.';
+
+/** How much longer than the window's margin the test waits for it to be over. */
+const MARGIN_AFTER_THE_NAME_MS = 500;
+
+/** The phases of a session in which the answer, which names Beni, is heard to its end. */
+const PHASES_OF_A_NAMED_ANSWER: readonly Phase[] = [
+  'opening',
+  'waiting',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'waiting',
+];
+
+/** The phases of that session once the wake phrase, said a second after the answer, wakes Beni. */
+const PHASES_OF_A_NAMED_ANSWER_THEN_ANOTHER: readonly Phase[] = [
+  ...PHASES_OF_A_NAMED_ANSWER,
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'waiting',
+];
 
 /** How long the robot's resume may take to show on its LEDs. */
 const RESUME_SHOWN_MS = 2_000;
@@ -412,6 +476,119 @@ describe('the robot output, against the mock daemon', () => {
     expect(beniVoice.stderr).toContain('scripts/robot-daemon.sh start');
     expect(beniVoice.stdout).not.toContain('Beni is ready');
   });
+
+  // The real wake word model and Silero VAD, with a replayed microphone that stays open: nobody
+  // presses a key, and "Hé Beni" is said as the robot speaks.
+  describe('interrupted with "Hé Beni"', () => {
+    /** Why these tests cannot run on this machine, or null when they can. */
+    let skipReason: string | null = null;
+    let detectors: HandsFreeDetectors;
+
+    beforeAll(async () => {
+      const started = await startHandsFreeDetectors(config, 'the robot and the wake word');
+      if (started.ok) {
+        detectors = started;
+      } else {
+        skipReason = started.skipReason;
+      }
+    });
+
+    it("cancels the robot's speech through the daemon, then answers the question that follows the wake phrase", async ({
+      skip,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      clearRecordedRequests();
+
+      const { shown, logs, requests } = await runHandsFreeRobotSession(
+        detectors,
+        ECHO_BRAIN,
+        async (session) => {
+          sayToBeni(session, session.sounds.laterQuestion);
+          await waitForPhases(session.shown, PHASES_OF_AN_INTERRUPTED_SESSION);
+        },
+      );
+
+      expect(problemsOf(shown)).toEqual([]);
+      const [firstHeard = '', laterHeard = ''] = textsOf(shown, 'heard');
+      for (const word of KEY_WORDS) {
+        expect(firstHeard.toLowerCase(), `the first question's "${word}"`).toContain(word);
+      }
+      // The question that follows the wake phrase is made of what comes after it only.
+      for (const word of LATER_KEY_WORDS) {
+        expect(laterHeard.toLowerCase(), `the later question's "${word}"`).toContain(word);
+      }
+      for (const word of KEY_WORDS) {
+        expect(laterHeard.toLowerCase()).not.toContain(word);
+      }
+      expect(laterHeard).not.toMatch(BENI_NAME);
+      expect(laterHeard).not.toMatch(PRIMER_WORD);
+      expect(textsOf(shown, 'answer')).toEqual([firstHeard, laterHeard]);
+      expect(shown.filter((event) => event.type === 'stopped')).toHaveLength(1);
+      // The daemon is asked to cancel the speech as soon as it was asked to say it, before the LEDs
+      // change, which show that Beni listens again, and before the later question's answer.
+      const routes = withoutStateReads(requests.map(({ route }) => route));
+      const firstSay = routes.indexOf('POST /api/voice/say');
+      expect(routes.slice(firstSay, firstSay + 3)).toEqual([
+        'POST /api/voice/say',
+        'POST /api/voice/cancel',
+        'POST /api/led/pixels',
+      ]);
+      expect(routes.filter((route) => route === 'POST /api/voice/cancel')).toHaveLength(1);
+      expect(requests.filter(({ route }) => route === 'POST /api/voice/say').map(sentText)).toEqual(
+        [firstHeard, laterHeard],
+      );
+      expect(ttsProxy.requests.map(({ body }) => isRecord(body) && body.input)).toEqual([
+        firstHeard,
+        laterHeard,
+      ]);
+      const records = parseLogRecords(logs);
+      expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(2);
+      expect(records).toContainEqual(
+        expect.objectContaining({ event: 'turn_stopped', during: 'speaking' }),
+      );
+      expect(logs).not.toContain('speech_cancel_failed');
+      expect(logs).not.toContain('leds_failed');
+    });
+
+    it("does not cancel the robot's speech while it says Beni's name, and hears the wake phrase again once a second has gone by", async ({
+      skip,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      clearRecordedRequests();
+
+      const { shown, logs, requests } = await runHandsFreeRobotSession(
+        detectors,
+        makeBrainThatNamesBeniOnce(),
+        async (session) => {
+          sayToBeni(session, null);
+          await waitForPhases(session.shown, PHASES_OF_A_NAMED_ANSWER);
+          // The detector hears nothing for a second after the voice that said the name.
+          await sleep(NAME_MARGIN_MS + MARGIN_AFTER_THE_NAME_MS);
+          sayToBeni(session, session.sounds.laterQuestion);
+          await waitForPhases(session.shown, PHASES_OF_A_NAMED_ANSWER_THEN_ANOTHER);
+        },
+      );
+
+      expect(problemsOf(shown)).toEqual([]);
+      const routes = withoutStateReads(requests.map(({ route }) => route));
+      expect(routes.filter((route) => route === 'POST /api/voice/say')).toHaveLength(2);
+      expect(routes).not.toContain('POST /api/voice/cancel');
+      expect(shown.filter((event) => event.type === 'stopped')).toEqual([]);
+      const [namedAnswer = '', laterAnswer = ''] = textsOf(shown, 'answer');
+      expect(namedAnswer).toBe(NAMING_ANSWER);
+      // The wake phrase said as the voice said the name did not wake Beni: the later question is
+      // its own.
+      expect(textsOf(shown, 'heard')).toHaveLength(2);
+      expect(laterAnswer.toLowerCase()).toContain('temps');
+      const records = parseLogRecords(logs);
+      expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(2);
+      expect(records.filter(({ event }) => event === 'turn_stopped')).toEqual([]);
+    });
+  });
 });
 
 describe('the Mac output', () => {
@@ -462,53 +639,17 @@ interface RobotTurnOptions {
  * One turn with the presenter's question, through every real adapter but the microphone, then
  * the exit.
  */
-async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> {
-  const session = new AbortController();
-  const tempDir = makeTestTempDir();
-  const logs = makeCapturedLogs();
-  try {
-    const say = makeSayVoice({ voices: config.voices.say, tempDir, signal: session.signal });
-    const said = await fetchSaidQuestion(say, QUESTION, 'fr');
-    const voice = options.makeVoice?.(session.signal) ?? say;
+function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> {
+  return runInARobotSession(async (session) => {
+    const said = await fetchSaidQuestion(session.say, QUESTION, 'fr');
     const readsTheCalendar = options.readsTheCalendar ?? false;
-    const shown: TurnEvent[] = [];
-    const conversation = new Conversation(
-      {
-        clock: SYSTEM_CLOCK,
-        recorder: makeReplayRecorder([said]),
-        voiceDetector: ALWAYS_SPEAKING,
-        transcriber: makeTranscriptionClient({
-          url: config.transcriptionUrl,
-          signal: session.signal,
-        }),
-        brain: readsTheCalendar ? CALENDAR_READING_BRAIN : ECHO_BRAIN,
-        voices: [voice],
-        output: {
-          kind: 'robot',
-          body: makeDaemonBody({
-            url: daemonProxy.url,
-            signal: session.signal,
-            logger: logs.logger,
-          }),
-        },
-        display: {
-          show: (event) => {
-            shown.push(event);
-          },
-        },
-        logger: logs.logger,
-      },
-      makeConversationSettings(config, 'fr'),
-    );
-    const tts = await startTtsEndpoint({
-      port: ttsPort,
-      renderSpeech: (text) => conversation.renderSpeech(text),
-      logger: logs.logger,
-    });
-    if (!tts.ok) {
-      throw new Error(`the TTS endpoint did not start: ${tts.error}`);
-    }
-    try {
+    const ports: RobotConversationPorts = {
+      recorder: makeReplayRecorder([said]),
+      voiceDetector: ALWAYS_SPEAKING,
+      brain: readsTheCalendar ? CALENDAR_READING_BRAIN : ECHO_BRAIN,
+      voices: [options.makeVoice?.(session.signal) ?? session.say],
+    };
+    await runWithTheRobotSpeaking(session, ports, async (conversation) => {
       if (readsTheCalendar) {
         await conversation.renderAcknowledgements();
       }
@@ -522,17 +663,205 @@ async function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> 
         await conversation.pushToTalk();
       }
       await answering;
-      await options.beforeExit?.(logs);
+      await options.beforeExit?.(session.logs);
       // Exits as beni-voice does, which waits for the LED changes still in flight.
       await conversation.shutdown();
-    } finally {
-      await tts.endpoint.close();
-    }
-    return { shown, logs: logs.text };
+    });
+    return { shown: session.shown, logs: session.logs.text };
+  });
+}
+
+/** What the tests that have the robot speak through beni-voice share in a session. */
+interface RobotSession {
+  /** Aborted as the session ends, which cancels what is still under way. */
+  readonly signal: AbortSignal;
+  /** The voice that speaks, and also says the presenter's questions. */
+  readonly say: VoiceProvider;
+  /** What Beni shows, and what it logs, so far. */
+  readonly shown: TurnEvent[];
+  readonly logs: CapturedLogs;
+}
+
+/** What a session sets up for the conversation: the microphone, the detectors, the brain and the voices. */
+type RobotConversationPorts = Pick<
+  ConversationPorts,
+  'recorder' | 'voiceDetector' | 'wakeWord' | 'brain' | 'voices'
+>;
+
+/**
+ * Runs the work in a session, through every real adapter but the microphone, and ends the session
+ * with it, whether it succeeds or fails: the voice is say.
+ */
+async function runInARobotSession<T>(work: (session: RobotSession) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  const tempDir = makeTestTempDir();
+  try {
+    const say = makeSayVoice({ voices: config.voices.say, tempDir, signal: abort.signal });
+    return await work({ signal: abort.signal, say, shown: [], logs: makeCapturedLogs() });
   } finally {
-    session.abort();
+    abort.abort();
     rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Runs the work with a conversation that speaks through the robot's daemon, and the TTS endpoint
+ * that serves the audio which the daemon fetches. The endpoint closes with the work.
+ */
+async function runWithTheRobotSpeaking(
+  session: RobotSession,
+  ports: RobotConversationPorts,
+  work: (conversation: Conversation) => Promise<void>,
+): Promise<void> {
+  const { signal, shown, logs } = session;
+  const conversation = new Conversation(
+    {
+      clock: SYSTEM_CLOCK,
+      ...ports,
+      transcriber: makeTranscriptionClient({ url: config.transcriptionUrl, signal }),
+      output: {
+        kind: 'robot',
+        body: makeDaemonBody({ url: daemonProxy.url, signal, logger: logs.logger }),
+      },
+      display: {
+        show: (event) => {
+          shown.push(event);
+        },
+      },
+      logger: logs.logger,
+    },
+    makeConversationSettings(config, 'fr'),
+  );
+  const tts = await startTtsEndpoint({
+    port: ttsPort,
+    renderSpeech: (text) => conversation.renderSpeech(text),
+    logger: logs.logger,
+  });
+  if (!tts.ok) {
+    throw new Error(`the TTS endpoint did not start: ${tts.error}`);
+  }
+  try {
+    await work(conversation);
+  } finally {
+    await tts.endpoint.close();
+  }
+}
+
+/** What the presenter says to Beni in a hands-free session, as the microphone records it. */
+interface HandsFreeSounds {
+  readonly wakePhrase: Uint8Array;
+  readonly question: Uint8Array;
+  readonly laterQuestion: Uint8Array;
+}
+
+/** What a test of a hands-free session does once the robot speaks, and what Beni showed so far. */
+interface HandsFreeSession {
+  readonly microphone: ReplayMicrophone;
+  readonly sounds: HandsFreeSounds;
+  readonly shown: readonly TurnEvent[];
+}
+
+interface HandsFreeRobotRun {
+  readonly shown: readonly TurnEvent[];
+  readonly logs: string;
+  /** What the daemon was asked since the session began. */
+  readonly requests: readonly RecordedRequest[];
+}
+
+/**
+ * A session in which Beni waits for its wake word in a replayed microphone that stays open, and
+ * speaks through the robot, through every real adapter but the microphone: the presenter says
+ * "Hé Beni" and a first question, and once the daemon has fetched the audio of the answer, and the
+ * robot has spoken a moment, the test has the presenter act.
+ */
+function runHandsFreeRobotSession(
+  { voiceDetector, wakeWord }: HandsFreeDetectors,
+  brain: Brain,
+  presenterActs: (session: HandsFreeSession) => Promise<void>,
+): Promise<HandsFreeRobotRun> {
+  return runInARobotSession(async (robot) => {
+    const sounds: HandsFreeSounds = {
+      wakePhrase: await fetchSaidQuestion(robot.say, WAKE_PHRASE, 'fr'),
+      question: await fetchSaidQuestion(robot.say, QUESTION, 'fr'),
+      laterQuestion: await fetchSaidQuestion(robot.say, LATER_QUESTION, 'fr'),
+    };
+    const microphone = makeReplayMicrophone([makeSilentWav(LEAD_IN_MS)]);
+    const ports: RobotConversationPorts = {
+      recorder: microphone,
+      voiceDetector,
+      wakeWord,
+      brain,
+      voices: [robot.say],
+    };
+    await runWithTheRobotSpeaking(robot, ports, async (conversation) => {
+      const session: HandsFreeSession = { microphone, sounds, shown: robot.shown };
+      await conversation.start();
+      sayToBeni(session, sounds.question);
+      // The endpoint logs a request once the daemon has the audio, which it then plays.
+      const isAnswerFetched = (): boolean => robot.logs.text.includes('"event":"tts_request"');
+      if (!(await waitUntil(isAnswerFetched, HANDS_FREE_LIMIT_MS))) {
+        throw new Error('the daemon did not get the answer in time');
+      }
+      await sleep(SPEAKING_BEFORE_THE_STOP_MS);
+      await presenterActs(session);
+      await conversation.shutdown();
+      expect(microphone.isOpen, 'the quit left the microphone open').toBe(false);
+    });
+    return { shown: robot.shown, logs: robot.logs.text, requests: [...daemonProxy.requests] };
+  });
+}
+
+/**
+ * The presenter says "Hé Beni", then, after a pause, the question and the silence that ends it,
+ * when there is one.
+ */
+function sayToBeni({ microphone, sounds }: HandsFreeSession, question: Uint8Array | null): void {
+  microphone.say(
+    joinWavs([
+      sounds.wakePhrase,
+      ...(question === null
+        ? []
+        : [
+            makeSilentWav(PAUSE_AFTER_PHRASE_MS),
+            question,
+            makeSilentWav(config.question.silenceMs + MARGIN_OF_SILENCE_MS),
+          ]),
+    ]),
+  );
+}
+
+/** Waits until Beni has shown these phases, and only these, in this order. */
+async function waitForPhases(shown: readonly TurnEvent[], phases: readonly Phase[]): Promise<void> {
+  await vi.waitFor(
+    () => {
+      expect(phasesOf(shown)).toEqual(phases);
+    },
+    { timeout: HANDS_FREE_LIMIT_MS, interval: 100 },
+  );
+}
+
+/** A brain that answers its first question with a text that names Beni, then says the questions back. */
+function makeBrainThatNamesBeniOnce(): Brain {
+  let answers = 0;
+  return {
+    answer: (question, history, options) => {
+      answers += 1;
+      return answers === 1
+        ? Promise.resolve({
+            ok: true,
+            text: NAMING_ANSWER,
+            leftOut: null,
+            toolUses: [],
+            modelCalls: [],
+          })
+        : ECHO_BRAIN.answer(question, history, options);
+    },
+  };
+}
+
+/** The text of a request to say something, which the daemon was sent. */
+function sentText({ body }: RecordedRequest): string | null {
+  return isRecord(body) && typeof body.text === 'string' ? body.text : null;
 }
 
 /** beni-voice as a command, speaking through the robot whose daemon it reaches at url. */

@@ -59,6 +59,11 @@ export async function sayFrames(
   if (pcm === null) {
     throw new Error('say did not write 16 kHz mono 16-bit samples');
   }
+  return cutIntoFrames(pcm);
+}
+
+/** The microphone's frames of the samples, the last one padded with zeros if it falls short. */
+export function cutIntoFrames(pcm: Uint8Array): AudioFrame[] {
   const cutter = new FrameCutter();
   return [...cutter.push(pcm), ...cutter.flush()];
 }

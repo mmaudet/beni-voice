@@ -5,6 +5,7 @@ import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
 import type { SessionLanguage } from './language.ts';
+import { NAME_MARGIN_MS } from './own-name.ts';
 import type {
   BodyCommandResult,
   ChatMessage,
@@ -15,6 +16,7 @@ import type {
   LogFields,
   LossListener,
   OutputTarget,
+  Phase,
   Playback,
   PlayingAudio,
   ReasoningEffort,
@@ -113,6 +115,11 @@ interface Script {
   readonly microphoneError?: string;
   /** The microphone starts once this promise settles, as it takes a moment to open. */
   readonly microphoneGate?: Promise<unknown>;
+  /**
+   * What each start of the microphone does, in turn, from the first, in place of microphoneError
+   * and microphoneGate; past them, those apply.
+   */
+  readonly microphoneStarts?: readonly FakeMicrophoneStart[];
   /** The frames that the microphone hands out as it starts, before it says that audio flows. */
   readonly framesAtStart?: readonly AudioFrame[];
   /** The frames that it still holds when the question ends, and hands out as it stops. */
@@ -362,6 +369,12 @@ function* recordingCancellation(
   }
 }
 
+/** A start of the microphone, which waits for its gate to open, or fails with its error. */
+interface FakeMicrophoneStart {
+  readonly gate?: Promise<unknown>;
+  readonly error?: string;
+}
+
 /** A playback on the Mac's speaker, which ends once its gate opens, with how it ended. */
 interface FakePlayback {
   readonly gate?: Promise<unknown>;
@@ -475,6 +488,16 @@ interface RobotScript {
    * the daemon then never answers.
    */
   readonly stopWhileSaying?: string;
+  /**
+   * The presenter says "Hé Beni" while the robot says this text: the microphone hands out the end
+   * of the wake phrase as the daemon plays it. The daemon goes on, unless it is asked to cancel the
+   * speech, and then never answers the request to speak.
+   */
+  readonly hearsTheWakePhraseWhileSaying?: string;
+  /** The same, as the daemon is asked to say this text, before it has fetched its audio. */
+  readonly hearsTheWakePhraseBeforeTheAudio?: string;
+  /** The daemon answers a request to cancel the speech once this promise settles. */
+  readonly cancelGate?: Promise<unknown>;
 }
 
 interface LogRecord {
@@ -597,6 +620,7 @@ function setUp(script: Script = {}): Beni {
     toolsDone: [],
   };
   const playbacks = [...(script.playbacks ?? [])];
+  const microphoneStarts = [...(script.microphoneStarts ?? [])];
   const speaker: Speaker = {
     start: (): PlayingAudio => {
       const received: Uint8Array[] = [];
@@ -648,6 +672,18 @@ function setUp(script: Script = {}): Beni {
     },
   };
   const robot = script.robot ?? {};
+  /** How many times the daemon was asked to cancel the speech. */
+  let speechCancels = 0;
+  /**
+   * The presenter says "Hé Beni": the microphone hands out the end of the wake phrase, and Beni
+   * goes on as far as it can. Tells whether it asked the daemon to cancel the speech.
+   */
+  const hearTheWakePhrase = async (): Promise<'stopped' | 'went on'> => {
+    const cancelsBefore = speechCancels;
+    beni.hear(PHRASE_END);
+    await settle();
+    return speechCancels > cancelsBefore ? 'stopped' : 'went on';
+  };
   const command = (name: string, error?: string): Promise<BodyCommandResult> => {
     beni.timeline.push(name);
     return Promise.resolve(error === undefined ? { ok: true } : { ok: false, error });
@@ -674,7 +710,9 @@ function setUp(script: Script = {}): Beni {
     // Like the daemon, which answers once the speech has stopped.
     cancelSpeech: async (): Promise<BodyCommandResult> => {
       beni.timeline.push('cancelSpeech');
+      speechCancels += 1;
       await settle();
+      await robot.cancelGate;
       beni.timeline.push('speech cancelled');
       return { ok: true };
     },
@@ -696,11 +734,23 @@ function setUp(script: Script = {}): Beni {
       if (robot.fetchesAudio === false) {
         return { ok: true };
       }
+      if (
+        robot.hearsTheWakePhraseBeforeTheAudio === text &&
+        (await hearTheWakePhrase()) === 'stopped'
+      ) {
+        return new Promise(() => undefined);
+      }
       const audio = await conversation.renderSpeech(text);
       if (!audio.ok) {
         return { ok: false, error: 'HTTP status server error (500 Internal Server Error)' };
       }
       beni.played.push(hearText(audio.wav));
+      if (
+        robot.hearsTheWakePhraseWhileSaying === text &&
+        (await hearTheWakePhrase()) === 'stopped'
+      ) {
+        return new Promise(() => undefined);
+      }
       clock.advance(script.durations?.playback ?? 0);
       return { ok: true };
     },
@@ -848,15 +898,17 @@ function setUp(script: Script = {}): Beni {
       recorder: {
         start: async (onFrame: FrameListener, onLost?: LossListener): Promise<RecorderStart> => {
           beni.microphone.push('start');
-          if (script.microphoneError !== undefined) {
-            return { ok: false, error: script.microphoneError };
+          const thisStart = microphoneStarts.shift();
+          const error = thisStart?.error ?? script.microphoneError;
+          if (error !== undefined) {
+            return { ok: false, error };
           }
           hearing.listener = onFrame;
           hearing.onLost = onLost ?? null;
           for (const frame of script.framesAtStart ?? []) {
             onFrame(frame);
           }
-          await script.microphoneGate;
+          await (thisStart?.gate ?? script.microphoneGate);
           return {
             ok: true,
             recording: {
@@ -1060,6 +1112,7 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
   fr: [
     CONTEXT_LINES.fr,
     'Vous êtes Beni, un assistant vocal. Vous parlez à voix haute avec la personne en face de vous.',
+    'Ne dites pas votre nom, sauf quand vous dites qui vous êtes, par exemple si on vous demande « Qui êtes-vous ? ».',
     'Répondez en français, en une à trois phrases courtes, dans un style oral, et vouvoyez toujours votre interlocuteur.',
     "Commencez par l'essentiel, pour que votre première phrase réponde déjà à la question.",
     "Tout ce que vous écrivez est lu à voix haute : pas de listes, de titres, de markdown, de liens ni d'emojis.",
@@ -1086,6 +1139,7 @@ const SYSTEM_MESSAGES: Readonly<Record<SessionLanguage, string>> = {
   en: [
     CONTEXT_LINES.en,
     'You are Beni, a voice assistant. You speak out loud with the person in front of you.',
+    'Do not say your name, except when you say who you are, for example if you are asked "Who are you?".',
     'Answer in English, in one to three short sentences, in a spoken style, and always stay polite.',
     'Lead with the essential, so that your first sentence already answers the question.',
     'Everything you write is read out loud: no lists, headings, markdown, links or emojis.',
@@ -1375,7 +1429,7 @@ describe("Beni's system message", () => {
     await askAQuestion(beni);
 
     const lines = SYSTEM_MESSAGES.fr.split('\n');
-    const base = [...lines.slice(0, 6), ...lines.slice(-2)];
+    const base = [...lines.slice(0, 7), ...lines.slice(-2)];
     expect(systemMessageOf(beni.chatRequests[0]).split('\n')).toEqual(base);
     expect(beni.toolsOffered).toEqual([[]]);
   });
@@ -1519,12 +1573,18 @@ function silence(frames: number): AudioFrame[] {
   return Array.from({ length: frames }, () => SILENCE);
 }
 
+/** The silence that ends a question at the default settings: 0.8 s, which is 25 frames of 32 ms. */
+const END_OF_QUESTION = silence(25);
+
+/** The first sample of each of those frames, which is what the WAV of a question reads back as. */
+const END_OF_QUESTION_SAMPLES = END_OF_QUESTION.map((frame) => frame[0] ?? Number.NaN);
+
 describe('a question that ends in silence', () => {
   it('is answered once 0.8 s of silence follows speech, without a second press of the talk key', async () => {
     const beni = setUp({ questions: ['Quel temps fait-il ?'] });
 
     await beni.conversation.pushToTalk();
-    beni.hear(SPEECH, SPEECH, ...silence(25));
+    beni.hear(SPEECH, SPEECH, ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
@@ -1587,7 +1647,7 @@ describe('a question that ends in silence', () => {
   });
 
   it('is judged from its first frame, the one that the microphone hands out as it starts', async () => {
-    const beni = setUp({ framesAtStart: [SPEECH, ...silence(25)] });
+    const beni = setUp({ framesAtStart: [SPEECH, ...END_OF_QUESTION] });
 
     await beni.conversation.pushToTalk();
     await settle();
@@ -1611,7 +1671,7 @@ describe('a question that ends in silence', () => {
     const beni = setUp();
 
     await beni.conversation.pushToTalk();
-    beni.hear(SPEECH, ...silence(25));
+    beni.hear(SPEECH, ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
     await beni.conversation.pushToTalk();
@@ -1630,7 +1690,7 @@ describe('a question that ends in silence', () => {
     });
 
     await beni.conversation.pushToTalk();
-    beni.hear(SPEECH, ...silence(25));
+    beni.hear(SPEECH, ...END_OF_QUESTION);
     await beni.conversation.pushToTalk();
     await beni.conversation.pushToTalk();
     beni.hear(SPEECH);
@@ -1666,7 +1726,7 @@ describe('a question that ends in silence', () => {
     const beni = setUp({ transcriptionGate: transcribing.promise });
 
     await beni.conversation.pushToTalk();
-    beni.hear(SPEECH, ...silence(25));
+    beni.hear(SPEECH, ...END_OF_QUESTION);
     await settle();
     transcribing.reject(new Error('the transcriber broke'));
     await beni.conversation.waitUntilTheTurnEnds();
@@ -1871,7 +1931,7 @@ describe('a question whose audio stops coming', () => {
     await beni.conversation.pushToTalk();
     const afterTheTalkKey = beni.clock.callsToCome;
     await beni.conversation.pushToTalk();
-    beni.hear(SPEECH, ...silence(25));
+    beni.hear(SPEECH, ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
     const afterTheSilence = beni.clock.callsToCome;
@@ -3284,6 +3344,17 @@ function settle(): Promise<void> {
   return new Promise((resolve) => {
     setImmediate(resolve);
   });
+}
+
+/**
+ * Lets each fake go on until the condition holds, which takes a few turns of the event loop when a
+ * fake waits for one of its own.
+ */
+async function settleUntil(condition: () => boolean): Promise<void> {
+  for (let turns = 0; turns < 20 && !condition(); turns += 1) {
+    await settle();
+  }
+  expect(condition(), 'what the test waited for happened').toBe(true);
 }
 
 function isSpeakerStart(event: SpeakerEvent): boolean {
@@ -4961,7 +5032,7 @@ describe('the log of how a question ended', () => {
     beni.hear(SPEECH);
     await settle();
     beni.clock.advance(3000);
-    beni.hear(...silence(25));
+    beni.hear(...END_OF_QUESTION);
     await settle();
 
     expect(endsOf(beni)).toEqual([
@@ -5016,7 +5087,7 @@ describe('the log of how a question ended', () => {
     const beni = setUp({ questions: ['Quel temps fait-il à Paris ?'] });
 
     await beni.conversation.pushToTalk();
-    beni.hear(SPEECH, ...silence(25));
+    beni.hear(SPEECH, ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
@@ -5256,6 +5327,16 @@ async function wakeBeni(beni: Beni): Promise<void> {
   await settle();
 }
 
+/**
+ * Wakes Beni and has the presenter ask a question, which ends in silence, then lets each fake go
+ * on as far as it can: the turn is under way, and held wherever the script holds it.
+ */
+async function wakeBeniAndAsk(beni: Beni): Promise<void> {
+  await wakeBeni(beni);
+  beni.hear(SPEECH, ...END_OF_QUESTION);
+  await settle();
+}
+
 /** The first sample of each frame in the audio of a WAV made of frames from makeFrame. */
 function framesOfTheWav(wav: Uint8Array): number[] {
   const { samples } = readWav(wav);
@@ -5268,6 +5349,11 @@ function framesOfTheWav(wav: Uint8Array): number[] {
 /** The logs of the given event. */
 function logsOf(beni: Beni, event: string): LogRecord[] {
   return beni.logs.filter((record) => record.event === event);
+}
+
+/** The log that tells the presenter stopped the turn while Beni was in the phase. */
+function turnStoppedDuring(phase: Phase): LogRecord {
+  return { level: 'info', event: 'turn_stopped', fields: { during: phase } };
 }
 
 describe('hands-free listening: waiting for the wake word', () => {
@@ -5309,7 +5395,7 @@ describe('hands-free listening: waiting for the wake word', () => {
 
     await beni.conversation.start();
     for (let round = 0; round < 40; round += 1) {
-      beni.hear(...silence(25), SPEECH, SPEECH);
+      beni.hear(...END_OF_QUESTION, SPEECH, SPEECH);
       await settle();
     }
 
@@ -5346,18 +5432,17 @@ describe('hands-free listening: the wake word', () => {
 
   it('starts the question where the phrase ends: the phrase, and what came before, are not heard again', async () => {
     const beni = setUp({ wakeWord: {}, questions: ["Qu'est-ce que j'ai à l'agenda ?"] });
-    const silenceOfTheEnd = Array.from({ length: 25 }, () => 0);
 
     await beni.conversation.start();
     beni.hear(makeFrame(11), makeFrame(12), PHRASE, PHRASE_END);
     await settle();
-    beni.hear(makeFrame(21), makeFrame(22), ...silence(25));
+    beni.hear(makeFrame(21), makeFrame(22), ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
-    expect(beni.detected.frames).toEqual([21, 22, ...silenceOfTheEnd]);
+    expect(beni.detected.frames).toEqual([21, 22, ...END_OF_QUESTION_SAMPLES]);
     expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
-      [21, 22, ...silenceOfTheEnd],
+      [21, 22, ...END_OF_QUESTION_SAMPLES],
     ]);
     expect(beni.played).toEqual(["Qu'est-ce que j'ai à l'agenda ?"]);
   });
@@ -5395,13 +5480,13 @@ describe('hands-free listening: the wake word', () => {
     });
 
     await beni.conversation.start();
-    beni.hear(PHRASE, PHRASE_END, SPEECH, SPEECH, ...silence(25));
+    beni.hear(PHRASE, PHRASE_END, SPEECH, SPEECH, ...END_OF_QUESTION);
     verdicts.resolve(undefined);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
     expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
-      [1000, 1000, ...Array.from({ length: 25 }, () => 0)],
+      [1000, 1000, ...END_OF_QUESTION_SAMPLES],
     ]);
     expect(beni.played).toEqual(['Quelle heure est-il ?']);
   });
@@ -5430,36 +5515,47 @@ describe('hands-free listening: the wake word', () => {
     });
 
     await wakeBeni(beni);
-    beni.hear(makeFrame(31), ...silence(25));
+    beni.hear(makeFrame(31), ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
     beni.hear(PHRASE_END);
     await settle();
-    beni.hear(makeFrame(32), ...silence(25));
+    beni.hear(makeFrame(32), ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
     expect(beni.played).toEqual(['Première question.', 'Deuxième question.']);
     expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav)[0])).toEqual([31, 32]);
     expect(beni.microphone).toEqual(['start']);
-    expect(beni.wakeDetected.waits).toBe(3);
+    // A detection for each wait, and for each turn, in which the wake word stops Beni.
+    expect(beni.wakeDetected.waits).toBe(5);
   });
 
-  it('does not hear the microphone while it answers, so what Beni hears of itself wakes nobody', async () => {
+  it('gives the frames that come during the turn to the wake word detector alone, and the turn goes on when nothing wakes it', async () => {
     const transcription = Promise.withResolvers<undefined>();
     const beni = setUp({ wakeWord: {}, transcriptionGate: transcription.promise });
 
-    await wakeBeni(beni);
-    beni.hear(SPEECH, ...silence(25));
-    await settle();
-    beni.hear(PHRASE_END, SPEECH);
+    await wakeBeniAndAsk(beni);
+    beni.hear(makeFrame(21), SPEECH);
     await settle();
     transcription.resolve(undefined);
     await beni.conversation.waitUntilTheTurnEnds();
 
-    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE]);
-    expect(beni.detected.questions).toBe(1);
-    expect(phasesOf(beni).at(-1)).toBe('waiting');
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE, 21, 1000]);
+    expect(beni.detected.frames).toEqual([1000, ...END_OF_QUESTION_SAMPLES]);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [1000, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.wakeDetected.mostAtOnce).toBe(1);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'waiting',
+    ]);
   });
 
   it('hears the phrase handed out as the microphone starts, before it has finished opening', async () => {
@@ -5475,7 +5571,7 @@ describe('hands-free listening: the wake word', () => {
     await settle();
     opening.resolve(undefined);
     await starting;
-    beni.hear(SPEECH, ...silence(25));
+    beni.hear(SPEECH, ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
@@ -5497,9 +5593,7 @@ describe('hands-free listening: the wake word', () => {
       transcription: { ok: true, text: 'Quel temps fait-il à Paris ?' },
     });
 
-    await wakeBeni(beni);
-    beni.hear(SPEECH, ...silence(25));
-    await settle();
+    await wakeBeniAndAsk(beni);
     await beni.conversation.waitUntilTheTurnEnds();
 
     expect(logsOf(beni, 'wake_word')).toEqual([{ level: 'info', event: 'wake_word', fields: {} }]);
@@ -5560,9 +5654,7 @@ describe('hands-free listening: the talk key', () => {
     const transcription = Promise.withResolvers<undefined>();
     const beni = setUp({ wakeWord: {}, transcriptionGate: transcription.promise });
 
-    await wakeBeni(beni);
-    beni.hear(SPEECH, ...silence(25));
-    await settle();
+    await wakeBeniAndAsk(beni);
     await beni.conversation.pushToTalk();
     transcription.resolve(undefined);
     await beni.conversation.waitUntilTheTurnEnds();
@@ -5571,6 +5663,653 @@ describe('hands-free listening: the talk key', () => {
     expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'transcribing', 'waiting']);
     expect(beni.microphone).toEqual(['start']);
     expect(beni.played).toEqual([]);
+  });
+});
+
+describe('interrupting Beni with the wake word', () => {
+  it('silences Beni as it speaks, as the talk key does, and then listens', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Raconte-moi une histoire.'],
+      chatReplies: [{ ok: true, text: 'Il était une fois un robot.' }],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.speaker.at(-1)).toEqual({ stoppedAtMs: 0 });
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'listening',
+    ]);
+    expect(linesOf(beni)).toEqual([
+      { type: 'heard', text: 'Raconte-moi une histoire.' },
+      { type: 'answer', text: 'Il était une fois un robot.' },
+      { type: 'stopped' },
+    ]);
+    expect(timingsOf(beni)).toBeNull();
+    expect(problemsOf(beni)).toEqual([]);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(logsOf(beni, 'wake_word')).toHaveLength(2);
+    expect(beni.microphone).toEqual(['start']);
+  });
+
+  it('makes the next question of the frames that came after the phrase, and keeps the answer that it stopped in the history', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
+      chatReplies: [
+        { ok: true, text: 'Il était une fois un robot.' },
+        { ok: true, text: 'Il parla.' },
+      ],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+
+    // The phrase, and the next question in the same breath.
+    beni.hear(makeFrame(11), PHRASE, PHRASE_END, makeFrame(51), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [1000, ...END_OF_QUESTION_SAMPLES],
+      [51, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.played).toEqual(['Il était une fois un robot.', 'Il parla.']);
+    expect(beni.chatRequests.at(-1)).toEqual([
+      { role: 'system', content: SYSTEM_MESSAGES.fr },
+      { role: 'user', content: 'Raconte-moi une histoire.' },
+      { role: 'assistant', content: 'Il était une fois un robot.', toolCalls: [] },
+      { role: 'user', content: 'Et ensuite ?' },
+    ]);
+  });
+
+  it('stops the acknowledgement that Beni says while it reads Twake, and the answer never comes', async () => {
+    const acknowledging = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      playbacks: [{ gate: acknowledging.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.played).toEqual(['Je regarde votre agenda.']);
+    expect(beni.speaker.at(-1)).toEqual({ stoppedAtMs: 0 });
+    expect(linesOf(beni).map((event) => event.type)).toEqual([
+      'heard',
+      'acknowledgement',
+      'stopped',
+    ]);
+    expect(phasesOf(beni).slice(-2)).toEqual(['thinking', 'listening']);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('thinking')]);
+    expect(logsOf(beni, 'acknowledgement_failed')).toEqual([]);
+  });
+
+  it("cancels the language model's request while Beni thinks, and says nothing", async () => {
+    const beni = setUp({ wakeWord: {}, chatReplies: ['held'] });
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.cancelled).toEqual(['chat model']);
+    expect(beni.voicesAsked).toEqual([]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'stopped']);
+    expect(phasesOf(beni).slice(-2)).toEqual(['thinking', 'listening']);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('thinking')]);
+  });
+
+  it('ends the turn at once during the transcription, whose result goes unheeded', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, transcriptionGate: transcription.promise });
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(PHRASE_END);
+    await settle();
+    const endedBeforeTheTranscription = phasesOf(beni).at(-1) === 'listening';
+    transcription.resolve(undefined);
+    await settle();
+
+    expect(endedBeforeTheTranscription).toBe(true);
+    expect(beni.chatRequests).toEqual([]);
+    expect(linesOf(beni)).toEqual([{ type: 'stopped' }]);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('transcribing')]);
+  });
+
+  it('stops a turn whose question was asked with the talk key, in the microphone that is open', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Raconte-moi une histoire.'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.start();
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+
+    const answering = beni.conversation.pushToTalk();
+    await settle();
+    beni.hear(PHRASE_END);
+    await answering;
+
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'listening',
+    ]);
+    expect(beni.speaker.at(-1)).toEqual({ stoppedAtMs: 0 });
+    expect(logsOf(beni, 'wake_word')).toHaveLength(1);
+  });
+
+  it('waits for the wake word again, in the same microphone, once the question that followed is answered', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+    beni.hear(PHRASE_END, makeFrame(61), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(phasesOf(beni).slice(-6)).toEqual([
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'waiting',
+      'listening',
+    ]);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.wakeDetected.waits).toBe(4);
+  });
+
+  it('is left to the talk key once hands-free listening is muted: the wake word detector is not asked during a turn', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, playbacks: [{ gate: playing.promise }] });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+
+    await askThenStop(beni);
+
+    expect(beni.wakeDetected).toEqual({ waits: 1, frames: [], mostAtOnce: 0 });
+    expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+  });
+
+  it('is left to the talk key as soon as M mutes hands-free listening during a turn', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, playbacks: [{ gate: playing.promise }] });
+    await wakeBeniAndAsk(beni);
+
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.pushToTalk();
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE]);
+    expect(logsOf(beni, 'wake_word')).toHaveLength(1);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+  });
+
+  it('is back as soon as M turns hands-free listening on again during a turn: the microphone opens, and the wake word stops the rest of the turn', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Raconte-moi une histoire.'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.muteOrUnmute();
+
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard', 'start']);
+    expect(beni.speaker.at(-1)).toEqual({ stoppedAtMs: 0 });
+    expect(phasesOf(beni).slice(-2)).toEqual(['speaking', 'listening']);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(logsOf(beni, 'wake_word')).toHaveLength(2);
+  });
+
+  it('is back too in a turn whose question was asked with the talk key, while hands-free listening was muted', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Raconte-moi une histoire.'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH);
+    const answering = beni.conversation.pushToTalk();
+    await settle();
+
+    await beni.conversation.muteOrUnmute();
+    beni.hear(PHRASE_END);
+    await answering;
+
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'stop', 'start']);
+    expect(phasesOf(beni).slice(-2)).toEqual(['speaking', 'listening']);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+  });
+
+  it('waits for the wake word in the microphone that M opened during the turn, once the turn ends', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Bonjour.'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.muteOrUnmute();
+
+    playing.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(beni.microphone).toEqual(['start', 'discard', 'start']);
+    expect(phasesOf(beni).slice(-3)).toEqual(['speaking', 'waiting', 'listening']);
+  });
+
+  it('lets go of the microphone that opens during a turn when M mutes again before it is open', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Bonjour.'],
+      playbacks: [{ gate: playing.promise }],
+      microphoneStarts: [{}, { gate: opening.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.muteOrUnmute();
+    const unmuting = beni.conversation.muteOrUnmute();
+    await beni.conversation.muteOrUnmute();
+
+    opening.resolve(undefined);
+    await unmuting;
+    playing.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'discard']);
+    expect(phasesOf(beni).slice(-2)).toEqual(['speaking', 'idle']);
+  });
+
+  it('lets go of the microphone that opens too late, when the turn ends first and has opened another', async () => {
+    const opening = Promise.withResolvers<undefined>();
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Bonjour.'],
+      playbacks: [{ gate: playing.promise }],
+      microphoneStarts: [{}, { gate: opening.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.muteOrUnmute();
+    const unmuting = beni.conversation.muteOrUnmute();
+    playing.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    opening.resolve(undefined);
+    await unmuting;
+
+    expect(beni.microphone).toEqual(['start', 'discard', 'start', 'start', 'discard']);
+    expect(phasesOf(beni).slice(-4)).toEqual(['speaking', 'idle', 'opening', 'waiting']);
+  });
+
+  it('shows why, and mutes hands-free listening again, when the microphone cannot open during a turn, which goes on', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      transcriptionGate: transcription.promise,
+      questions: ['Bonjour.'],
+      microphoneStarts: [{}, { error: 'the microphone sent no audio' }],
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.muteOrUnmute();
+
+    await beni.conversation.muteOrUnmute();
+    const duringTheTurn = problemsOf(beni);
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(duringTheTurn).toEqual([
+      { type: 'problem', stage: 'recording', message: 'the microphone sent no audio' },
+    ]);
+    expect(problemsOf(beni)).toEqual(duringTheTurn);
+    expect(beni.shown.filter((event) => event.type === 'hands-free')).toEqual([
+      { type: 'hands-free', muted: true },
+      { type: 'hands-free', muted: false },
+      { type: 'hands-free', muted: true },
+    ]);
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+  });
+
+  it('shows why, and mutes hands-free listening, when the detector cannot tell during a turn, which goes on', async () => {
+    const transcription = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: { failure: 'the model could not run', failsAtFrame: 3 },
+      transcriptionGate: transcription.promise,
+      questions: ['Bonjour.'],
+    });
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(makeFrame(1), makeFrame(2), makeFrame(3), makeFrame(4));
+    await settle();
+    transcription.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'wake word detection', message: 'the model could not run' },
+    ]);
+    expect(beni.shown).toContainEqual({ type: 'hands-free', muted: true });
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE, 1, 2, 3]);
+    expect(beni.played).toEqual(['Bonjour.']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+  });
+
+  it("cancels the robot's speech through the daemon, and then listens, with its LEDs blue", async () => {
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      questions: ['Raconte-moi une histoire.'],
+      chatReplies: [{ ok: true, text: 'Il était une fois un robot.' }],
+      robot: { hearsTheWakePhraseWhileSaying: 'Il était une fois un robot.' },
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    expect(speakingTimelineOf(beni)).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase listening',
+      'lightLeds blue',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+  });
+
+  it("cancels the robot's acknowledgement while it reads Twake, and the answer never comes", async () => {
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      robot: { hearsTheWakePhraseWhileSaying: 'Je regarde votre agenda.' },
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
+      'phase thinking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase listening',
+      'lightLeds blue',
+    ]);
+    expect(beni.said).toEqual(['Je regarde votre agenda.']);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(logsOf(beni, 'acknowledgement_failed')).toEqual([]);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('thinking')]);
+  });
+
+  it("keeps what the presenter says while the daemon cancels the robot's speech, for the next question", async () => {
+    const cancelling = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
+      chatReplies: [
+        { ok: true, text: 'Il était une fois un robot.' },
+        { ok: true, text: 'Il parla.' },
+      ],
+      robot: {
+        hearsTheWakePhraseWhileSaying: 'Il était une fois un robot.',
+        cancelGate: cancelling.promise,
+      },
+    });
+    await wakeBeni(beni);
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settleUntil(() => beni.timeline.includes('cancelSpeech'));
+
+    beni.hear(makeFrame(81), ...END_OF_QUESTION);
+    await settle();
+    const whileTheDaemonCancels = phasesOf(beni).at(-1);
+    cancelling.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(whileTheDaemonCancels).toBe('speaking');
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [1000, ...END_OF_QUESTION_SAMPLES],
+      [81, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.said).toEqual(['Il était une fois un robot.', 'Il parla.']);
+  });
+});
+
+describe("Beni's own voice saying its name", () => {
+  /** An answer that names Beni, as the persona lets Beni do when it says who it is. */
+  const NAMING_ANSWER = 'Je suis Beni, votre assistant vocal.';
+
+  it('does not stop Beni as it speaks: the wake word detector does not hear the microphone then', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Qui es-tu ?'],
+      chatReplies: [{ ok: true, text: NAMING_ANSWER }],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(PHRASE_END);
+    await settle();
+    const whileSaying = phasesOf(beni).at(-1);
+    playing.resolve(undefined);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(whileSaying).toBe('speaking');
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE]);
+    expect(linesOf(beni).map((event) => event.type)).toEqual(['heard', 'answer']);
+    expect(timingsOf(beni)).not.toBeNull();
+    expect(logsOf(beni, 'turn_stopped')).toEqual([]);
+    expect(logsOf(beni, 'wake_word')).toHaveLength(1);
+    expect(phasesOf(beni).at(-1)).toBe('waiting');
+  });
+
+  it.each(['Je suis BENI.', 'Je suis Béni.', 'Je suis beni, un assistant vocal.'])(
+    'does not hear the microphone while it says "%s" either',
+    async (text) => {
+      const playing = Promise.withResolvers<undefined>();
+      const beni = setUp({
+        wakeWord: {},
+        chatReplies: [{ ok: true, text }],
+        playbacks: [{ gate: playing.promise }],
+      });
+      await wakeBeniAndAsk(beni);
+
+      beni.hear(PHRASE_END);
+      await settle();
+      playing.resolve(undefined);
+      await beni.conversation.waitUntilTheTurnEnds();
+
+      expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE]);
+      expect(logsOf(beni, 'turn_stopped')).toEqual([]);
+    },
+  );
+
+  it('is still stopped by the talk key', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      chatReplies: [{ ok: true, text: NAMING_ANSWER }],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await wakeBeniAndAsk(beni);
+
+    await beni.conversation.pushToTalk();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.speaker.at(-1)).toEqual({ stoppedAtMs: 0 });
+    expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
+    expect(phasesOf(beni).at(-1)).toBe('waiting');
+  });
+
+  it('hears the microphone again a second after the answer, which is the margin', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      chatReplies: [{ ok: true, text: NAMING_ANSWER }],
+      durations: { playback: 2000 },
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    beni.hear(PHRASE_END);
+    await settle();
+    const rightAfter = phasesOf(beni).at(-1);
+    beni.clock.advance(NAME_MARGIN_MS - 1);
+    beni.hear(PHRASE_END);
+    await settle();
+    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    beni.clock.advance(1);
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect([rightAfter, justBeforeTheMargin]).toEqual(['waiting', 'waiting']);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE, PHRASE_END_SAMPLE]);
+  });
+
+  it('does not keep the question that the talk key asks within the margin from being heard', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      questions: ['Qui es-tu ?', 'Et le temps ?'],
+      chatReplies: [{ ok: true, text: NAMING_ANSWER }],
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(41), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [1000, ...END_OF_QUESTION_SAMPLES],
+      [41, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.played).toEqual([NAMING_ANSWER, 'Et le temps ?']);
+  });
+
+  it('does not wait for the margin after an answer that does not name Beni', async () => {
+    const beni = setUp({ wakeWord: {}, chatReplies: [{ ok: true, text: 'Il est midi.' }] });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+  });
+
+  it("does not cancel the robot's speech while the robot says Beni's name", async () => {
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      chatReplies: [{ ok: true, text: NAMING_ANSWER }],
+      robot: { hearsTheWakePhraseWhileSaying: NAMING_ANSWER },
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    expect(beni.timeline).not.toContain('cancelSpeech');
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE]);
+    expect(timingsOf(beni)).not.toBeNull();
+    expect(phasesOf(beni).at(-1)).toBe('waiting');
+  });
+
+  it('hears the microphone again a second after the robot has said its name', async () => {
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      chatReplies: [{ ok: true, text: NAMING_ANSWER }],
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    beni.clock.advance(NAME_MARGIN_MS - 1);
+    beni.hear(PHRASE_END);
+    await settle();
+    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    beni.clock.advance(1);
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(justBeforeTheMargin).toBe('waiting');
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+  });
+
+  it("begins to cover the microphone when the daemon is handed the audio, not when it is asked to speak: the wake phrase before then stops the robot's speech", async () => {
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      chatReplies: [{ ok: true, text: NAMING_ANSWER }],
+      robot: { hearsTheWakePhraseBeforeTheAudio: NAMING_ANSWER },
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    expect(beni.timeline).toContain('cancelSpeech');
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE, PHRASE_END_SAMPLE]);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
   });
 });
 
@@ -5615,9 +6354,7 @@ describe('muting hands-free listening', () => {
       transcriptionGate: transcription.promise,
       questions: ['Bonjour.'],
     });
-    await wakeBeni(beni);
-    beni.hear(SPEECH, ...silence(25));
-    await settle();
+    await wakeBeniAndAsk(beni);
 
     await beni.conversation.muteOrUnmute();
     const duringTheTurn = { microphone: [...beni.microphone], phase: phasesOf(beni).at(-1) };
@@ -5742,9 +6479,7 @@ describe('the robot LEDs in hands-free listening', () => {
   it('are a soft white while Beni waits, blue while it listens, amber while it thinks, off once muted', async () => {
     const beni = setUp({ output: 'robot', wakeWord: {}, questions: ['Quelle heure est-il ?'] });
 
-    await wakeBeni(beni);
-    beni.hear(SPEECH, ...silence(25));
-    await settle();
+    await wakeBeniAndAsk(beni);
     await beni.conversation.waitUntilTheTurnEnds();
     await beni.conversation.muteOrUnmute();
     await settle();
@@ -5906,9 +6641,7 @@ describe('a microphone that cannot stay open', () => {
       transcriptionGate: transcription.promise,
       questions: ['Bonjour.'],
     });
-    await wakeBeni(beni);
-    beni.hear(SPEECH, ...silence(25));
-    await settle();
+    await wakeBeniAndAsk(beni);
 
     beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
     transcription.resolve(undefined);
