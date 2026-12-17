@@ -3,14 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import {
-  type AudioFrame,
-  FRAME_SAMPLES,
-  FrameCutter,
-  MICROPHONE_SAMPLE_RATE,
-} from '../audio/frames.ts';
-import { findWavPcm } from '../audio/wav.ts';
-import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
+import { type AudioFrame, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
+import type { VoicesByLanguage } from '../conversation/language.ts';
 import type {
   Clock,
   Logger,
@@ -23,19 +17,22 @@ import {
   QuestionListening,
   type QuestionSettings,
 } from '../conversation/question-listening.ts';
-import { gatherSpeech } from '../conversation/speech.ts';
-import { ensureFullStop, joinInEnglish } from '../text.ts';
-import { findMissingSayVoices, makeSayVoice, MANAGE_VOICES_PATH } from './say-voice.ts';
+import { makeSayVoice } from './say-voice.ts';
 import { SILERO_MODEL_PATH } from './silero-model.ts';
 import { startSileroVoiceDetector } from './silero-vad.ts';
+import {
+  findSpeechSkipReason,
+  getSpoken,
+  sayFrames,
+  SECOND_FRAMES,
+  silence,
+} from './test-speech.ts';
 
 const QUESTIONS = [
   { language: 'fr', name: 'French', text: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?" },
   { language: 'en', name: 'English', text: 'What is on my calendar today?' },
 ] as const;
 
-/** A second of silence, in whole frames. */
-const SECOND_FRAMES = 32;
 /** How many frames of a pause of 0.6 s. */
 const PAUSE_FRAMES = 19;
 /** The last frames of what say speaks, which hold the voice's last breath. */
@@ -44,27 +41,10 @@ const BREATH_FRAMES = 2;
 /** The voices of say that speak the questions, as the README's prerequisites ask. */
 const SAY_VOICES: VoicesByLanguage = { fr: 'Thomas', en: 'Samantha' };
 
-/**
- * Why the tests that need speech cannot run on this machine, or null when they can. They are tuned
- * to the voices of SAY_VOICES, and say speaks with its default voice, without telling, when one is
- * missing.
- */
-async function findSpeechSkipReason(): Promise<string | null> {
-  const signal = new AbortController().signal;
-  const found = await findMissingSayVoices(Object.values(SAY_VOICES), signal);
-  if (!found.ok) {
-    return `say could not list its voices: ${ensureFullStop(found.error)}`;
-  }
-  if (found.missing.length === 0) {
-    return null;
-  }
-  const names = joinInEnglish(found.missing);
-  return `Missing macOS voices: ${names}. Add them in ${MANAGE_VOICES_PATH}.`;
-}
-
-// vitest shows why a test is skipped only for a single file run in a terminal, or with the verbose
-// reporter, so the reason is printed here, once, whatever the run.
-const speechSkipReason = await findSpeechSkipReason();
+// The tests that need speech are tuned to the voices of SAY_VOICES. vitest shows why a test is
+// skipped only for a single file run in a terminal, or with the verbose reporter, so the reason is
+// printed here, once, whatever the run.
+const speechSkipReason = await findSpeechSkipReason(Object.values(SAY_VOICES));
 const skipSpeech = speechSkipReason !== null;
 if (skipSpeech) {
   process.stderr.write(
@@ -94,40 +74,13 @@ beforeAll(async () => {
   }
   detector = started.detector;
   for (const { language, text } of QUESTIONS) {
-    spoken.set(text, await sayFrames(language, text));
+    spoken.set(text, await sayFrames(sayVoice, language, text));
   }
 }, 60_000);
 
 afterAll(() => {
   rmSync(sayFolder, { recursive: true, force: true });
 });
-
-/** The microphone's frames of what say speaks. */
-async function sayFrames(language: SessionLanguage, text: string): Promise<AudioFrame[]> {
-  const said = await gatherSpeech(sayVoice.synthesize(text, language));
-  if (!said.ok) {
-    throw new Error(said.error);
-  }
-  const pcm = findWavPcm(said.wav, MICROPHONE_SAMPLE_RATE);
-  if (pcm === null) {
-    throw new Error('say did not write 16 kHz mono 16-bit samples');
-  }
-  const cutter = new FrameCutter();
-  return [...cutter.push(pcm), ...cutter.flush()];
-}
-
-function getSpoken(text: string): readonly AudioFrame[] {
-  const frames = spoken.get(text);
-  if (frames === undefined) {
-    throw new Error(`nobody said ${text}`);
-  }
-  return frames;
-}
-
-/** As many frames of digital silence as asked. */
-function silence(frames: number): AudioFrame[] {
-  return Array.from({ length: frames }, () => new Int16Array(FRAME_SAMPLES));
-}
 
 /** What the detection says of each frame, in order. */
 async function detectAll(
@@ -155,7 +108,7 @@ function countSpeech(activities: readonly VoiceActivity[]): number {
 
 describeOrSkip.each(QUESTIONS)('the voice detector, on a question said in $name', ({ text }) => {
   it('hears silence before it, speech in it, and silence after it', async () => {
-    const speech = getSpoken(text);
+    const speech = getSpoken(spoken, text);
 
     const activities = await detectAll(detector.start(), [
       ...silence(SECOND_FRAMES),
@@ -172,7 +125,7 @@ describeOrSkip.each(QUESTIONS)('the voice detector, on a question said in $name'
   });
 
   it('hears the speech from its first words, within 0.2 s', async () => {
-    const speech = getSpoken(text);
+    const speech = getSpoken(spoken, text);
 
     const activities = await detectAll(detector.start(), [...silence(SECOND_FRAMES), ...speech]);
 
@@ -180,7 +133,7 @@ describeOrSkip.each(QUESTIONS)('the voice detector, on a question said in $name'
   });
 
   it('hears a pause of 0.6 s in it as silence, and the speech that follows as speech', async () => {
-    const speech = getSpoken(text);
+    const speech = getSpoken(spoken, text);
 
     const activities = await detectAll(detector.start(), [
       ...speech,
@@ -197,7 +150,7 @@ describeOrSkip.each(QUESTIONS)('the voice detector, on a question said in $name'
 
 describeOrSkip('two detections at once', () => {
   it('do not hear each other: each gives what it gives alone', async () => {
-    const speech = getSpoken(QUESTIONS[0].text);
+    const speech = getSpoken(spoken, QUESTIONS[0].text);
     const quietThenSpeech = [...silence(SECOND_FRAMES), ...speech];
     const speechThenQuiet = [...speech, ...silence(SECOND_FRAMES)];
     const aloneFirst = await detectAll(detector.start(), quietThenSpeech);
@@ -267,7 +220,7 @@ describe('a question that the real voice detector listens to', () => {
   }
 
   itOrSkip('ends 0.8 s after the last of its speech', async () => {
-    const speech = getSpoken(QUESTIONS[0].text);
+    const speech = getSpoken(spoken, QUESTIONS[0].text);
     const frames = [...silence(SECOND_FRAMES), ...speech, ...silence(SECOND_FRAMES)];
     const activities = await detectAll(detector.start(), frames);
 
@@ -285,7 +238,7 @@ describe('a question that the real voice detector listens to', () => {
   });
 
   itOrSkip('is cut at 30 s when the speech goes on', async () => {
-    const speech = getSpoken(QUESTIONS[0].text);
+    const speech = getSpoken(spoken, QUESTIONS[0].text);
     const repeats = Math.ceil((LIMIT_FRAMES + 1) / speech.length);
 
     const ended = await listenTo(Array.from({ length: repeats }, () => speech).flat());
