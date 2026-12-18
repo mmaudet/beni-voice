@@ -34,6 +34,12 @@ export interface QuestionListeningOptions {
   readonly clock: Pick<Clock, 'after'>;
   /** Where a failure of the frames' judging is logged, as no caller waits for it. */
   readonly logger: Logger;
+  /**
+   * Told once, and never while a frame is being handed in, when the detector first hears speech in
+   * the question's frames, before the question ends from that same frame, if it does. It is not
+   * told when the detector cannot tell, or when nobody speaks.
+   */
+  readonly onSpeech?: () => void;
   /** Told once, never while a frame is being handed in, that the question has ended on its own. */
   readonly onEnd: (how: Exclude<QuestionEnd, 'enter'>) => void;
   /**
@@ -53,6 +59,7 @@ export interface QuestionListeningOptions {
  */
 export class QuestionListening {
   readonly #detection: VoiceDetection;
+  readonly #onSpeech: (() => void) | null;
   readonly #onEnd: (how: Exclude<QuestionEnd, 'enter'>) => void;
   readonly #onFailure: (message: string) => void;
   readonly #logFailure: (error: unknown) => void;
@@ -73,6 +80,7 @@ export class QuestionListening {
 
   constructor(options: QuestionListeningOptions) {
     this.#detection = options.detection;
+    this.#onSpeech = options.onSpeech ?? null;
     this.#onEnd = options.onEnd;
     this.#onFailure = options.onFailure;
     this.#logFailure = makeFailureLogger(options.logger, 'question_listening_failed');
@@ -137,14 +145,22 @@ export class QuestionListening {
 
   #count(activity: VoiceActivity): void {
     if (activity === 'speech') {
+      const isFirstSpeech = !this.#hasSpoken;
       this.#hasSpoken = true;
       this.#quietFrames = 0;
+      if (isFirstSpeech) {
+        this.#onSpeech?.();
+      }
     } else {
       this.#quietFrames += 1;
     }
   }
 
   #endIfDue(): void {
+    // Whoever was told of the speech may have closed the listening.
+    if (this.#isOver()) {
+      return;
+    }
     if (this.#hasSpoken && this.#quietFrames >= this.#silenceFrames) {
       this.#end('silence');
     } else if (!this.#cannotTell && !this.#hasSpoken && this.#heardFrames >= this.#noSpeechFrames) {

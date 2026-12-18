@@ -62,6 +62,16 @@ describe('the lines of hands-free listening', () => {
     );
   });
 
+  it('says that Beni listens for a follow-up, that the wake word is not needed, and how to talk and mute', () => {
+    const output = new PassThrough();
+
+    makeTerminalDisplay(output).show({ type: 'phase', phase: 'following-up' });
+
+    expect(String(output.read())).toBe(
+      'Listening for a follow-up, no need to say "Hé Beni". Press Enter to talk, M to mute.\n',
+    );
+  });
+
   it('says that hands-free listening is muted, and how to turn it back on', () => {
     const output = new PassThrough();
 

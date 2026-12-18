@@ -24,6 +24,7 @@ const BASE_FILE = {
   history: { exchanges: 10 },
   question: { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
   handsFree: 'on',
+  followUps: 'on',
   logLevel: 'warn',
 };
 
@@ -568,8 +569,84 @@ describe('the hands-free setting', () => {
   });
 });
 
+describe('the follow-ups setting', () => {
+  it('is on in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.followUps).toBe(true);
+  });
+
+  it('is off when the config file says "off"', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', followUps: 'off' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && loaded.config.followUps).toBe(false);
+  });
+
+  it('is overridden by the environment, whichever way', async () => {
+    const on = writeConfigFile({ ...BASE_FILE, output: 'mac', followUps: 'on' });
+    const off = writeConfigFile({ ...BASE_FILE, output: 'mac', followUps: 'off' });
+
+    const turnedOff = await fetchConfig(on, { BENI_FOLLOW_UPS: 'off' });
+    const turnedOn = await fetchConfig(off, { BENI_FOLLOW_UPS: 'on' });
+
+    expect(turnedOff.ok && turnedOff.config.followUps).toBe(false);
+    expect(turnedOn.ok && turnedOn.config.followUps).toBe(true);
+  });
+
+  it.each([[true], ['yes'], [1]])('rejects %j in the config file', async (value) => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', followUps: value });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        `"followUps" in beni-voice.config.json must be "on" or "off", not ${JSON.stringify(value)}`,
+      ],
+    });
+  });
+
+  it('rejects an override that is neither "on" nor "off", whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_FOLLOW_UPS: 'true' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['BENI_FOLLOW_UPS must be "on" or "off", not "true"'],
+    });
+  });
+
+  it('is required in the config file, as every setting is', async () => {
+    const withoutIt = Object.entries(BASE_FILE).filter(([key]) => key !== 'followUps');
+    const path = writeConfigFile({ ...Object.fromEntries(withoutIt), output: 'mac' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['"followUps" in beni-voice.config.json must be "on" or "off", not undefined'],
+    });
+  });
+
+  it('is independent of the hands-free setting, which the conversation checks for itself', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      handsFree: 'off',
+      followUps: 'on',
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && [loaded.config.handsFree, loaded.config.followUps]).toEqual([false, true]);
+  });
+});
+
 describe("the conversation's settings", () => {
-  it('are the language, the history, the active sources and the question limits of the config', async () => {
+  it('are the language, the history, the active sources, the question limits and the follow-ups of the config', async () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'mac',
@@ -577,6 +654,7 @@ describe("the conversation's settings", () => {
       history: { exchanges: 4 },
       sources: ['mail'],
       question: { silenceMs: 600, noSpeechMs: 3000, limitMs: 20_000 },
+      followUps: 'off',
     });
 
     const loaded = await fetchConfig(path, {});
@@ -586,6 +664,7 @@ describe("the conversation's settings", () => {
       historyExchanges: 4,
       sources: ['mail'],
       question: { silenceMs: 600, noSpeechMs: 3000, limitMs: 20_000 },
+      followUps: false,
     });
   });
 

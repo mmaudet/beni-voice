@@ -5,7 +5,7 @@ import { hasWords } from '../text.ts';
 import { computeDurationMs, computeTotalMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
-import { OwnNameWindow } from './own-name.ts';
+import { NAME_MARGIN_MS, OwnNameWindow } from './own-name.ts';
 import type {
   Answer,
   BodyCommandResult,
@@ -76,6 +76,12 @@ export interface ConversationSettings {
   readonly sources: readonly SourceName[];
   /** How long a silence, a wait for speech and a question may last. */
   readonly question: QuestionSettings;
+  /**
+   * Whether Beni listens for a follow-up question, with no wake word, after an answer that it says
+   * to its end to a question asked in the open microphone. Off, Beni waits for its wake word after
+   * each answer.
+   */
+  readonly followUps: boolean;
 }
 
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
@@ -89,8 +95,32 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   // One that the wake word stops goes on to the next question, which the presenter is asking.
   transcribing: ['thinking', 'speaking', 'listening', 'waiting', 'idle'],
   thinking: ['speaking', 'listening', 'waiting', 'idle'],
-  speaking: ['listening', 'waiting', 'idle'],
+  // An answer said to its end, and the margin that follows it, open a window for a follow-up, unless
+  // the talk key, as the wake word does, begins a question in the margin.
+  speaking: ['listening', 'following-up', 'waiting', 'idle'],
+  // The first speech in the window makes it a question, and the talk key a question that begins at
+  // once. A window in which nobody speaks, or whose voice detector cannot tell, is given up. A
+  // window whose audio stops coming is cut at the question's time limit, as any question is.
+  'following-up': ['listening', 'transcribing', 'waiting', 'idle'],
 };
+
+/**
+ * How long the margin lasts after the end of Beni's voice, before the window opens. It is the
+ * second that keeps Beni's own name from waking the wake word detector, for the same reason: the
+ * end of Beni's voice may still be reaching the microphone, and the window would take it for the
+ * start of a question. One guess serves both, and an answer that names Beni keeps the detector
+ * deaf until the very moment that the window opens.
+ */
+const FOLLOW_UP_MARGIN_MS = NAME_MARGIN_MS;
+
+/**
+ * How long Beni waits for a follow-up question after an answer, from the end of its voice: the
+ * margin, then the window.
+ */
+const FOLLOW_UP_TIME_MS = 5_000;
+
+/** How long nobody may speak in the window before Beni gives it up, once the margin is over. */
+const FOLLOW_UP_WINDOW_MS = FOLLOW_UP_TIME_MS - FOLLOW_UP_MARGIN_MS;
 
 /** Why hands-free listening stopped: the presenter muted it, or a failure of what it needs did. */
 type HandsFreeStop = 'muted' | 'failed';
@@ -112,6 +142,8 @@ function isAnswering(phase: Phase): boolean {
 interface Heard {
   readonly text: string;
   readonly transcriptionMs: number | null;
+  /** Whether the question could not be transcribed, which a transcript with no words is not. */
+  readonly failed: boolean;
 }
 
 /**
@@ -125,6 +157,40 @@ type QuestionMicrophone =
 const OPEN_MICROPHONE: QuestionMicrophone = { kind: 'open' };
 
 /**
+ * A window in which Beni listens for a follow-up question, with no wake word, after an answer. The
+ * first speech that the voice detector hears in it makes it a question.
+ */
+interface FollowUpWindow {
+  readonly openedAt: number;
+  /** When the voice detector first heard speech in the window, or null while nobody has spoken. */
+  speechAt: number | null;
+}
+
+/**
+ * Whether the question is a window in which nobody has spoken yet, which has no question to end
+ * and no speech to answer. A question that a key or the wake word began has no window.
+ */
+function isASilentWindow(followUp: FollowUpWindow | null): boolean {
+  return followUp?.speechAt === null;
+}
+
+/**
+ * What ended the margin that follows an answer: the time that it lasts, the presenter stopping the
+ * turn or quitting, or the talk key, which begins a question at once.
+ */
+type MarginEnd = 'time-up' | 'cut-short' | 'talk-key';
+
+/**
+ * How a window ended: the presenter spoke and the question had words, or none, or could not be
+ * transcribed; nobody spoke; the presenter pressed the talk key; the voice detector could not tell
+ * while nobody had spoken, which gives the window up, and Beni waits for the wake word; or
+ * hands-free listening stopped, as the presenter muted it or a failure of what it needs forced it
+ * to, such as a lost microphone.
+ */
+type FollowUpEnd =
+  'question' | 'no-words' | 'unheard' | 'no-speech' | 'enter' | 'detector-failed' | HandsFreeStop;
+
+/**
  * The question being asked: the microphone that it is asked in, and the frames that the microphone
  * has handed out so far, which are the question's audio from the start of the question to its end.
  */
@@ -133,6 +199,8 @@ interface QuestionAudio {
   readonly frames: AudioFrame[];
   /** Listens for the end of the question in the frames; closed once the question has ended. */
   readonly listening: QuestionListening;
+  /** The window that the question began as, or null when a key or the wake word began it. */
+  readonly followUp: FollowUpWindow | null;
 }
 
 /** Lets go of the microphone that opened for the question alone, if it has one. */
@@ -171,6 +239,14 @@ interface Spoken {
 }
 
 const NOTHING_SPOKEN: Spoken = { attempts: [], firstAudioAt: null };
+
+/**
+ * Whether Beni said its answer to its end: its voice played, and none was cut as it spoke. A voice
+ * that failed before Beni spoke with it does not count, as the next one said the answer.
+ */
+function isSaidToItsEnd({ attempts, firstAudioAt }: Spoken): boolean {
+  return firstAudioAt !== null && attempts.every(({ outcome }) => outcome !== 'cut');
+}
 
 /**
  * How much of a voice's audio comes before Beni plays it on the Mac. It absorbs the start of
@@ -231,15 +307,16 @@ function isHeard(attempt: SynthesisAttempt): boolean {
 
 /**
  * The robot's LEDs in each phase: a soft white while Beni waits for its wake word, blue while it
- * listens, amber from the end of the question until Beni speaks, off at idle. While Beni speaks
- * they are released to the daemon, once the sway guard lets Beni speak; null leaves them as they
- * are.
+ * listens, whether after its wake word or for a follow-up, amber from the end of the question
+ * until Beni speaks, off at idle. While Beni speaks they are released to the daemon, once the sway
+ * guard lets Beni speak; null leaves them as they are.
  */
 const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   idle: 'off',
   opening: null,
   waiting: 'soft-white',
   listening: 'blue',
+  'following-up': 'blue',
   transcribing: 'amber',
   thinking: null,
   speaking: null,
@@ -353,6 +430,11 @@ export class Conversation {
   #turnUnderWay: Promise<void> = Promise.resolve();
   /** The turn under way, or the last one; before the first, one that nothing asked for yet. */
   #turn: Turn = makeTurn();
+  /**
+   * Ends the margin that follows an answer said to its end, for as long as it lasts, and is null
+   * otherwise. The clock ends it, or a stop or a quit, or the talk key, which begins a question.
+   */
+  #endTheMargin: ((how: MarginEnd) => void) | null = null;
   #robotUtterance: RobotUtterance | null = null;
   /** The robot's LED changes, in order. Only its speech and the exit wait for them. */
   #ledChanges: Promise<void> = Promise.resolve();
@@ -387,8 +469,9 @@ export class Conversation {
   }
 
   /**
-   * The presenter pressed the talk key: start listening when idle or waiting for the wake word, end
-   * the question and answer it when listening, or stop the turn once the question has ended.
+   * The presenter pressed the talk key: start listening when idle, waiting for the wake word,
+   * listening for a follow-up or in the margin that follows an answer, end the question and answer
+   * it when listening, or stop the turn once the question has ended and until its answer is said.
    * Outcomes are shown on the display, so there is nothing to return.
    */
   async pushToTalk(): Promise<void> {
@@ -402,14 +485,25 @@ export class Conversation {
       case 'waiting':
         this.#startListeningInTheOpenMicrophone();
         return;
+      case 'following-up':
+        this.#startListeningInPlaceOfTheWindow();
+        return;
       case 'listening':
         this.#turnUnderWay = this.#answerTheQuestion('enter');
         await this.#turnUnderWay;
         return;
       case 'transcribing':
       case 'thinking':
-      case 'speaking':
         this.#stopTheTurn();
+        return;
+      case 'speaking':
+        // The margin follows an answer that is said to its end, so there is nothing left to stop:
+        // the talk key begins a question, if the open microphone is there to hear it.
+        if (this.#endTheMargin !== null && this.#openMicrophone !== null) {
+          this.#startListeningInPlaceOfTheMargin();
+        } else {
+          this.#stopTheTurn();
+        }
         return;
       case 'opening':
         return;
@@ -626,13 +720,21 @@ export class Conversation {
    */
   #beginTheQuestion(microphone: QuestionMicrophone, frames: AudioFrame[]): QuestionListening {
     const listening = this.#listenForTheEnd(frames);
-    this.#questionAudio = { microphone, frames, listening };
+    this.#questionAudio = { microphone, frames, listening, followUp: null };
     this.#listeningSince = this.#ports.clock.now();
+    this.#keepWhatTheAnswerNeedsWarmAndForget();
+    this.#enter('listening');
+    return listening;
+  }
+
+  /**
+   * Has the transcription, the voices and the brain stay warm, or warm up, as the answer to the
+   * question that is being asked will need them. None is waited for.
+   */
+  #keepWhatTheAnswerNeedsWarmAndForget(): void {
     this.#keepTranscriptionWarmAndForget();
     this.#keepVoicesWarmAndForget();
     this.#keepTheBrainWarmAndForget();
-    this.#enter('listening');
-    return listening;
   }
 
   /**
@@ -793,6 +895,161 @@ export class Conversation {
   }
 
   /**
+   * The presenter pressed the talk key in the window, before anyone spoke: the window gives way to
+   * a question that begins now, in the open microphone, with none of the window's frames, as when
+   * the talk key has Beni listen while it waits.
+   */
+  #startListeningInPlaceOfTheWindow(): void {
+    const followUp = this.#takeTheQuestion()?.followUp ?? null;
+    this.#logTheEndOfTheWindow(followUp, 'enter', this.#ports.clock.now());
+    this.#beginTheQuestion(OPEN_MICROPHONE, []);
+  }
+
+  /**
+   * The presenter pressed the talk key in the margin, where the answer is said and nothing is left
+   * to stop: the margin ends, and the question begins now, in the open microphone, with none of
+   * what the margin heard, as when the talk key has Beni listen while it waits. The turn is not
+   * stopped, and no window opens.
+   */
+  #startListeningInPlaceOfTheMargin(): void {
+    this.#endTheMargin?.('talk-key');
+    this.#startListeningInTheOpenMicrophone();
+  }
+
+  /**
+   * The answer is over, and Beni listens for a follow-up when it may: once the margin has gone by,
+   * in which the turn can still be stopped, the window opens. Else, or once the margin has shown
+   * that it may not, Beni returns to rest. A question that the talk key began in the margin goes
+   * on in its place.
+   */
+  async #restOrListenForAFollowUp(
+    askedInTheOpenMicrophone: boolean,
+    spoken: Spoken,
+  ): Promise<void> {
+    if (!this.#isAFollowUpAllowed(askedInTheOpenMicrophone, spoken)) {
+      await this.#returnToRest();
+      return;
+    }
+    const marginEnd = await this.#waitOutTheMargin();
+    if (this.#isCutShort()) {
+      await this.#endTheTurnEarly();
+      return;
+    }
+    if (marginEnd === 'talk-key') {
+      return;
+    }
+    // The presenter may have muted hands-free listening, or the microphone may have been lost, as
+    // the margin went by.
+    if (this.#openMicrophone === null || this.#handsFree !== 'on') {
+      await this.#returnToRest();
+      return;
+    }
+    this.#openTheFollowUpWindow();
+  }
+
+  /**
+   * Whether Beni listens for a follow-up once its answer is said: follow-ups are on, hands-free
+   * listening is on with its microphone open, the question was asked in that microphone, as one
+   * that the talk key asked in a microphone of its own was not, and the answer was said to its end.
+   */
+  #isAFollowUpAllowed(askedInTheOpenMicrophone: boolean, spoken: Spoken): boolean {
+    return (
+      this.#settings.followUps &&
+      askedInTheOpenMicrophone &&
+      this.#handsFree === 'on' &&
+      this.#openMicrophone !== null &&
+      isSaidToItsEnd(spoken)
+    );
+  }
+
+  /**
+   * Waits for the margin that follows the end of Beni's voice, in which the wake word still stops
+   * the turn, as the end of Beni's voice may still be in the room. It ends sooner when the
+   * presenter stops the turn or quits, or presses the talk key, which begins a question. However it
+   * ends, it is over at once for the talk key.
+   */
+  async #waitOutTheMargin(): Promise<MarginEnd> {
+    const { signal } = this.#turn.cancellation;
+    if (signal.aborted) {
+      return 'cut-short';
+    }
+    const over = Promise.withResolvers<MarginEnd>();
+    const endTheMargin = (how: MarginEnd): void => {
+      if (this.#endTheMargin === endTheMargin) {
+        this.#endTheMargin = null;
+      }
+      over.resolve(how);
+    };
+    const endTheMarginCutShort = (): void => {
+      endTheMargin('cut-short');
+    };
+    this.#endTheMargin = endTheMargin;
+    const cancelTheTimer = this.#ports.clock.after(FOLLOW_UP_MARGIN_MS, () => {
+      endTheMargin('time-up');
+    });
+    signal.addEventListener('abort', endTheMarginCutShort, { once: true });
+    try {
+      return await over.promise;
+    } finally {
+      cancelTheTimer();
+      signal.removeEventListener('abort', endTheMarginCutShort);
+    }
+  }
+
+  /**
+   * The margin is over: Beni listens for a follow-up in the microphone that stays open, whose frames
+   * go to a question of its own from now on, with no wake word. Nothing else hears them, so the
+   * wake phrase said in the window is part of the question. The first speech makes it a question,
+   * and 4 s of silence give it up.
+   */
+  #openTheFollowUpWindow(): void {
+    this.#closeTheWakeListening();
+    const openedAt = this.#ports.clock.now();
+    const followUp: FollowUpWindow = { openedAt, speechAt: null };
+    this.#questionAudio = {
+      microphone: OPEN_MICROPHONE,
+      frames: [],
+      listening: this.#listenForTheEnd([], followUp),
+      followUp,
+    };
+    this.#listeningSince = openedAt;
+    this.#ports.logger.info('follow_up_opened');
+    this.#enter('following-up');
+  }
+
+  /**
+   * The voice detector heard the first speech in the window: it is a question from now on, which
+   * ends as any question does, and what its answer will need starts to be kept warm. The listening
+   * that the timings and the logs count, as the recording, runs from this speech, not from the
+   * start of the window, in which Beni only waited for someone to speak.
+   */
+  #turnTheWindowIntoAQuestion(followUp: FollowUpWindow): void {
+    if (this.#questionAudio?.followUp !== followUp || this.#phase !== 'following-up') {
+      return;
+    }
+    const now = this.#ports.clock.now();
+    followUp.speechAt = now;
+    this.#listeningSince = now;
+    this.#keepWhatTheAnswerNeedsWarmAndForget();
+    this.#enter('listening');
+  }
+
+  /**
+   * Never the audio, nor what was said: only how the window ended, and how long it was open, which
+   * is until its first speech made it a question, or until it ended otherwise. A question that
+   * began with a key or the wake word has no window, so nothing is logged for it.
+   */
+  #logTheEndOfTheWindow(followUp: FollowUpWindow | null, how: FollowUpEnd, endedAt: number): void {
+    if (followUp === null) {
+      return;
+    }
+    this.#ports.logger.info('follow_up_ended', {
+      how,
+      windowMs: computeDurationMs(followUp.openedAt, followUp.speechAt ?? endedAt),
+    });
+  }
+
+  /**
    * The microphone that stays open stopped by itself, as when it is unplugged. Nobody is there to
    * be told of a failure, which the recorder could not answer for, so it is logged here.
    */
@@ -858,7 +1115,8 @@ export class Conversation {
 
   /**
    * A question asked in the open microphone ends with it: it is dropped, with the audio that it
-   * holds, unheard. Whether there was one is returned.
+   * holds, unheard. So is the window, in which nobody has spoken yet, and so is the question that
+   * it turned into. Whether there was one is returned.
    */
   #dropTheQuestionInTheOpenMicrophone(why: HandsFreeStop): boolean {
     const questionAudio = this.#questionAudio;
@@ -867,7 +1125,13 @@ export class Conversation {
       return false;
     }
     this.#takeTheQuestion();
-    this.#logTheEndOfTheQuestion(why, this.#ports.clock.now());
+    const now = this.#ports.clock.now();
+    const { followUp } = questionAudio;
+    this.#logTheEndOfTheWindow(followUp, why, now);
+    // No question had begun in a window in which nobody had spoken, so none ended.
+    if (!isASilentWindow(followUp)) {
+      this.#logTheEndOfTheQuestion(why, now);
+    }
     return true;
   }
 
@@ -893,23 +1157,48 @@ export class Conversation {
   /**
    * Has the voice detector hear the question's frames, those handed out already and those to
    * come, so that the question ends when the presenter stops speaking. The question then ends from
-   * a verdict, never while this runs.
+   * a verdict, never while this runs. In a window, the first speech makes it a question, and the
+   * wait for speech is the window's, which the margin has shortened.
    */
-  #listenForTheEnd(frames: readonly AudioFrame[]): QuestionListening {
+  #listenForTheEnd(
+    frames: readonly AudioFrame[],
+    followUp: FollowUpWindow | null = null,
+  ): QuestionListening {
     const listening = new QuestionListening({
       detection: this.#ports.voiceDetector.start(),
-      settings: this.#settings.question,
+      settings:
+        followUp === null
+          ? this.#settings.question
+          : { ...this.#settings.question, noSpeechMs: FOLLOW_UP_WINDOW_MS },
       clock: this.#ports.clock,
       logger: this.#ports.logger,
+      ...(followUp === null
+        ? {}
+        : {
+            onSpeech: () => {
+              this.#turnTheWindowIntoAQuestion(followUp);
+            },
+          }),
       onEnd: (how) => {
         if (how === 'no-speech') {
-          this.#giveUpTheQuestionAndForget();
+          this.#giveUpTheQuestionAndForget('no-speech');
         } else {
           this.#answerTheEndedQuestionAndForget(how);
         }
       },
       onFailure: (message) => {
-        this.#reportTheEndOfTheQuestionCannotBeHeard(message);
+        // A window that cannot tell speech from silence cannot tell that nobody speaks in it
+        // either, and would listen to the room for as long as a question may last: it is given up,
+        // whatever the display does with the problem. A question that the window has turned into
+        // goes on, as any question does.
+        const mustGiveTheWindowUp = isASilentWindow(followUp);
+        try {
+          this.#reportTheEndOfTheQuestionCannotBeHeard(message);
+        } finally {
+          if (mustGiveTheWindowUp) {
+            this.#giveUpTheQuestionAndForget('detector-failed');
+          }
+        }
       },
     });
     for (const frame of frames) {
@@ -928,8 +1217,8 @@ export class Conversation {
   }
 
   /** There is no turn to tell of a failure, so it is logged here. */
-  #giveUpTheQuestionAndForget(): void {
-    this.#giveUpTheQuestion().catch(
+  #giveUpTheQuestionAndForget(why: 'no-speech' | 'detector-failed'): void {
+    this.#giveUpTheQuestion(why).catch(
       makeFailureLogger(this.#ports.logger, 'question_given_up_failed'),
     );
   }
@@ -938,14 +1227,21 @@ export class Conversation {
    * Nobody spoke: the question is dropped, with the audio that it holds, and Beni goes back to
    * idle, where the next press of the talk key starts listening again. No turn begins, so nothing
    * is transcribed and no timings show. The microphone is let go of before idle, so that the
-   * next question finds it free.
+   * next question finds it free. A window that is given up has no question to log the end of: it
+   * logs its own, and Beni goes back to waiting for the wake word, in the microphone that stays
+   * open. The window is also given up when its voice detector cannot tell, which it logs apart.
    */
-  async #giveUpTheQuestion(): Promise<void> {
+  async #giveUpTheQuestion(why: 'no-speech' | 'detector-failed'): Promise<void> {
     const questionAudio = this.#takeTheQuestion();
     if (questionAudio === null) {
       return;
     }
-    this.#logTheEndOfTheQuestion('no-speech', this.#ports.clock.now());
+    const now = this.#ports.clock.now();
+    if (questionAudio.followUp === null) {
+      this.#logTheEndOfTheQuestion('no-speech', now);
+    } else {
+      this.#logTheEndOfTheWindow(questionAudio.followUp, why, now);
+    }
     try {
       await discardTheOwnMicrophone(questionAudio);
     } finally {
@@ -1067,12 +1363,24 @@ export class Conversation {
     this.#logTheEndOfTheQuestion(how, endOfQuestion);
     this.#enter('transcribing');
     const heard = await this.#transcribe(questionAudio);
+    const { followUp } = questionAudio;
     // A quit aborts the request under way, and a stop leaves it unheeded: what failed is not
     // shown, as it was no answer.
     if (this.#isCutShort()) {
+      this.#logTheEndOfTheWindow(followUp, 'question', endOfQuestion);
       await this.#endTheTurnEarly();
       return;
     }
+    // What a window heard that holds no word, such as a noise in the room, is no question to
+    // answer, nor one to say that Beni did not understand: Beni goes back to waiting in silence.
+    // The same goes for what could not be transcribed, whose problem is shown, and which the log
+    // tells apart.
+    if (followUp !== null && !hasWords(heard.text)) {
+      this.#logTheEndOfTheWindow(followUp, heard.failed ? 'unheard' : 'no-words', endOfQuestion);
+      await this.#returnToRest();
+      return;
+    }
+    this.#logTheEndOfTheWindow(followUp, 'question', endOfQuestion);
     this.#show({ type: 'heard', text: heard.text });
     let acknowledging: Promise<number | null> = Promise.resolve(null);
     const thought: Thought = hasWords(heard.text)
@@ -1149,7 +1457,7 @@ export class Conversation {
       leftOutCharacters: thought.leftOut?.characters ?? null,
       leftOutSentences: thought.leftOut?.sentences ?? null,
     });
-    await this.#returnToRest();
+    await this.#restOrListenForAFollowUp(questionAudio.microphone.kind === 'open', spoken);
   }
 
   /**
@@ -1164,7 +1472,9 @@ export class Conversation {
    * A turn cut short shows no timings. A quit logs it in place of a turn; a stop also shows it,
    * and goes on once the robot's speech it cancelled has stopped: back to rest, where the next
    * press of the talk key starts listening, or, when the wake word stopped the turn, to the next
-   * question, in the microphone that is open.
+   * question, in the microphone that is open. A turn cut short in the margin that follows its
+   * answer is the exception: the answer is said, so it has shown its timings and logged `turn`
+   * already, and the stop or the quit comes on top of them.
    */
   async #endTheTurnEarly(): Promise<void> {
     const { stoppedDuring, speechCancel } = this.#turn;
@@ -1324,14 +1634,17 @@ export class Conversation {
       : { ok: true, startedAt };
   }
 
-  /** Returns what Beni heard, empty when the question could not be transcribed. */
+  /**
+   * Returns what Beni heard: empty, and marked as failed, when the question could not be
+   * transcribed, as against a transcript with no words.
+   */
   async #transcribe({ microphone, frames }: QuestionAudio): Promise<Heard> {
     // The open microphone goes on, and the question's frames are all that it handed out.
     const stopped: RecordingStop =
       microphone.kind === 'own' ? await microphone.recording.stop() : { ok: true };
     if (!stopped.ok) {
       this.#reportProblem('recording', stopped.error);
-      return { text: '', transcriptionMs: null };
+      return { text: '', transcriptionMs: null, failed: true };
     }
     // The recording has handed out its last frame by now, so the WAV holds the whole question.
     const wav = encodeFramesAsWav(frames);
@@ -1343,9 +1656,9 @@ export class Conversation {
     const transcriptionMs = computeDurationMs(started, this.#ports.clock.now());
     if (!transcription.ok) {
       this.#reportProblem('transcription', transcription.error);
-      return { text: '', transcriptionMs };
+      return { text: '', transcriptionMs, failed: true };
     }
-    return { text: transcription.text.trim(), transcriptionMs };
+    return { text: transcription.text.trim(), transcriptionMs, failed: false };
   }
 
   /** Has each voice of the chain speak the answer in turn, until one is heard, if any is. */
