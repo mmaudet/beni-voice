@@ -486,15 +486,25 @@ interface RobotScript {
   /** false for a daemon that speaks without fetching the audio from beni-voice. */
   readonly fetchesAudio?: boolean;
   /**
+   * The daemon cuts the speech of this text before its end, as a newer speech, a cancel or the
+   * robot's disconnection does: it answers the request to speak that the speech did not complete.
+   */
+  readonly cutsTheSpeechOf?: string;
+  /**
    * The presenter quits while the robot says this text, as with Ctrl-C, which aborts the request
    * to speak.
    */
   readonly quitWhileSaying?: string;
   /**
    * The presenter presses the talk key while the robot says this text, whose request to speak
-   * the daemon then never answers.
+   * the daemon then never answers, unless answersTheCancelledSpeech says it does.
    */
   readonly stopWhileSaying?: string;
+  /**
+   * With stopWhileSaying, the daemon answers the request to speak once it has cancelled the speech,
+   * as the real one does: the speech did not complete.
+   */
+  readonly answersTheCancelledSpeech?: boolean;
   /**
    * The presenter says "Hé Beni" while the robot says this text: the microphone hands out the end
    * of the wake phrase as the daemon plays it. The daemon goes on, unless it is asked to cancel the
@@ -736,10 +746,16 @@ function setUp(script: Script = {}): Beni {
       }
       if (robot.stopWhileSaying === text) {
         await conversation.pushToTalk();
-        return new Promise(() => undefined);
+        if (robot.answersTheCancelledSpeech !== true) {
+          return new Promise(() => undefined);
+        }
+        // The daemon answers once the speech has stopped, which it did not complete.
+        await settle();
+        beni.timeline.push('say answered');
+        return { ok: true, completed: false };
       }
       if (robot.fetchesAudio === false) {
-        return { ok: true, completed: true };
+        return { ok: true, completed: robot.cutsTheSpeechOf !== text };
       }
       if (
         robot.hearsTheWakePhraseBeforeTheAudio === text &&
@@ -759,7 +775,7 @@ function setUp(script: Script = {}): Beni {
         return new Promise(() => undefined);
       }
       clock.advance(script.durations?.playback ?? 0);
-      return { ok: true, completed: true };
+      return { ok: true, completed: robot.cutsTheSpeechOf !== text };
     },
   };
   const output: OutputTarget =
@@ -4351,6 +4367,11 @@ describe("keeping Twake Chat's mentions warm", () => {
   });
 });
 
+/** What the terminal says when the daemon reports that it cut the robot's speech before its end. */
+const SPEECH_CUT_BY_THE_DAEMON =
+  "the daemon reports that the robot's voice was cut before its end, as a newer speech, a cancel " +
+  "or the robot's disconnection does";
+
 describe('the robot output target', () => {
   it('speaks once the daemon reads back that the body will not sway, with LEDs for each phase', async () => {
     const beni = setUp({
@@ -4454,6 +4475,60 @@ describe('the robot output target', () => {
           'at beni-voice.',
       },
     ]);
+  });
+
+  it('reports only that the daemon did not fetch the audio, when it also answers that the speech was cut', async () => {
+    // The real daemon cannot say so: it fetches the audio first, and only playing it can be cut.
+    const beni = setUp({
+      output: 'robot',
+      transcription: { ok: true, text: 'Quelle heure est-il ?' },
+      robot: { fetchesAudio: false, cutsTheSpeechOf: 'Quelle heure est-il ?' },
+    });
+
+    await askAQuestion(beni);
+
+    expect(problemsOf(beni)).toEqual([
+      {
+        type: 'problem',
+        stage: 'robot',
+        message:
+          'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
+          'something else. Start the daemon with scripts/robot-daemon.sh, which points its TTS ' +
+          'at beni-voice.',
+      },
+    ]);
+  });
+
+  it('reports in the terminal a speech that the daemon cut before its end, and keeps the time of its first audio, which is when the audio was handed to the daemon', async () => {
+    const beni = setUp({
+      output: 'robot',
+      transcription: { ok: true, text: 'Quelle heure est-il ?' },
+      durations: { stop: 40, transcription: 420, thinking: 650, synthesis: 310, playback: 1800 },
+      robot: { cutsTheSpeechOf: 'Quelle heure est-il ?' },
+    });
+
+    await beni.conversation.pushToTalk();
+    beni.clock.advance(2500);
+    await beni.conversation.pushToTalk();
+
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'robot', message: SPEECH_CUT_BY_THE_DAEMON },
+    ]);
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'problem',
+      fields: { stage: 'robot', message: SPEECH_CUT_BY_THE_DAEMON },
+    });
+    // The first audio is counted as the daemon fetches the audio, not as the robot plays it.
+    expect(timingsOf(beni)).toMatchObject({
+      synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
+      firstAudioMs: 1420,
+    });
+    expect(logsOf(beni, 'turn').at(0)?.fields).toMatchObject({
+      voice: 'fake voice',
+      firstAudioMs: 1420,
+    });
+    expect(beni.timeline.slice(-3)).toEqual(['say', 'phase idle', 'turnLedsOff']);
   });
 
   it('times the synthesis the daemon fetches, and the first audio from the end of the question', async () => {
@@ -7937,6 +8012,36 @@ describe('follow-ups through the robot', () => {
     expect(beni.clock.callsToCome).toBe(0);
   });
 
+  it("shows no problem when the daemon answers the speech that Enter cancelled that it did not complete, as it does: the stop is the presenter's doing, and its answer goes unheeded", async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?'],
+      robot: { stopWhileSaying: 'Quelle heure est-il ?', answersTheCancelledSpeech: true },
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settleUntil(() => beni.timeline.includes('say answered'));
+    await passTheMargin(beni);
+
+    expect(speakingTimelineOf(beni)).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase waiting',
+      'lightLeds soft-white',
+      'say answered',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.shown.filter((event) => event.type === 'stopped')).toHaveLength(1);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(logsOf(beni, 'follow_up_opened')).toEqual([]);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
   it('opens none after a turn that the wake phrase stopped as the robot said its answer, but after the answer to the question that follows', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
@@ -8063,6 +8168,10 @@ describe('follow-ups through the robot', () => {
       'no voice of the chain can render the audio that the daemon fetches',
       { voices: [{ name: 'gradium', error: 'Gradium is down' }] },
     ],
+    [
+      'the daemon cuts the speech before its end, as a newer speech or a cancel does',
+      { robot: { cutsTheSpeechOf: 'Quelle heure est-il ?' } },
+    ],
   ] as const)(
     'opens none when %s, as the robot did not say the answer to its end',
     async (_description, script) => {
@@ -8084,4 +8193,85 @@ describe('follow-ups through the robot', () => {
       expect(beni.clock.callsToCome).toBe(0);
     },
   );
+
+  it('shows the problem and opens no window when the daemon cuts the speech, turns the LEDs soft white as Beni waits for "Hé Beni" at once, and keeps the time of the first audio', async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?'],
+      durations: { synthesis: 310, playback: 1800 },
+      robot: { cutsTheSpeechOf: 'Quelle heure est-il ?' },
+    });
+
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+    // No margin runs, so the time that it lasts opens nothing.
+    await passTheMargin(beni);
+
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'robot', message: SPEECH_CUT_BY_THE_DAEMON },
+    ]);
+    expect(speakingTimelineOf(beni)).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase waiting',
+      'lightLeds soft-white',
+    ]);
+    expect(timingsOf(beni)).toMatchObject({ firstAudioMs: 310 });
+    expect(logsOf(beni, 'follow_up_opened')).toEqual([]);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('waits for "Hé Beni" after a speech that the daemon cut, and listens to what follows the phrase', async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?', 'Et demain ?'],
+      robot: { cutsTheSpeechOf: 'Quelle heure est-il ?' },
+    });
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+
+    beni.hear(PHRASE, PHRASE_END);
+    await settle();
+    const afterThePhrase = phasesOf(beni).at(-1);
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await settleUntilAnswered(beni, 2);
+    await passTheMargin(beni);
+
+    expect(afterThePhrase).toBe('listening');
+    // The phrase woke Beni, as it does at rest, and stopped no turn, for none was under way.
+    expect(logsOf(beni, 'turn_stopped')).toEqual([]);
+    expect(beni.shown).not.toContainEqual({ type: 'stopped' });
+    expect(beni.said).toEqual(['Quelle heure est-il ?', 'Et demain ?']);
+    // The answer to the second question was said to its end, so it opens a window.
+    expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
+    expect(logsOf(beni, 'wake_word')).toHaveLength(2);
+  });
+
+  it('opens a window after an answer that the daemon said to its end, though it cut the phrase that Beni said as it read Twake', async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ["Qu'est-ce que j'ai à l'agenda ?"],
+      chatReplies: [
+        callingTool('twake-dav__get_todays_schedule'),
+        { ok: true, text: 'Votre agenda est libre.' },
+      ],
+      robot: { cutsTheSpeechOf: 'Je regarde votre agenda.' },
+    });
+    await beni.conversation.renderAcknowledgements();
+
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+    await passTheMargin(beni);
+
+    expect(beni.said).toEqual(['Je regarde votre agenda.', 'Votre agenda est libre.']);
+    // The phrase only fills the wait, and the answer decides whether a window opens.
+    expect(problemsOf(beni)).toEqual([]);
+    expect(logsOf(beni, 'acknowledgement_failed')).toEqual([]);
+    expect(phasesOf(beni).at(-1)).toBe('following-up');
+    expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
+  });
 });
