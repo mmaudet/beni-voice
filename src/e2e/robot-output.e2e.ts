@@ -188,6 +188,26 @@ const PHASES_OF_A_FOLLOW_UP_THAT_OPENS_ANOTHER_WINDOW: readonly Phase[] = [
   'following-up',
 ];
 
+/**
+ * The phases of a session with follow-ups in which another client cuts the robot's speech: the
+ * daemon says that the robot did not say the answer to its end, so no window opens, and Beni waits
+ * for its phrase.
+ */
+const PHASES_OF_AN_ANSWER_THAT_WAS_CUT: readonly Phase[] = [
+  'opening',
+  'waiting',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'waiting',
+];
+
+/** What the terminal says when the daemon reports that it cut the robot's voice before its end. */
+const SPEECH_CUT_BY_THE_DAEMON =
+  "the daemon reports that the robot's voice was cut before its end, as a newer speech, a cancel " +
+  "or the robot's disconnection does";
+
 /** How much sooner than the margin the window may open, for the slack of the timers and clocks. */
 const MARGIN_SLACK_MS = 50;
 
@@ -632,6 +652,9 @@ describe('the robot output, against the mock daemon', () => {
 
   // The same real models and replayed microphone, with follow-ups on: once the robot has said an
   // answer to its end, and the margin has gone by, Beni listens for a follow-up with no phrase.
+  // The mock daemon plays the audio paced, as a robot does, so another client that cancels the
+  // speech cuts it, and the daemon answers the request to speak with `completed: false`: Beni then
+  // listens for no follow-up.
   describe('listening for a follow-up', () => {
     /** Why these tests cannot run on this machine, or null when they can. */
     let skipReason: string | null = null;
@@ -792,6 +815,80 @@ describe('the robot output, against the mock daemon', () => {
       expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(1);
       expect(records.filter(({ event }) => event === 'follow_up_opened')).toHaveLength(2);
       expect(logs).not.toContain('leds_failed');
+    });
+
+    it('opens no window after a speech that another client cut, and shows the soft white of waiting for the phrase', async ({
+      skip,
+      annotate,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      clearRecordedRequests();
+      let cutAt = 0;
+
+      const { shown, logs, requests } = await runHandsFreeRobotSession(
+        detectors,
+        ECHO_BRAIN,
+        async (session) => {
+          cutAt = await cutTheSpeechAsAnotherClient();
+          await waitForPhases(session.shown, PHASES_OF_AN_ANSWER_THAT_WAS_CUT);
+          // A window would open a margin after the daemon's answer to the request to speak.
+          await sleep(NAME_MARGIN_MS + MARGIN_AFTER_THE_NAME_MS);
+          expect(phasesOf(session.shown), 'a window opened').toEqual(
+            PHASES_OF_AN_ANSWER_THAT_WAS_CUT,
+          );
+        },
+        { ...config, followUps: true },
+      );
+
+      // The daemon answered the request to speak that it did not complete, so the terminal shows
+      // the problem. The timings stay: they count until the audio is handed to the daemon.
+      expect(problemsOf(shown)).toEqual([{ stage: 'robot', message: SPEECH_CUT_BY_THE_DAEMON }]);
+      const timings = shown.find((event) => event.type === 'timings');
+      expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
+        { voice: 'say', durationMs: expect.any(Number) as number, outcome: 'spoke' },
+      ]);
+      expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
+      // The cut is no stop: nothing of the presenter's, and beni-voice cancels nothing. The other
+      // client's cancel went straight to the daemon, so none is among beni-voice's requests.
+      expect(shown.filter((event) => event.type === 'stopped')).toEqual([]);
+      const commands = requests.filter(({ route }) => route.startsWith('POST'));
+      expect(commands.map(({ route }) => route)).toEqual([
+        'POST /api/led/pixels', // Waiting for the phrase: soft white.
+        'POST /api/led/pixels', // Listening: blue.
+        'POST /api/led/pixels', // Transcribing: amber.
+        'POST /api/safety', // The guard of the sway, as the robot is about to speak.
+        'POST /api/led/preset', // Speaking: the LEDs go back to the daemon.
+        'POST /api/voice/say', // The request to speak, which the other client cut.
+        'POST /api/led/pixels', // No window: waiting for the phrase, soft white.
+        'POST /api/led/preset', // The exit: off.
+      ]);
+      // No blue after the answer: the LEDs are the soft white of waiting, as at first.
+      const [softWhite, blue, , afterTheCut] = requests.filter(
+        ({ route }) => route === 'POST /api/led/pixels',
+      );
+      expect(afterTheCut?.body).toEqual(softWhite?.body);
+      expect(afterTheCut?.body).not.toEqual(blue?.body);
+      // The cancel came while the request to speak was pending, and the daemon answered it after.
+      const [say] = requests.filter(({ route }) => route === 'POST /api/voice/say');
+      const speakingMs = cutAt - getAnsweredAt(ttsProxy.requests.at(0));
+      const answerMs = getAnsweredAt(say) - cutAt;
+      expect(answerMs, 'how long after the cancel the daemon answered').toBeGreaterThan(0);
+      const records = parseLogRecords(logs);
+      expect(records.filter(({ event }) => event === 'follow_up_opened')).toEqual([]);
+      expect(records.filter(({ event }) => event === 'turn_stopped')).toEqual([]);
+      expect(logs).not.toContain('speech_cancel_failed');
+      expect(logs).not.toContain('leds_failed');
+      for (const word of KEY_WORDS) {
+        expect(logs.toLowerCase()).not.toContain(word);
+      }
+      await annotate(
+        `the other client cut the speech ${String(Math.round(speakingMs))} ms after the daemon ` +
+          `had the audio, and the daemon answered the request to speak ` +
+          `${String(Math.round(answerMs))} ms after the cancel; load average ` +
+          (loadavg()[0]?.toFixed(1) ?? 'unknown'),
+      );
     });
   });
 });
@@ -1060,6 +1157,30 @@ async function waitForPhases(shown: readonly TurnEvent[], phases: readonly Phase
     },
     { timeout: HANDS_FREE_LIMIT_MS, interval: 100 },
   );
+}
+
+/**
+ * Has another client of the daemon, which beni-voice is not, cancel the speech once the daemon has
+ * the answer's audio and has not yet answered the request to speak: the robot is still saying it.
+ * The mock daemon paces the audio as it plays it, so the cancel cuts the speech wherever it is, and
+ * the daemon answers the request to speak that it did not complete it. The cancel goes straight to
+ * the daemon, not through the recording proxy, which shows only what beni-voice sends. Gives when
+ * it was sent, on the proxies' clock. It fails when the speech was over by then, which no wait
+ * could undo, instead of passing without a cut.
+ */
+async function cutTheSpeechAsAnotherClient(): Promise<number> {
+  const isAudioFetched = (): boolean => (ttsProxy.requests.at(0)?.answeredAt ?? null) !== null;
+  if (!(await waitUntil(isAudioFetched, SPEECH_FETCHED_MS))) {
+    throw new Error('the daemon did not fetch the answer in time');
+  }
+  const say = daemonProxy.requests.find(({ route }) => route === 'POST /api/voice/say');
+  // The request waits for its answer, which only a request that was sent and not answered does.
+  if (say?.answeredAt !== null) {
+    throw new Error('the daemon had said the answer to its end before the cancel, so none was cut');
+  }
+  const sentAt = performance.now();
+  await postToDaemon('/api/voice/cancel', {});
+  return sentAt;
 }
 
 /** A brain that answers its first question with a text that names Beni, then says the questions back. */
