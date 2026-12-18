@@ -410,6 +410,22 @@ export interface PlayingAudio {
 export type BodyCommandResult =
   { readonly ok: true } | { readonly ok: false; readonly error: string };
 
+/**
+ * How a request to speak went: the daemon took it and said the text, to its end or not, or it
+ * refused.
+ */
+export type BodySayResult =
+  | {
+      readonly ok: true;
+      /**
+       * Whether the daemon said all of the text. It did not when it cut the speech before its end,
+       * as a newer speech, a cancel or the robot's disconnection does. An answer that does not say
+       * counts as said.
+       */
+      readonly completed: boolean;
+    }
+  | { readonly ok: false; readonly error: string };
+
 export type SpeechSwayReading =
   { readonly ok: true; readonly enabled: boolean } | { readonly ok: false; readonly error: string };
 
@@ -435,10 +451,10 @@ export interface RobotBody {
   /** Turns every LED off, and keeps them off until the next LED command. */
   turnLedsOff(): Promise<BodyCommandResult>;
   /**
-   * Has Beni say the text, and resolves once it is said. The daemon fetches the audio from
+   * Has Beni say the text, and resolves once it is said, or cut. The daemon fetches the audio from
    * beni-voice's TTS endpoint, which passes the request to Conversation.renderSpeech.
    */
-  say(text: string): Promise<BodyCommandResult>;
+  say(text: string): Promise<BodySayResult>;
   /** Silences Beni at once, whatever the robot is saying. */
   cancelSpeech(): Promise<BodyCommandResult>;
 }

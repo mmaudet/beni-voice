@@ -9,6 +9,7 @@ import { NAME_MARGIN_MS, OwnNameWindow } from './own-name.ts';
 import type {
   Answer,
   BodyCommandResult,
+  BodySayResult,
   Brain,
   Clock,
   Display,
@@ -236,16 +237,35 @@ interface Synthesized {
 interface Spoken {
   readonly attempts: readonly SynthesisAttempt[];
   readonly firstAudioAt: number | null;
+  /**
+   * Whether the robot's daemon cut Beni's voice before its end, which its answer to the request to
+   * speak tells. It is a field of its own, not an attempt cut or a missing first audio: the voice
+   * gave all of its audio, so none of its attempts is cut, and the first audio times when the
+   * audio was handed to the daemon, as for any robot speech, not when the robot played it, which
+   * a cut can come before. Always false on the Mac, where the attempts tell if a voice was cut.
+   */
+  readonly cutByTheDaemon: boolean;
 }
 
-const NOTHING_SPOKEN: Spoken = { attempts: [], firstAudioAt: null };
+/**
+ * What Beni spoke, whose speech the robot's daemon has not cut: only its answer to the request to
+ * speak can tell that it has.
+ */
+function makeSpoken(attempts: readonly SynthesisAttempt[], firstAudioAt: number | null): Spoken {
+  return { attempts, firstAudioAt, cutByTheDaemon: false };
+}
+
+const NOTHING_SPOKEN: Spoken = makeSpoken([], null);
 
 /**
- * Whether Beni said its answer to its end: its voice played, and none was cut as it spoke. A voice
- * that failed before Beni spoke with it does not count, as the next one said the answer.
+ * Whether Beni said its answer to its end: its voice played, and none was cut as it spoke, nor was
+ * the robot's by its daemon. A voice that failed before Beni spoke with it does not count, as the
+ * next one said the answer.
  */
-function isSaidToItsEnd({ attempts, firstAudioAt }: Spoken): boolean {
-  return firstAudioAt !== null && attempts.every(({ outcome }) => outcome !== 'cut');
+function isSaidToItsEnd({ attempts, firstAudioAt, cutByTheDaemon }: Spoken): boolean {
+  return (
+    firstAudioAt !== null && !cutByTheDaemon && attempts.every(({ outcome }) => outcome !== 'cut')
+  );
 }
 
 /**
@@ -331,14 +351,15 @@ interface RobotUtterance {
 
 /** How the robot said a text, with what renderSpeech timed of the audio the daemon fetched. */
 interface RobotSaying {
-  readonly said: BodyCommandResult;
+  readonly said: BodySayResult;
   readonly rendered: Spoken | null;
 }
 
 /** Why a turn's work ends once the presenter has quit or stopped the turn: nothing says it. */
 const CUT_SHORT_REASON = 'the turn was cut short';
 
-const CUT_SHORT: BodyCommandResult = { ok: false, error: CUT_SHORT_REASON };
+/** What a command to the robot's body comes to once the turn is cut short, whatever the command. */
+const CUT_SHORT = { ok: false, error: CUT_SHORT_REASON } as const satisfies BodyCommandResult;
 
 /** A result that tells whether its work went well, as the work of a turn cut short does not. */
 interface OkResult {
@@ -664,10 +685,7 @@ export class Conversation {
       kept === undefined ? await this.#synthesize(text) : { wav: kept, attempts: [] };
     const utterance = this.#robotUtterance;
     if (utterance !== null && utterance.rendered === null) {
-      utterance.rendered = {
-        attempts,
-        firstAudioAt: wav === null ? null : this.#ports.clock.now(),
-      };
+      utterance.rendered = makeSpoken(attempts, wav === null ? null : this.#ports.clock.now());
       // The daemon plays the audio that it is handed, so what it says begins here.
       if (wav !== null) {
         this.#ownName.beginUtterance(utterance.text);
@@ -1668,13 +1686,13 @@ export class Conversation {
       const played = await this.#playTheVoice(voice, text, speaker);
       attempts.push(played.attempt);
       if (isHeard(played.attempt)) {
-        return { attempts, firstAudioAt: played.firstAudioAt };
+        return makeSpoken(attempts, played.firstAudioAt);
       }
       if (this.#isCutShort()) {
         break;
       }
     }
-    return { attempts, firstAudioAt: null };
+    return makeSpoken(attempts, null);
   }
 
   /**
@@ -1795,7 +1813,9 @@ export class Conversation {
 
   /**
    * Has the robot say the answer, only once the daemon reads back that the body will not sway.
-   * The daemon fetches the audio through renderSpeech, which times it.
+   * The daemon fetches the audio through renderSpeech, which times it. A speech that the daemon
+   * cut before its end is shown as a problem, and was not said to its end; its timings stay, as
+   * they time the hand-over of the audio to the daemon, not what the robot played.
    */
   async #speakThroughTheRobot(text: string, body: RobotBody): Promise<Spoken> {
     const ready = await this.#readyTheRobotToSpeak(body);
@@ -1806,7 +1826,7 @@ export class Conversation {
     const { said, rendered } = await this.#haveTheRobotSay(text, body);
     if (!said.ok) {
       this.#reportProblem('robot', `the robot did not speak: ${said.error}`);
-      return { attempts: rendered?.attempts ?? [], firstAudioAt: null };
+      return makeSpoken(rendered?.attempts ?? [], null);
     }
     if (rendered === null) {
       this.#reportProblem(
@@ -1816,6 +1836,14 @@ export class Conversation {
           'at beni-voice.',
       );
       return NOTHING_SPOKEN;
+    }
+    if (!said.completed) {
+      this.#reportProblem(
+        'robot',
+        "the daemon reports that the robot's voice was cut before its end, as a newer speech, a " +
+          "cancel or the robot's disconnection does",
+      );
+      return { ...rendered, cutByTheDaemon: true };
     }
     return rendered;
   }
