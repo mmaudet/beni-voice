@@ -358,7 +358,7 @@ phonon() {
 }
 
 check_phonon_script() {
-  local addresses environment
+  local addresses environment remaining
   if ! phonon start >"$WORK/phonon-script.log" 2>&1; then
     fail "Phonon's server did not start; the script said:"
     cat "$WORK/phonon-script.log"
@@ -380,7 +380,9 @@ check_phonon_script() {
     pass "no key of the shell reaches Phonon's server"
   fi
   phonon stop >/dev/null 2>&1 || true
-  if docker ps -a --filter "name=^${PHONON_CONTAINER}\$" --format '{{.Names}}' | grep -q .; then
+  # Read into a variable: under pipefail, grep -q could end a pipe from docker before docker ends.
+  remaining="$(docker ps -a --filter "name=^${PHONON_CONTAINER}\$" --format '{{.Names}}' || true)"
+  if [ -n "$remaining" ]; then
     fail "the script did not stop Phonon's server"
   else
     pass "the script stops Phonon's server"
