@@ -9,6 +9,7 @@ import { NAME_MARGIN_MS, OwnNameWindow } from './own-name.ts';
 import type {
   Answer,
   BodyCommandResult,
+  BodySayResult,
   Brain,
   Clock,
   Display,
@@ -331,14 +332,15 @@ interface RobotUtterance {
 
 /** How the robot said a text, with what renderSpeech timed of the audio the daemon fetched. */
 interface RobotSaying {
-  readonly said: BodyCommandResult;
+  readonly said: BodySayResult;
   readonly rendered: Spoken | null;
 }
 
 /** Why a turn's work ends once the presenter has quit or stopped the turn: nothing says it. */
 const CUT_SHORT_REASON = 'the turn was cut short';
 
-const CUT_SHORT: BodyCommandResult = { ok: false, error: CUT_SHORT_REASON };
+/** What a command to the robot's body comes to once the turn is cut short, whatever the command. */
+const CUT_SHORT = { ok: false, error: CUT_SHORT_REASON } as const satisfies BodyCommandResult;
 
 /** A result that tells whether its work went well, as the work of a turn cut short does not. */
 interface OkResult {

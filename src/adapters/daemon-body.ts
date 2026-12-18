@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import type {
   BodyCommandResult,
+  BodySayResult,
   LedColor,
   LedState,
   Logger,
@@ -62,6 +63,10 @@ interface LedChange {
 type StateReading =
   { readonly ok: true; readonly state: unknown } | { readonly ok: false; readonly error: string };
 
+/** The daemon's answer to a command that it took, or why it did not. */
+type CommandAnswer =
+  { readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly error: string };
+
 /** A request to the daemon: a GET, or a POST of a JSON payload, or of nothing when it is null. */
 type DaemonRequest =
   { readonly method: 'GET' } | { readonly method: 'POST'; readonly payload: object | null };
@@ -92,12 +97,12 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
       { signal: options.signal, timeoutMs, service: `the robot's daemon at ${options.url}` },
     );
 
-  /** Posts the payload as JSON, or nothing when it is null. */
-  const command = async (
+  /** Posts the payload as JSON, or nothing when it is null, and gives the daemon's answer. */
+  const post = async (
     path: string,
     payload: object | null,
     timeoutMs = COMMAND_TIMEOUT_MS,
-  ): Promise<BodyCommandResult> => {
+  ): Promise<CommandAnswer> => {
     const answer = await fetchAnswer(path, { method: 'POST', payload }, timeoutMs);
     if (!answer.ok) {
       return answer;
@@ -105,7 +110,20 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     if (!isSuccess(answer.status) || !isDaemonSuccess(answer.body)) {
       return { ok: false, error: describeRefusal(answer.status, answer.body) };
     }
-    return { ok: true };
+    return { ok: true, body: answer.body };
+  };
+
+  /**
+   * Posts the payload as JSON, or nothing when it is null, for a command whose answer says no more
+   * than that the daemon took it.
+   */
+  const command = async (
+    path: string,
+    payload: object | null,
+    timeoutMs = COMMAND_TIMEOUT_MS,
+  ): Promise<BodyCommandResult> => {
+    const answer = await post(path, payload, timeoutMs);
+    return answer.ok ? { ok: true } : answer;
   };
 
   const fetchState = async (): Promise<StateReading> => {
@@ -124,7 +142,7 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     if (!reading.ok) {
       return reading;
     }
-    const mode = findStateValue(reading.state, ['data', 'body_state', 'mode']);
+    const mode = findAnswerValue(reading.state, ['data', 'body_state', 'mode']);
     if (typeof mode !== 'string') {
       return { ok: false, error: 'the daemon state has no body mode' };
     }
@@ -227,7 +245,7 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
         return reading;
       }
       const keys = ['data', 'body_state', 'digest', 'speech_body_sway'];
-      const enabled = findStateValue(reading.state, keys);
+      const enabled = findAnswerValue(reading.state, keys);
       if (typeof enabled !== 'boolean') {
         return { ok: false, error: 'the daemon state has no speech_body_sway setting' };
       }
@@ -250,7 +268,10 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     turnLedsOff: () =>
       changeLedsUnlessStopped({ leds: 'off', path: 'api/led/preset', payload: { preset: 'off' } }),
     // An explicit provider: without one, the daemon would fall back to its own cloud voices.
-    say: (text: string) => command('api/voice/say', { text, provider: 'http' }, SAY_TIMEOUT_MS),
+    say: async (text: string): Promise<BodySayResult> => {
+      const answer = await post('api/voice/say', { text, provider: 'http' }, SAY_TIMEOUT_MS);
+      return answer.ok ? { ok: true, completed: isSaidWhole(answer.body) } : answer;
+    },
     // The daemon then answers the request to speak that it cut short (oh-my-beni http_api.rs,
     // post_voice_cancel), shows its barge-in cue and its idle_breath preset.
     cancelSpeech: () => command('api/voice/cancel', null),
@@ -278,9 +299,20 @@ function describeRefusal(status: number, answer: unknown): string {
   return typeof error === 'string' && error !== '' ? error : `HTTP ${String(status)}`;
 }
 
-/** The value at a path of keys in the daemon's state; null when the path is missing. */
-function findStateValue(state: unknown, keys: readonly string[]): unknown {
-  let value = state;
+/**
+ * Whether the daemon's answer to a request to speak tells that it said all of the text. Its data
+ * says `completed: false` when the playback was invalidated before its end, as a newer speech, a
+ * cancel or the robot's disconnection does (oh-my-beni core.rs, speak_now; audio.rs,
+ * invalidate_playback). Only a false cuts the speech: an answer without a `completed` counts as
+ * said.
+ */
+function isSaidWhole(answer: unknown): boolean {
+  return findAnswerValue(answer, ['data', 'completed']) !== false;
+}
+
+/** The value at a path of keys in an answer of the daemon, such as its state; null when missing. */
+function findAnswerValue(answer: unknown, keys: readonly string[]): unknown {
+  let value = answer;
   for (const key of keys) {
     value = isRecord(value) ? value[key] : null;
   }

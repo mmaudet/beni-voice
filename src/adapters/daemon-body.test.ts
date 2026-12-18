@@ -95,14 +95,6 @@ describe('the robot body, through the oh-my-beni daemon', () => {
       request: { route: 'POST /api/safety', body: { speech_body_sway: false } },
     },
     {
-      command: 'say',
-      run: (body: RobotBody) => body.say('Bonjour, je suis Beni.'),
-      request: {
-        route: 'POST /api/voice/say',
-        body: { text: 'Bonjour, je suis Beni.', provider: 'http' },
-      },
-    },
-    {
       command: 'cancelSpeech',
       run: (body: RobotBody) => body.cancelSpeech(),
       request: { route: 'POST /api/voice/cancel', body: null },
@@ -116,6 +108,59 @@ describe('the robot body, through the oh-my-beni daemon', () => {
     expect(daemon.requests).toEqual([request]);
   });
 
+  it('sends say as one request to its route, with the provider that has the daemon fetch the audio from beni-voice', async () => {
+    const daemon = await startFakeHttpServer({ status: 200, body: { ok: true } });
+
+    await makeBody(daemon).say('Bonjour, je suis Beni.');
+
+    expect(daemon.requests).toEqual([
+      {
+        route: 'POST /api/voice/say',
+        body: { text: 'Bonjour, je suis Beni.', provider: 'http' },
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      answer: 'says that it completed',
+      body: {
+        ok: true,
+        data: { spokenText: 'Bonjour, je suis Beni.', completed: true, audio: {} },
+      },
+      completed: true,
+    },
+    {
+      answer: 'says that it did not complete, as it does for a speech that it cut before its end',
+      body: { ok: true, data: { spokenText: 'Bonjour, je', completed: false, audio: {} } },
+      completed: false,
+    },
+    {
+      answer: 'does not say, so that the speech counts as said',
+      body: { ok: true, data: { spokenText: 'Bonjour, je suis Beni.', audio: {} } },
+      completed: true,
+    },
+    {
+      answer: 'has no data, so that the speech counts as said',
+      body: { ok: true },
+      completed: true,
+    },
+    {
+      answer: 'gives a completed that is no boolean, so that the speech counts as said',
+      body: { ok: true, data: { completed: null } },
+      completed: true,
+    },
+  ])(
+    'tells whether the daemon said all of the text, when its answer to the request to speak $answer',
+    async ({ body, completed }) => {
+      const daemon = await startFakeHttpServer({ status: 200, body });
+
+      const result = await makeBody(daemon).say('Bonjour, je suis Beni.');
+
+      expect(result).toEqual({ ok: true, completed });
+    },
+  );
+
   it("settles the request to speak only once the daemon has answered it, which is what the follow-up window's margin counts from", async () => {
     const daemon = await startFakeHttpServer({ status: 200, body: { ok: true } });
     const releaseSayAnswer = daemon.holdNextAnswer();
@@ -128,7 +173,7 @@ describe('the robot body, through the oh-my-beni daemon', () => {
 
     expect(isSent).toBe(true);
     expect(resultWhileHeld).toBeUndefined();
-    expect(await saying).toEqual({ ok: true });
+    expect(await saying).toEqual({ ok: true, completed: true });
     expect(daemon.requests).toHaveLength(1);
   });
 

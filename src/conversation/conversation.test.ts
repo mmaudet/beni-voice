@@ -8,6 +8,7 @@ import type { SessionLanguage } from './language.ts';
 import { NAME_MARGIN_MS } from './own-name.ts';
 import type {
   BodyCommandResult,
+  BodySayResult,
   ChatMessage,
   ChatModel,
   ChatReply,
@@ -723,7 +724,7 @@ function setUp(script: Script = {}): Beni {
       return { ok: true };
     },
     // Like the daemon, refuses a paused robot at once, or else fetches the audio and plays it.
-    say: async (text: string): Promise<BodyCommandResult> => {
+    say: async (text: string): Promise<BodySayResult> => {
       beni.timeline.push('say');
       beni.said.push(text);
       if (robot.sayError !== undefined) {
@@ -738,7 +739,7 @@ function setUp(script: Script = {}): Beni {
         return new Promise(() => undefined);
       }
       if (robot.fetchesAudio === false) {
-        return { ok: true };
+        return { ok: true, completed: true };
       }
       if (
         robot.hearsTheWakePhraseBeforeTheAudio === text &&
@@ -758,7 +759,7 @@ function setUp(script: Script = {}): Beni {
         return new Promise(() => undefined);
       }
       clock.advance(script.durations?.playback ?? 0);
-      return { ok: true };
+      return { ok: true, completed: true };
     },
   };
   const output: OutputTarget =
