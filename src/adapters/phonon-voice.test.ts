@@ -71,6 +71,8 @@ const BUSY: FakeAnswer = {
   },
 };
 
+const BUSY_REASON = 'the server is busy; retry after an active request finishes (HTTP 429)';
+
 /** How long a request that would not wait has to reach the server, in the tests below. */
 const TIME_TO_ASK_MS = 50;
 
@@ -419,6 +421,43 @@ describe("keeping Phonon's server warm", () => {
 
     expect(findTextsAsked(phonon)).toEqual(['Bonjour.', 'Bonjour.']);
   });
+
+  it('does not ask a busy server again, as it is warm already', async () => {
+    const phonon = await startFakeHttpServer(BUSY);
+
+    const warmth = await makeVoice(phonon.url).keepWarm?.();
+
+    expect(warmth).toEqual({ ok: false, error: `Phonon refused the request: ${BUSY_REASON}` });
+    expect(phonon.requests).toHaveLength(1);
+  });
+});
+
+describe('an answer asked of a busy Phonon', () => {
+  it('asks the server again until it takes the answer', async () => {
+    const phonon = await startFakeHttpServer(BUSY);
+
+    const speaking = gatherSpeech(makeVoice(phonon.url).synthesize('Il fait beau.', 'fr'));
+    await vi.waitFor(() => {
+      expect(phonon.requests.length).toBeGreaterThan(1);
+    });
+    phonon.changeAnswer(SPOKEN);
+
+    expect(await speaking).toEqual({ ok: true, wav: STREAMED_WAV });
+  });
+
+  it('gives why the server was busy, when it is still busy at the limit of the first samples', async () => {
+    const phonon = await startFakeHttpServer(BUSY);
+
+    const speech = await gatherSpeech(
+      makeVoice(phonon.url, { firstSamplesLimitMs: 300 }).synthesize('Il fait beau.', 'fr'),
+    );
+
+    expect(speech).toEqual({
+      ok: false,
+      error: `Phonon was still busy after 0.3 s: ${BUSY_REASON}`,
+    });
+    expect(phonon.requests.length).toBeGreaterThan(1);
+  });
 });
 
 describe('an answer asked while Phonon warms up', () => {
@@ -472,6 +511,26 @@ describe('an answer asked while Phonon warms up', () => {
     expect(askedDuringTheWarmUp).toEqual(['Bonjour.']);
     expect(await speaking).toEqual({ ok: true, wav: STREAMED_WAV });
     expect(await warming).toEqual({ ok: false, error: 'Phonon sent no audio within 1 s' });
+  });
+
+  it('asks again while the server goes on with a warm-up that its limit gave up on', async () => {
+    const phonon = await startFakeHttpServer('no answer');
+    const voice = makePhononVoice(makeOptions(phonon.url, { firstSamplesLimitMs: 1_000 }));
+    const warming = voice.keepWarm();
+    await vi.waitFor(() => {
+      expect(phonon.requests).toHaveLength(1);
+    });
+    phonon.changeAnswer(BUSY);
+
+    const speaking = gatherSpeech(voice.synthesize('Il fait beau.', 'fr'));
+    const warmth = await warming;
+    await vi.waitFor(() => {
+      expect(findTextsAsked(phonon)).toContain('Il fait beau.');
+    });
+    phonon.changeAnswer(SPOKEN);
+
+    expect(warmth).toEqual({ ok: false, error: 'Phonon sent no audio within 1 s' });
+    expect(await speaking).toEqual({ ok: true, wav: STREAMED_WAV });
   });
 
   it('asks nothing, and stops waiting, when the synthesis is cancelled during the warm-up', async () => {
