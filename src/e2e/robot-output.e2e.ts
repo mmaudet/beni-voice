@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { loadavg } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -44,6 +45,7 @@ import {
   PRIMER_WORD,
   type ReplayMicrophone,
   ROOT,
+  SILENCE_THAT_ENDS_THE_WINDOW_MS,
   startHandsFreeDetectors,
   textsOf,
 } from './support.ts';
@@ -162,6 +164,40 @@ const PHASES_OF_A_NAMED_ANSWER_THEN_ANOTHER: readonly Phase[] = [
   'waiting',
 ];
 
+/**
+ * The phases of a session with follow-ups, once the robot has said the answer to its end, and the
+ * margin has gone by: Beni listens for a follow-up.
+ */
+const PHASES_OF_AN_ANSWER_THEN_A_WINDOW: readonly Phase[] = [
+  'opening',
+  'waiting',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'following-up',
+];
+
+/** The phases of that session once a follow-up, said in the window, is answered and opens another. */
+const PHASES_OF_A_FOLLOW_UP_THAT_OPENS_ANOTHER_WINDOW: readonly Phase[] = [
+  ...PHASES_OF_AN_ANSWER_THEN_A_WINDOW,
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'following-up',
+];
+
+/** How much sooner than the margin the window may open, for the slack of the timers and clocks. */
+const MARGIN_SLACK_MS = 50;
+
+/**
+ * The least that the robot must speak for, for a test to tell a margin that counts from the
+ * daemon's answer to the request to speak from one that counts from the start of the speech: the
+ * speech must outlast the margin.
+ */
+const LEAST_SPEECH_MS = NAME_MARGIN_MS;
+
 /** How long the robot's resume may take to show on its LEDs. */
 const RESUME_SHOWN_MS = 2_000;
 
@@ -179,6 +215,10 @@ interface RecordedRequest {
   readonly route: string;
   readonly authorization: string | null;
   readonly body: unknown;
+  /** When the proxy had the request, in milliseconds of the monotonic clock of performance.now(). */
+  readonly receivedAt: number;
+  /** When the proxy passed the answer back, on the same clock; null while the request waits. */
+  answeredAt: number | null;
 }
 
 interface RecordingProxy {
@@ -250,11 +290,11 @@ describe('the robot output, against the mock daemon', () => {
     expect(say?.body).toEqual({ text: answer, provider: 'http' });
     expect([idle?.body, exit?.body]).toEqual([{ preset: 'off' }, { preset: 'off' }]);
     expect(ttsProxy.requests).toEqual([
-      {
+      expect.objectContaining({
         route: 'POST /v1/audio/speech',
         authorization: null,
         body: { model: 'tts-1', voice: 'alloy', input: answer, response_format: 'wav' },
-      },
+      }),
     ]);
     const timings = shown.find((event) => event.type === 'timings');
     expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
@@ -589,6 +629,171 @@ describe('the robot output, against the mock daemon', () => {
       expect(records.filter(({ event }) => event === 'turn_stopped')).toEqual([]);
     });
   });
+
+  // The same real models and replayed microphone, with follow-ups on: once the robot has said an
+  // answer to its end, and the margin has gone by, Beni listens for a follow-up with no phrase.
+  describe('listening for a follow-up', () => {
+    /** Why these tests cannot run on this machine, or null when they can. */
+    let skipReason: string | null = null;
+    let detectors: HandsFreeDetectors;
+
+    beforeAll(async () => {
+      const started = await startHandsFreeDetectors(config, 'the robot and follow-ups');
+      if (started.ok) {
+        detectors = started;
+      } else {
+        skipReason = started.skipReason;
+      }
+    });
+
+    it('leaves the LEDs to the daemon as the margin goes by, lights them blue for the window, and soft white once nobody speaks in it', async ({
+      skip,
+      annotate,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      clearRecordedRequests();
+
+      const { shown, logs, requests } = await runHandsFreeRobotSession(
+        detectors,
+        ECHO_BRAIN,
+        async (session) => {
+          await waitForPhases(session.shown, PHASES_OF_AN_ANSWER_THEN_A_WINDOW);
+          // Nobody speaks in the window: it is given up, and Beni waits for its phrase.
+          session.microphone.say(makeSilentWav(SILENCE_THAT_ENDS_THE_WINDOW_MS));
+          await waitForPhases(session.shown, [...PHASES_OF_AN_ANSWER_THEN_A_WINDOW, 'waiting']);
+        },
+        { ...config, followUps: true },
+      );
+
+      expect(problemsOf(shown)).toEqual([]);
+      const commands = requests.filter(({ route }) => route.startsWith('POST'));
+      expect(commands.map(({ route }) => route)).toEqual([
+        'POST /api/led/pixels', // Waiting for the phrase: soft white.
+        'POST /api/led/pixels', // Listening: blue.
+        'POST /api/led/pixels', // Transcribing: amber.
+        'POST /api/safety', // The guard of the sway, as the robot is about to speak.
+        'POST /api/led/preset', // Speaking: the LEDs go back to the daemon.
+        'POST /api/voice/say', // The request to speak: its answer begins the margin.
+        'POST /api/led/pixels', // The window, a margin after that answer: blue.
+        'POST /api/led/pixels', // The window given up: soft white.
+        'POST /api/led/preset', // The exit: off.
+      ]);
+      // The window is blue as listening is, and soft white as waiting is, which no other phase is.
+      const [softWhite, blue, amber, windowLit, givenUp] = requests.filter(
+        ({ route }) => route === 'POST /api/led/pixels',
+      );
+      expect(windowLit?.body).toEqual(blue?.body);
+      expect(givenUp?.body).toEqual(softWhite?.body);
+      expect(
+        new Set([softWhite, blue, amber].map((request) => JSON.stringify(request?.body))).size,
+      ).toBe(3);
+      const [release] = requests.filter(({ route }) => route === 'POST /api/led/preset');
+      expect(release?.body).toEqual({ preset: 'auto' });
+      // The daemon answers the request to speak once it has sent the robot the last of the audio,
+      // paced as the robot plays it, so that the speech outlasts the margin, and the window opens a
+      // margin after that answer, not after the start of the speech.
+      const [say] = requests.filter(({ route }) => route === 'POST /api/voice/say');
+      const speechMs = getAnsweredAt(say) - getReceivedAt(say);
+      const marginMs = getReceivedAt(windowLit) - getAnsweredAt(say);
+      expect(speechMs, 'how long the daemon took to answer').toBeGreaterThan(LEAST_SPEECH_MS);
+      expect(marginMs, 'how long after the answer the window lit the LEDs').toBeGreaterThanOrEqual(
+        NAME_MARGIN_MS - MARGIN_SLACK_MS,
+      );
+      const records = parseLogRecords(logs);
+      expect(records.filter(({ event }) => event === 'follow_up_opened')).toHaveLength(1);
+      expect(logs).not.toContain('leds_failed');
+      await annotate(
+        `the daemon answered the request to speak ${String(Math.round(speechMs))} ms after it ` +
+          `came, and the window lit the LEDs ${String(Math.round(marginMs))} ms after that ` +
+          `answer, for a margin of ${String(NAME_MARGIN_MS)} ms; load average ` +
+          (loadavg()[0]?.toFixed(1) ?? 'unknown'),
+      );
+    });
+
+    it('answers a follow-up said with no phrase through the robot, and its answer opens a new window', async ({
+      skip,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      clearRecordedRequests();
+
+      const { shown, logs, requests } = await runHandsFreeRobotSession(
+        detectors,
+        ECHO_BRAIN,
+        async (session) => {
+          await waitForPhases(session.shown, PHASES_OF_AN_ANSWER_THEN_A_WINDOW);
+          // No phrase: the follow-up is said in the window, and ended by the silence after it.
+          session.microphone.say(
+            joinWavs([
+              session.sounds.laterQuestion,
+              makeSilentWav(config.question.silenceMs + MARGIN_OF_SILENCE_MS),
+            ]),
+          );
+          await waitForPhases(session.shown, PHASES_OF_A_FOLLOW_UP_THAT_OPENS_ANOTHER_WINDOW);
+        },
+        { ...config, followUps: true },
+      );
+
+      expect(problemsOf(shown)).toEqual([]);
+      const [firstHeard = '', followUpHeard = ''] = textsOf(shown, 'heard');
+      for (const word of KEY_WORDS) {
+        expect(firstHeard.toLowerCase(), `the first question's "${word}"`).toContain(word);
+      }
+      // The follow-up is the sentence said with no phrase: nothing of the phrase, or of the
+      // question before it, is in it.
+      for (const word of LATER_KEY_WORDS) {
+        expect(followUpHeard.toLowerCase(), `the follow-up's "${word}"`).toContain(word);
+      }
+      for (const word of KEY_WORDS) {
+        expect(followUpHeard.toLowerCase()).not.toContain(word);
+      }
+      expect(followUpHeard).not.toMatch(BENI_NAME);
+      expect(followUpHeard).not.toMatch(PRIMER_WORD);
+      expect(textsOf(shown, 'heard')).toHaveLength(2);
+      expect(textsOf(shown, 'answer')).toEqual([firstHeard, followUpHeard]);
+      // Both answers were said through the daemon, with beni-voice's audio.
+      expect(requests.filter(({ route }) => route === 'POST /api/voice/say').map(sentText)).toEqual(
+        [firstHeard, followUpHeard],
+      );
+      expect(ttsProxy.requests.map(({ body }) => isRecord(body) && body.input)).toEqual([
+        firstHeard,
+        followUpHeard,
+      ]);
+      // After the first answer: the window is blue, and so is the first speech in it, as Beni
+      // listens to the follow-up, then amber, then the LEDs go back to the daemon as the second
+      // answer is said, and the new window is blue again, until the exit.
+      const commands = requests.filter(({ route }) => route.startsWith('POST'));
+      const routes = commands.map(({ route }) => route);
+      expect(routes.slice(routes.indexOf('POST /api/voice/say') + 1)).toEqual([
+        'POST /api/led/pixels', // The window: blue.
+        'POST /api/led/pixels', // The first speech in it: blue, as Beni listens.
+        'POST /api/led/pixels', // Transcribing: amber.
+        'POST /api/safety',
+        'POST /api/led/preset', // Speaking: the LEDs go back to the daemon.
+        'POST /api/voice/say',
+        'POST /api/led/pixels', // The new window, a margin after the second answer: blue.
+        'POST /api/led/preset', // The exit: off.
+      ]);
+      // The pixel requests of the session are the soft white of waiting, the blue of listening,
+      // amber, the window, the follow-up that Beni listens to, amber again and the new window,
+      // which is lit right after the second request to speak. The blues are all one.
+      const pixels = commands.filter(({ route }) => route === 'POST /api/led/pixels');
+      const [, listening, , windowLit, followUpLit, , newWindowLit] = pixels;
+      expect(pixels).toHaveLength(7);
+      const secondSay = commands.findLastIndex(({ route }) => route === 'POST /api/voice/say');
+      expect(newWindowLit).toBe(commands[secondSay + 1]);
+      expect(windowLit?.body).toEqual(listening?.body);
+      expect(followUpLit?.body).toEqual(listening?.body);
+      expect(newWindowLit?.body).toEqual(listening?.body);
+      const records = parseLogRecords(logs);
+      expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(1);
+      expect(records.filter(({ event }) => event === 'follow_up_opened')).toHaveLength(2);
+      expect(logs).not.toContain('leds_failed');
+    });
+  });
 });
 
 describe('the Mac output', () => {
@@ -680,6 +885,11 @@ interface RobotSession {
   /** What Beni shows, and what it logs, so far. */
   readonly shown: TurnEvent[];
   readonly logs: CapturedLogs;
+  /**
+   * What the conversation's settings come from: the test config, which turns follow-ups off, or the
+   * config that the test gives the session, as the tests of follow-ups do.
+   */
+  readonly config: Config;
 }
 
 /** What a session sets up for the conversation: the microphone, the detectors, the brain and the voices. */
@@ -690,14 +900,24 @@ type RobotConversationPorts = Pick<
 
 /**
  * Runs the work in a session, through every real adapter but the microphone, and ends the session
- * with it, whether it succeeds or fails: the voice is say.
+ * with it, whether it succeeds or fails: the voice is say. The session has the test config, unless
+ * the test gives a config of its own, to turn follow-ups on.
  */
-async function runInARobotSession<T>(work: (session: RobotSession) => Promise<T>): Promise<T> {
+async function runInARobotSession<T>(
+  work: (session: RobotSession) => Promise<T>,
+  sessionConfig: Config = config,
+): Promise<T> {
   const abort = new AbortController();
   const tempDir = makeTestTempDir();
   try {
     const say = makeSayVoice({ voices: config.voices.say, tempDir, signal: abort.signal });
-    return await work({ signal: abort.signal, say, shown: [], logs: makeCapturedLogs() });
+    return await work({
+      signal: abort.signal,
+      say,
+      shown: [],
+      logs: makeCapturedLogs(),
+      config: sessionConfig,
+    });
   } finally {
     abort.abort();
     rmSync(tempDir, { recursive: true, force: true });
@@ -730,7 +950,7 @@ async function runWithTheRobotSpeaking(
       },
       logger: logs.logger,
     },
-    makeConversationSettings(config, 'fr'),
+    makeConversationSettings(session.config, 'fr'),
   );
   const tts = await startTtsEndpoint({
     port: ttsPort,
@@ -772,12 +992,14 @@ interface HandsFreeRobotRun {
  * A session in which Beni waits for its wake word in a replayed microphone that stays open, and
  * speaks through the robot, through every real adapter but the microphone: the presenter says
  * "Hé Beni" and a first question, and once the daemon has fetched the audio of the answer, and the
- * robot has spoken a moment, the test has the presenter act.
+ * robot has spoken a moment, the test has the presenter act. As in every robot session, follow-ups
+ * are off, unless the test gives a config of its own that turns them on.
  */
 function runHandsFreeRobotSession(
   { voiceDetector, wakeWord }: HandsFreeDetectors,
   brain: Brain,
   presenterActs: (session: HandsFreeSession) => Promise<void>,
+  sessionConfig: Config = config,
 ): Promise<HandsFreeRobotRun> {
   return runInARobotSession(async (robot) => {
     const sounds: HandsFreeSounds = {
@@ -808,7 +1030,7 @@ function runHandsFreeRobotSession(
       expect(microphone.isOpen, 'the quit left the microphone open').toBe(false);
     });
     return { shown: robot.shown, logs: robot.logs.text, requests: [...daemonProxy.requests] };
-  });
+  }, sessionConfig);
 }
 
 /**
@@ -862,6 +1084,26 @@ function makeBrainThatNamesBeniOnce(): Brain {
 /** The text of a request to say something, which the daemon was sent. */
 function sentText({ body }: RecordedRequest): string | null {
   return isRecord(body) && typeof body.text === 'string' ? body.text : null;
+}
+
+/** When the proxy had the request; the test fails when the daemon was not sent it. */
+function getReceivedAt(request: RecordedRequest | undefined): number {
+  if (request === undefined) {
+    throw new Error('the daemon was not sent the request');
+  }
+  return request.receivedAt;
+}
+
+/**
+ * When the proxy passed back the daemon's answer to the request; the test fails when the daemon was
+ * not sent it, or had not answered it.
+ */
+function getAnsweredAt(request: RecordedRequest | undefined): number {
+  const answeredAt = request?.answeredAt ?? null;
+  if (answeredAt === null) {
+    throw new Error('the daemon was not sent the request, or had not answered it');
+  }
+  return answeredAt;
 }
 
 /** beni-voice as a command, speaking through the robot whose daemon it reaches at url. */
@@ -937,12 +1179,16 @@ async function forward(
     chunks.push(chunk);
   }
   const body = Buffer.concat(chunks).toString('utf8');
-  requests.push({
+  const recorded: RecordedRequest = {
     route: `${request.method ?? '?'} ${request.url ?? '?'}`,
     authorization: request.headers.authorization ?? null,
     body: body === '' ? null : (JSON.parse(body) as unknown),
-  });
+    receivedAt: performance.now(),
+    answeredAt: null,
+  };
+  requests.push(recorded);
   if (target === null) {
+    recorded.answeredAt = performance.now();
     response.writeHead(503).end();
     return;
   }
@@ -959,6 +1205,7 @@ async function forward(
     ...(body === '' ? {} : { body }),
   });
   const answerBody = Buffer.from(await answer.arrayBuffer());
+  recorded.answeredAt = performance.now();
   response.writeHead(answer.status, {
     'Content-Type': answer.headers.get('content-type') ?? 'application/octet-stream',
   });

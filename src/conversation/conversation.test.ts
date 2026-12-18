@@ -6755,6 +6755,11 @@ function windowEndsOf(beni: Beni): LogFields[] {
   return logsOf(beni, 'follow_up_ended').map(({ fields }) => fields);
 }
 
+/** The timeline from the moment the first window opens. */
+function windowTimelineOf(beni: Beni): string[] {
+  return beni.timeline.slice(beni.timeline.indexOf('phase following-up'));
+}
+
 describe('follow-ups: the margin after an answer', () => {
   it('keeps Beni in its speaking phase for a second after the end of its voice, then listens for a follow-up', async () => {
     const beni = setUp({
@@ -7716,12 +7721,13 @@ describe('follow-ups: where there is no window', () => {
   );
 });
 
+/** The settings of the tests that follow: Beni listens hands-free, on the robot, for follow-ups. */
+const ROBOT_LISTENING_FOR_FOLLOW_UPS: Script = { output: 'robot', wakeWord: {}, followUps: true };
+
 describe('follow-ups through the robot', () => {
   it('lights the robot blue for the window, and soft white once the window is given up', async () => {
     const beni = setUp({
-      output: 'robot',
-      wakeWord: {},
-      followUps: true,
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
     });
     await wakeBeniAndAsk(beni);
@@ -7746,9 +7752,7 @@ describe('follow-ups through the robot', () => {
 
   it('answers a follow-up through the robot without the wake word, and opens a new window', async () => {
     const beni = setUp({
-      output: 'robot',
-      wakeWord: {},
-      followUps: true,
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?', 'Et demain ?'],
     });
     await openAWindow(beni);
@@ -7761,13 +7765,11 @@ describe('follow-ups through the robot', () => {
     expect(logsOf(beni, 'wake_word')).toHaveLength(1);
   });
 
-  it('counts the margin from the daemon reporting that the robot has done speaking', async () => {
+  it("counts the margin from the daemon's answer to the request to speak, not from the start of a speech that outlasts it", async () => {
     const beni = setUp({
-      output: 'robot',
-      wakeWord: {},
-      followUps: true,
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
-      durations: { playback: 3000 },
+      durations: { playback: 3 * NAME_MARGIN_MS },
     });
     await wakeBeniAndAsk(beni);
     await settleUntilAnswered(beni, 1);
@@ -7781,4 +7783,304 @@ describe('follow-ups through the robot', () => {
     expect(justBeforeTheEnd).toBe('speaking');
     expect(phasesOf(beni).at(-1)).toBe('following-up');
   });
+
+  it('leaves the LEDs to the daemon from the speech through the margin: none is lit until the window opens', async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?'],
+    });
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+
+    beni.clock.advance(NAME_MARGIN_MS - 1);
+    await settle();
+    const duringTheMargin = speakingTimelineOf(beni);
+    beni.clock.advance(1);
+    await settle();
+
+    expect(duringTheMargin).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+    ]);
+    expect(speakingTimelineOf(beni).slice(duringTheMargin.length)).toEqual([
+      'phase following-up',
+      'lightLeds blue',
+    ]);
+  });
+
+  it("lights the robot's LEDs blue as the first speech turns the window into a question, then amber, and releases them as it speaks the answer", async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?', 'Et demain ?'],
+    });
+    await openAWindow(beni);
+
+    await askAFollowUp(beni, 2);
+    await passTheMargin(beni);
+
+    expect(windowTimelineOf(beni)).toEqual([
+      'phase following-up',
+      'lightLeds blue',
+      'phase listening',
+      'lightLeds blue',
+      'phase transcribing',
+      'lightLeds amber',
+      'phase thinking',
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase following-up',
+      'lightLeds blue',
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it("turns the robot's LEDs soft white as Beni goes back to waiting in silence, when the follow-up has no words", async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?', ''],
+    });
+    await openAWindow(beni);
+
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await settleUntil(() => phasesOf(beni).at(-1) === 'waiting');
+    await settle();
+
+    expect(windowTimelineOf(beni)).toEqual([
+      'phase following-up',
+      'lightLeds blue',
+      'phase listening',
+      'lightLeds blue',
+      'phase transcribing',
+      'lightLeds amber',
+      'phase waiting',
+      'lightLeds soft-white',
+    ]);
+  });
+
+  it("keeps the robot's LEDs blue when Enter starts a question in the window", async () => {
+    const beni = setUp(ROBOT_LISTENING_FOR_FOLLOW_UPS);
+    await openAWindow(beni);
+
+    await beni.conversation.pushToTalk();
+    await settle();
+
+    expect(windowTimelineOf(beni)).toEqual([
+      'phase following-up',
+      'lightLeds blue',
+      'phase listening',
+      'lightLeds blue',
+    ]);
+  });
+
+  it("turns the robot's LEDs off when M mutes hands-free listening in the window", async () => {
+    const beni = setUp(ROBOT_LISTENING_FOR_FOLLOW_UPS);
+    await openAWindow(beni);
+
+    await beni.conversation.muteOrUnmute();
+    await settle();
+
+    expect(windowTimelineOf(beni)).toEqual([
+      'phase following-up',
+      'lightLeds blue',
+      'phase idle',
+      'turnLedsOff',
+    ]);
+  });
+
+  it('opens the window all the same when the daemon refuses the LED changes, which are only logged', async () => {
+    const beni = setUp({ ...ROBOT_LISTENING_FOR_FOLLOW_UPS, robot: { ledError: 'HTTP 500' } });
+
+    await openAWindow(beni);
+    await settle();
+
+    expect(phasesOf(beni).at(-1)).toBe('following-up');
+    expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
+    expect(logsOf(beni, 'leds_failed').at(-1)).toEqual({
+      level: 'warn',
+      event: 'leds_failed',
+      fields: { leds: 'blue', message: 'HTTP 500' },
+    });
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('opens none after a turn that Enter stopped as the robot said its answer: the daemon cancels the speech, and the LEDs turn soft white at once', async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?'],
+      robot: { stopWhileSaying: 'Quelle heure est-il ?' },
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await passTheMargin(beni);
+
+    expect(speakingTimelineOf(beni)).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase waiting',
+      'lightLeds soft-white',
+    ]);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(logsOf(beni, 'follow_up_opened')).toEqual([]);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('opens none after a turn that the wake phrase stopped as the robot said its answer, but after the answer to the question that follows', async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?', 'Et demain ?'],
+      robot: { hearsTheWakePhraseWhileSaying: 'Quelle heure est-il ?' },
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await passTheMargin(beni);
+    const windowsAfterTheStop = logsOf(beni, 'follow_up_opened').length;
+
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await settleUntilAnswered(beni, 1);
+    await passTheMargin(beni);
+
+    expect(windowsAfterTheStop).toBe(0);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(beni.said).toEqual(['Quelle heure est-il ?', 'Et demain ?']);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'following-up',
+    ]);
+    expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
+  });
+
+  it('opens none when the wake phrase stops the turn in the margin, where the daemon has answered the request to speak: nothing is cancelled, and the LEDs turn blue as Beni listens', async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?'],
+    });
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+
+    beni.hear(PHRASE_END);
+    await settle();
+    await passTheMargin(beni);
+
+    expect(speakingTimelineOf(beni)).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase listening',
+      'lightLeds blue',
+    ]);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(logsOf(beni, 'follow_up_opened')).toEqual([]);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+  });
+
+  it('begins a question when Enter is pressed in the margin, where the daemon has answered the request to speak: nothing is cancelled, no window opens for that answer, and the LEDs turn blue as Beni listens', async () => {
+    const beni = setUp({
+      ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+      questions: ['Quelle heure est-il ?', 'Et demain ?'],
+    });
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+
+    await beni.conversation.pushToTalk();
+    await settle();
+    const afterEnter = speakingTimelineOf(beni);
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await settleUntilAnswered(beni, 2);
+    await passTheMargin(beni);
+
+    expect(afterEnter).toEqual([
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase listening',
+      'lightLeds blue',
+    ]);
+    expect(beni.shown).not.toContainEqual({ type: 'stopped' });
+    expect(logsOf(beni, 'turn_stopped')).toEqual([]);
+    expect(beni.said).toEqual(['Quelle heure est-il ?', 'Et demain ?']);
+    // Only the answer to the question that Enter began has a window.
+    expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
+    expect(logsOf(beni, 'follow_up_ended')).toEqual([]);
+    expect(speakingTimelineOf(beni)).toEqual([
+      ...afterEnter,
+      'phase transcribing',
+      'lightLeds amber',
+      'phase thinking',
+      'phase speaking',
+      'disableSpeechSway',
+      'fetchSpeechSway',
+      'releaseLeds',
+      'say',
+      'phase following-up',
+      'lightLeds blue',
+    ]);
+    expect(beni.microphone).toEqual(['start']);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it.each([
+    [
+      'the daemon refuses to speak, as it does for a paused robot',
+      { robot: { sayError: 'Robot is PAUSED; resume required before speaking' } },
+    ],
+    [
+      'the daemon does not read back that the body stays still, so that Beni stays silent',
+      { robot: { swayReadBack: true } },
+    ],
+    [
+      'the daemon speaks without fetching the audio from beni-voice',
+      { robot: { fetchesAudio: false } },
+    ],
+    [
+      'no voice of the chain can render the audio that the daemon fetches',
+      { voices: [{ name: 'gradium', error: 'Gradium is down' }] },
+    ],
+  ] as const)(
+    'opens none when %s, as the robot did not say the answer to its end',
+    async (_description, script) => {
+      const beni = setUp({
+        ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
+        questions: ['Quelle heure est-il ?'],
+        ...script,
+      });
+
+      await wakeBeniAndAsk(beni);
+      await beni.conversation.waitUntilTheTurnEnds();
+      await settle();
+
+      expect(logsOf(beni, 'turn')).toHaveLength(1);
+      expect(problemsOf(beni)).not.toEqual([]);
+      expect(phasesOf(beni).at(-1)).toBe('waiting');
+      expect(beni.timeline.slice(-2)).toEqual(['phase waiting', 'lightLeds soft-white']);
+      expect(logsOf(beni, 'follow_up_opened')).toEqual([]);
+      expect(beni.clock.callsToCome).toBe(0);
+    },
+  );
 });
