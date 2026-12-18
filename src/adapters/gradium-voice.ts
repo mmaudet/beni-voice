@@ -54,6 +54,7 @@ export function makeGradiumVoice(options: GradiumVoiceOptions): VoiceProvider {
           limits: options.limits,
           findRefusalReason: (body) => findRefusalReason(body, options.apiKey),
           signal: makeRequestSignal(options.signal, signal),
+          busyRetryMs: null,
         },
       ),
   };

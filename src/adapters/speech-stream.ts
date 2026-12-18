@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
 import { isPlayableWav } from '../audio/wav.ts';
 import type { SpeechPiece } from '../conversation/ports.ts';
 import { describeError, describeTimeout } from '../errors.ts';
@@ -24,7 +26,16 @@ export interface SpeechPiecesOptions {
   readonly findRefusalReason: (body: unknown) => string | null;
   /** Aborting it cancels the request. */
   readonly signal: AbortSignal;
+  /**
+   * How long to wait before asking again a service that answers that it is busy, with HTTP 429, as
+   * a server that says one text at a time does, until the limit of the first samples; or null to
+   * take that answer as a refusal.
+   */
+  readonly busyRetryMs: number | null;
 }
+
+/** The status of a service that refuses a request for now, such as a busy one. */
+const TOO_MANY_REQUESTS = 429;
 
 type LimitName = 'first samples' | 'piece gap' | 'whole';
 
@@ -36,7 +47,8 @@ interface LimitReached {
 /**
  * Asks a voice's service for WAV audio and passes the audio on as it arrives: the first piece holds
  * the header and the first samples. A failure, such as a refusal or a limit reached, ends the
- * pieces with why the audio stopped.
+ * pieces with why the audio stopped. A service that answers that it is busy is asked again, when
+ * the options give a wait for that.
  */
 export async function* fetchSpeechPieces(
   url: URL,
@@ -59,11 +71,17 @@ export async function* fetchSpeechPieces(
     pieceTimer = armLimit('piece gap', limits.pieceGapLimitMs);
   };
   let started = false;
+  /** Why the service is busy, while beni-voice waits to ask it again, or null. */
+  let busy: string | null = null;
   try {
-    const response = await fetch(url, {
-      ...request,
-      signal: AbortSignal.any([options.signal, cancellation.signal]),
-    });
+    const init = { ...request, signal: AbortSignal.any([options.signal, cancellation.signal]) };
+    let response = await fetch(url, init);
+    while (response.status === TOO_MANY_REQUESTS && options.busyRetryMs !== null) {
+      busy = describeStatus(response.status, options.findRefusalReason(await readJson(response)));
+      await sleep(options.busyRetryMs, undefined, { signal: init.signal });
+      response = await fetch(url, init);
+    }
+    busy = null;
     if (!isSuccess(response.status)) {
       const reason = options.findRefusalReason(await readJson(response));
       yield { ok: false, error: describeRefusal(service, response.status, reason) };
@@ -94,7 +112,7 @@ export async function* fetchSpeechPieces(
       yield { ok: false, error: describeMissingAudio(service) };
     }
   } catch (error: unknown) {
-    yield { ok: false, error: describeFailure(service, error, reached.current, started) };
+    yield { ok: false, error: describeFailure(service, error, reached.current, started, busy) };
   } finally {
     clearTimeout(pieceTimer);
     if (wholeTimer !== null) {
@@ -122,21 +140,25 @@ function describeMissingAudio(service: string): string {
 
 /** Why the service refused, with the reason that its answer gives if any, and the status. */
 function describeRefusal(service: string, status: number, reason: string | null): string {
+  return `${service} refused the request: ${describeStatus(status, reason)}`;
+}
+
+/** The status of a refusal, after the reason that its answer gives if any. */
+function describeStatus(status: number, reason: string | null): string {
   const code = `HTTP ${String(status)}`;
-  return reason === null
-    ? `${service} refused the request: ${code}`
-    : `${service} refused the request: ${reason} (${code})`;
+  return reason === null ? code : `${reason} (${code})`;
 }
 
 /**
  * Why the audio stopped: the limit the service went past, or the error, before or after the audio
- * began.
+ * began. A limit reached while the service was busy gives why it was.
  */
 function describeFailure(
   service: string,
   error: unknown,
   reached: LimitReached | null,
   started: boolean,
+  busy: string | null,
 ): string {
   if (reached === null) {
     return started
@@ -144,6 +166,9 @@ function describeFailure(
       : `${service} did not answer: ${describeError(error)}`;
   }
   const seconds = String(reached.ms / 1000);
+  if (busy !== null) {
+    return `${service} was still busy after ${seconds} s: ${busy}`;
+  }
   switch (reached.limit) {
     case 'first samples':
       return `${service} sent no audio within ${seconds} s`;

@@ -8,7 +8,7 @@ import { gatherSpeech } from '../conversation/speech.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl } from '../http.ts';
 import { isRecord } from '../json.ts';
 import { makeRequestSignal } from './abort-signals.ts';
-import { fetchSpeechPieces, type SpeechLimits } from './speech-stream.ts';
+import { fetchSpeechPieces, type SpeechLimits, type SpeechPiecesOptions } from './speech-stream.ts';
 
 export interface PhononVoiceOptions {
   /** Base URL of the server's OpenAI-compatible API, such as http://127.0.0.1:8880/v1. */
@@ -32,6 +32,13 @@ const WARM_UP_TEXT = 'Bonjour.';
 /** How long the warm-up may take in all, even on the Mac, where answers have no such limit. */
 const WARM_UP_WHOLE_LIMIT_MS = 5_000;
 
+/**
+ * How long an answer waits before asking the server again while it is busy. On 2026-12-18, a server
+ * that a client had given up on refused the next request for 0.04 to 1.1 s, until it had rendered
+ * the piece of audio under way.
+ */
+const BUSY_RETRY_MS = 100;
+
 /** Phonon's voice, which always has a server to keep warm. */
 export interface PhononVoice extends VoiceProvider {
   keepWarm(): Promise<Warmth>;
@@ -40,13 +47,17 @@ export interface PhononVoice extends VoiceProvider {
 /**
  * Synthesizes WAV with Phonon's server, one request per text, and passes the audio on as it
  * arrives: the first piece holds the header and the first samples. Phonon speaks only French here.
+ *
+ * The server says one text at a time, and refuses any other while it says one, with HTTP 429, even
+ * for a while after its client gave up on it. So a synthesis asked during the warm-up waits for the
+ * warm-up to end, which its limits bound, then asks the server again while it is busy, until the
+ * limit of the first samples; and a warm-up asked during another shares it.
  */
 export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
   const endpoint = makeServiceUrl(options.url, 'audio/speech');
   const fetchPieces = (
     text: string,
-    limits: SpeechLimits,
-    signal?: AbortSignal,
+    request: Pick<SpeechPiecesOptions, 'limits' | 'signal' | 'busyRetryMs'>,
   ): AsyncIterable<SpeechPiece> =>
     fetchSpeechPieces(
       endpoint,
@@ -55,13 +66,21 @@ export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ input: text, voice: options.voices.fr, response_format: 'wav' }),
       },
-      {
-        service: 'Phonon',
-        limits,
-        findRefusalReason,
-        signal: makeRequestSignal(options.signal, signal),
-      },
+      { service: 'Phonon', findRefusalReason, ...request },
     );
+  /**
+   * Has the server say the warm-up's text, which nobody hears, within 5 s in all. A busy server is
+   * warm already, so the warm-up does not ask it again.
+   */
+  const warmTheServer = async (): Promise<Warmth> => {
+    const limits = { ...options.limits, wholeLimitMs: WARM_UP_WHOLE_LIMIT_MS };
+    const speech = await gatherSpeech(
+      fetchPieces(WARM_UP_TEXT, { limits, signal: options.signal, busyRetryMs: null }),
+    );
+    return speech.ok ? { ok: true } : { ok: false, error: speech.error };
+  };
+  /** The warm-up under way, or null. */
+  let warmUpUnderWay: Promise<Warmth> | null = null;
   return {
     name: 'phonon',
     async *synthesize(
@@ -74,14 +93,54 @@ export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
         yield { ok: false, error: `Phonon is off, as ${problem}` };
         return;
       }
-      yield* fetchPieces(text, options.limits, signal);
+      const requestSignal = makeRequestSignal(options.signal, signal);
+      if (warmUpUnderWay !== null) {
+        await waitUntilEndedOrAborted(warmUpUnderWay, requestSignal);
+      }
+      // Once aborted, the request fails at once, without reaching the server.
+      yield* fetchPieces(text, {
+        limits: options.limits,
+        signal: requestSignal,
+        busyRetryMs: BUSY_RETRY_MS,
+      });
     },
     keepWarm: async (): Promise<Warmth> => {
-      const limits = { ...options.limits, wholeLimitMs: WARM_UP_WHOLE_LIMIT_MS };
-      const speech = await gatherSpeech(fetchPieces(WARM_UP_TEXT, limits));
-      return speech.ok ? { ok: true } : { ok: false, error: speech.error };
+      if (warmUpUnderWay !== null) {
+        return warmUpUnderWay;
+      }
+      const warming = warmTheServer();
+      warmUpUnderWay = warming;
+      try {
+        return await warming;
+      } finally {
+        warmUpUnderWay = null;
+      }
     },
   };
+}
+
+/**
+ * Waits until the warm-up has ended, whether it warmed the server or not, or until the signal
+ * aborts the wait, whichever comes first. A warm-up gives its failure as its outcome, so the wait
+ * cannot fail.
+ */
+async function waitUntilEndedOrAborted(
+  warmUp: Promise<Warmth>,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) {
+    return;
+  }
+  const aborted = Promise.withResolvers<undefined>();
+  const endTheWait = (): void => {
+    aborted.resolve(undefined);
+  };
+  signal.addEventListener('abort', endTheWait, { once: true });
+  try {
+    await Promise.race([warmUp, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', endTheWait);
+  }
 }
 
 /** What keeps Phonon from speaking, by what the presenter can do about it. */
