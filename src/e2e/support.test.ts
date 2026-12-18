@@ -9,6 +9,7 @@ import { fetchConfig } from '../config.ts';
 import type { Recorder, RecorderStart, RecordingStop } from '../conversation/ports.ts';
 import { joinPieces } from '../conversation/speech.ts';
 import {
+  computeMedian,
   fetchSayVoices,
   findLatePieces,
   hasInOrder,
@@ -393,5 +394,21 @@ describe('the say voices that the setup of the tests reads', () => {
     await expect(fetchSayVoices({ BENI_SAY_VOICE_FR: ' ' })).rejects.toThrow(
       'BENI_SAY_VOICE_FR must be a voice name',
     );
+  });
+});
+
+describe('the median of numbers', () => {
+  it('is the middle number of an odd count, whatever their order', () => {
+    expect(computeMedian([22, 281, 8])).toBe(22);
+    expect(computeMedian([-58, 286, -167])).toBe(-58);
+    expect(computeMedian([160, 213, 247])).toBe(213);
+  });
+
+  it('is the mean of the two middle numbers of an even count', () => {
+    expect(computeMedian([4, 1, 3, 2])).toBe(2.5);
+  });
+
+  it('is null for no number', () => {
+    expect(computeMedian([])).toBeNull();
   });
 });

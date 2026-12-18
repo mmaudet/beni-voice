@@ -840,6 +840,17 @@ export function hasInOrder(text: string, first: string, second: string): boolean
   return at !== -1 && text.includes(second, at + first.length);
 }
 
+/** The middle number once sorted, or the mean of the two in the middle; null for no number. */
+export function computeMedian(numbers: readonly number[]): number | null {
+  const sorted = numbers.toSorted((a, b) => a - b);
+  const upper = sorted[Math.floor(sorted.length / 2)];
+  if (upper === undefined) {
+    return null;
+  }
+  const lower = sorted.length % 2 === 1 ? upper : (sorted[sorted.length / 2 - 1] ?? upper);
+  return (lower + upper) / 2;
+}
+
 /**
  * The log records on stderr, one JSON object a line. The plain lines that beni-voice writes for the
  * presenter, such as the warning about a source, are not records.
