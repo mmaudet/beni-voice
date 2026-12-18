@@ -688,7 +688,7 @@ uv run ruff check && uv run ruff format --check && uv run mypy
 uv run python -m unittest discover -s tests
 ```
 
-The unit tests drive warm periods with a fake clock and a fake silent inference, and take the primer out of tokens that the model gave.
+The unit tests drive warm periods with a fake clock and a fake silent inference, take the primer out of tokens that the model gave, and check, with MLX and the model faked, that loading the engine caps MLX's cache before the model loads and empties it once the model is warm.
 
 ## Phonon server
 
