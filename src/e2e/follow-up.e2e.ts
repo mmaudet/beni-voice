@@ -29,6 +29,7 @@ import {
   PAUSE_AFTER_PHRASE_MS,
   phasesOf,
   PRIMER_WORD,
+  SILENCE_THAT_ENDS_THE_WINDOW_MS,
   SILENT_PLAYBACK,
   startHandsFreeDetectors,
   textsOf,
@@ -77,13 +78,6 @@ const CASES: readonly Case[] = [
 
 /** How long Beni may take to hear what is said, answer it, and listen for a follow-up. */
 const STEP_LIMIT_MS = 30_000;
-
-/**
- * The silence that has the window given up: the 4 s that nobody may speak in it, and a little more.
- * The replayed microphone hands it out faster than a microphone would, so the test does not wait
- * for 4 s of the real clock.
- */
-const SILENCE_THAT_ENDS_THE_WINDOW_MS = 4_600;
 
 /** How long what is said with no phrase, after the window, is given to wake Beni, which it must not. */
 const IGNORED_SPEECH_WAIT_MS = 3_000;
