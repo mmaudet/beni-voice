@@ -28,13 +28,15 @@ MAX_AUDIO_SECONDS = 120
 # A clip this short cannot hold a word, and the model fails on clips of a few samples.
 MIN_SPEECH_SECONDS = 0.1
 # MLX keeps the buffers that it frees, to hand them out again, up to a cache limit that is by
-# default as high as its memory limit: 22.8 GB on a Mac of 24 GB. Loading the model left 2.8 GB of
-# buffers there, most of which no inference used again, and the cache grew to 3.4 GB, for a service
-# of 4.8 GB. An inference allocates 0.55 to 0.93 GB beyond the weights for a silence of 0.25 s or a
-# question of 2 to 9 s, and 1.15 GB for 20 s: 2 GB keeps the buffers of a warm period's silent
-# inferences in the cache together with those of a question of up to about 20 s, where 1 GB cannot
-# hold both. MLX reclaims what goes over the limit as it allocates, so a question of 30 s left the
-# cache at 2 GB too.
+# default as high as its memory limit: 22.8 GiB on a Mac of 24 GiB. Measured on 2026-12-18 in a
+# process that ran the engine alone, with MLX's counters: with the default limit, loading the model
+# left 2.7 GiB of buffers there, most of which no inference used again, and a warm period's
+# silences and four questions grew the cache to 3.3 GiB, for a physical footprint of 4.7 GiB as
+# vmmap reads it. An inference allocates beyond the weights 0.70 GiB for a silence of 0.25 s, 0.78
+# to 0.91 GiB for a question of 2 to 9 s, 1.12 GiB for one of 18 s and 1.32 GiB for one of 27 s.
+# So 2 GiB can hold the buffers of a warm period's silent inferences together with those of a
+# question of 18 s, 1.82 GiB, where 1 GiB cannot hold both. MLX reclaims what goes over the limit
+# as it allocates: after questions of growing length up to one of 27 s, the cache held 2 GiB.
 CACHE_LIMIT_BYTES = 2 * 1024**3
 
 
