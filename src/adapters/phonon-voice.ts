@@ -40,13 +40,17 @@ export interface PhononVoice extends VoiceProvider {
 /**
  * Synthesizes WAV with Phonon's server, one request per text, and passes the audio on as it
  * arrives: the first piece holds the header and the first samples. Phonon speaks only French here.
+ *
+ * The server says one text at a time, and refuses any other while it says one, with HTTP 429. So a
+ * synthesis asked during the warm-up waits for the warm-up to end, which its limits bound, and a
+ * warm-up asked during another shares it.
  */
 export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
   const endpoint = makeServiceUrl(options.url, 'audio/speech');
   const fetchPieces = (
     text: string,
     limits: SpeechLimits,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): AsyncIterable<SpeechPiece> =>
     fetchSpeechPieces(
       endpoint,
@@ -55,13 +59,16 @@ export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ input: text, voice: options.voices.fr, response_format: 'wav' }),
       },
-      {
-        service: 'Phonon',
-        limits,
-        findRefusalReason,
-        signal: makeRequestSignal(options.signal, signal),
-      },
+      { service: 'Phonon', limits, findRefusalReason, signal },
     );
+  /** Has the server say the warm-up's text, which nobody hears, within 5 s in all. */
+  const warmTheServer = async (): Promise<Warmth> => {
+    const limits = { ...options.limits, wholeLimitMs: WARM_UP_WHOLE_LIMIT_MS };
+    const speech = await gatherSpeech(fetchPieces(WARM_UP_TEXT, limits, options.signal));
+    return speech.ok ? { ok: true } : { ok: false, error: speech.error };
+  };
+  /** The warm-up under way, or null. */
+  let warmUpUnderWay: Promise<Warmth> | null = null;
   return {
     name: 'phonon',
     async *synthesize(
@@ -74,14 +81,50 @@ export function makePhononVoice(options: PhononVoiceOptions): PhononVoice {
         yield { ok: false, error: `Phonon is off, as ${problem}` };
         return;
       }
-      yield* fetchPieces(text, options.limits, signal);
+      const requestSignal = makeRequestSignal(options.signal, signal);
+      if (warmUpUnderWay !== null) {
+        await waitUntilEndedOrAborted(warmUpUnderWay, requestSignal);
+      }
+      // Once aborted, the request fails at once, without reaching the server.
+      yield* fetchPieces(text, options.limits, requestSignal);
     },
     keepWarm: async (): Promise<Warmth> => {
-      const limits = { ...options.limits, wholeLimitMs: WARM_UP_WHOLE_LIMIT_MS };
-      const speech = await gatherSpeech(fetchPieces(WARM_UP_TEXT, limits));
-      return speech.ok ? { ok: true } : { ok: false, error: speech.error };
+      if (warmUpUnderWay !== null) {
+        return warmUpUnderWay;
+      }
+      const warming = warmTheServer();
+      warmUpUnderWay = warming;
+      try {
+        return await warming;
+      } finally {
+        warmUpUnderWay = null;
+      }
     },
   };
+}
+
+/**
+ * Waits until the warm-up has ended, whether it warmed the server or not, or until the signal
+ * aborts the wait, whichever comes first. A warm-up gives its failure as its outcome, so the wait
+ * cannot fail.
+ */
+async function waitUntilEndedOrAborted(
+  warmUp: Promise<Warmth>,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) {
+    return;
+  }
+  const aborted = Promise.withResolvers<undefined>();
+  const endTheWait = (): void => {
+    aborted.resolve(undefined);
+  };
+  signal.addEventListener('abort', endTheWait, { once: true });
+  try {
+    await Promise.race([warmUp, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', endTheWait);
+  }
 }
 
 /** What keeps Phonon from speaking, by what the presenter can do about it. */

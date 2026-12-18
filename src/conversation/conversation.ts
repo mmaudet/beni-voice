@@ -747,7 +747,8 @@ export class Conversation {
 
   /**
    * Has the transcription, the voices and the brain stay warm, or warm up, as the answer to the
-   * question that is being asked will need them. None is waited for.
+   * question that is being asked will need them. None is waited for here, though a voice may hold
+   * the answer until its own warm-up ends.
    */
   #keepWhatTheAnswerNeedsWarmAndForget(): void {
     this.#keepTranscriptionWarmAndForget();
@@ -1308,7 +1309,8 @@ export class Conversation {
 
   /**
    * Asks each voice of the chain that has something to warm, so that the answer starts as fast
-   * after a pause as after another answer. The turn never waits for it.
+   * after a pause as after another answer. The turn never waits for it, though a voice may hold
+   * the answer until its own warm-up ends.
    */
   #keepVoicesWarmAndForget(): void {
     for (const voice of this.#ports.voices) {

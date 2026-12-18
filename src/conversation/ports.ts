@@ -378,7 +378,8 @@ export interface VoiceProvider {
   ): AsyncIterable<SpeechPiece>;
   /**
    * Asks the voice's service to stay fast for the next answer, as a server that runs on the Mac
-   * slows down once idle. A voice with nothing to warm, such as a cloud API, has none.
+   * slows down once idle. A voice with nothing to warm, such as a cloud API, has none. A voice whose
+   * server says one text at a time holds a synthesis asked during the warm-up until it ends.
    */
   keepWarm?(): Promise<Warmth>;
 }
