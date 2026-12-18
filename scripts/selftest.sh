@@ -10,6 +10,7 @@
 #   - its warm route opens a warm period, which a transcription ends;
 #   - after 15 s of idle, the French question asked during a warm period takes at most 0.2 s
 #     more than the same question asked again at once;
+#   - it then holds at most 3.5 GB of memory;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
 # Checks on scripts/robot-daemon.sh, which runs the oh-my-beni daemon in mock mode:
@@ -77,6 +78,13 @@ SPEAKING_SECONDS=3
 # Mac's load slows both alike, while the first request after idle takes 0.4 to 1.1 s without a warm
 # period, against 0.1 to 0.2 s when requests follow each other (on an M4 Pro).
 AFTER_IDLE_MARGIN_SECONDS=0.2
+# The most memory that the service may hold between requests, in GB: the model's weights, 1.2 GB,
+# MLX's cache, at most 2 GB, and Python's own. Its engine held 2.9 GB after questions of a few
+# seconds and 3.4 GB after one of 30 s; with MLX's default cache, the service held 4.9 GB after
+# four questions.
+FOOTPRINT_LIMIT_GB=3.5
+# Less memory than this, in GB, is less than the model's weights: vmmap read another process.
+FOOTPRINT_FLOOR_GB=1
 
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 pass() { log "PASS $*"; }
@@ -159,6 +167,22 @@ is_within_margin() {
   awk -v s="$1" -v reference="$2" -v margin="$3" 'BEGIN { exit !(s <= reference + margin) }'
 }
 
+# Prints the physical footprint of the process that serves the transcriptions, in GB with two
+# decimals, or -1 when it cannot be read. uv runs the service in a child process of its own.
+service_footprint_gb() {
+  local pid footprint
+  pid="$(pgrep -P "$SERVICE_PID" | head -n 1 || true)"
+  footprint="$(vmmap -summary "${pid:-$SERVICE_PID}" 2>/dev/null |
+    sed -n 's/^Physical footprint: *//p' | head -n 1 || true)"
+  # vmmap writes a point before the decimals, which awk reads and writes so only in the C locale.
+  LC_ALL=C awk -v f="$footprint" 'BEGIN {
+    n = f + 0; unit = substr(f, length(f))
+    if (unit == "G") { gb = n } else if (unit == "M") { gb = n / 1024 }
+    else if (unit == "K") { gb = n / 1048576 } else { gb = -1 }
+    printf "%.2f\n", gb
+  }'
+}
+
 # Usage: list_listening_addresses <lsof selection, all of which must match>
 # Prints each TCP address that the selected sockets listen on, once.
 list_listening_addresses() {
@@ -236,6 +260,24 @@ check_latency_after_idle() {
     pass "after ${IDLE_SECONDS}s of idle, with a warm period, the French question takes ${seconds}s, and ${again_seconds}s asked again at once (margin ${AFTER_IDLE_MARGIN_SECONDS}s)"
   else
     fail "after ${IDLE_SECONDS}s of idle, with a warm period: HTTP ${status:-none} in ${seconds:-?}s, and HTTP ${again_status:-none} in ${again_seconds:-?}s asked again at once (margin ${AFTER_IDLE_MARGIN_SECONDS}s)"
+  fi
+}
+
+# Reads how much memory the service holds once it has transcribed the questions of the checks
+# above, French ones after warm periods among them.
+check_footprint() {
+  local footprint
+  footprint="$(service_footprint_gb)"
+  if [ "$footprint" = "-1.00" ]; then
+    fail "the service's memory footprint could not be read with vmmap"
+  elif LC_ALL=C awk -v f="$footprint" -v floor="$FOOTPRINT_FLOOR_GB" \
+    'BEGIN { exit !(f < floor) }'; then
+    fail "vmmap read ${footprint} GB, less than the model's weights: not the service's process"
+  elif LC_ALL=C awk -v f="$footprint" -v limit="$FOOTPRINT_LIMIT_GB" \
+    'BEGIN { exit !(f <= limit) }'; then
+    pass "the service holds ${footprint} GB between requests (limit ${FOOTPRINT_LIMIT_GB} GB)"
+  else
+    fail "the service holds ${footprint} GB between requests, over the ${FOOTPRINT_LIMIT_GB} GB limit"
   fi
 }
 
@@ -406,6 +448,7 @@ main() {
   check_warm_latency
   check_warm_route
   check_latency_after_idle
+  check_footprint
   check_unusable_requests_are_rejected
   check_robot_daemon_script
   check_phonon_script

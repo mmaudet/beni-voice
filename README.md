@@ -669,6 +669,8 @@ curl -F file=@question.wav -F language=fr http://127.0.0.1:8765/v1/audio/transcr
 
 On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each other. After some idle seconds the GPU slows down, and the next request takes 0.4 to 1.1 s. With a warm period opened while the presenter speaks, a 2 to 5 s French question asked after 15 s of idle took 0.11 to 0.17 s in the end-to-end test, with the primer.
 
+MLX keeps the buffers that it frees, to hand them out again, in a cache that may by default grow as high as its memory limit, 22.8 GB on a Mac of 24 GB. Loading the model leaves 2.8 GB of buffers there, most of which no inference uses again. So the service caps the cache at 2 GB before it loads the model, and empties it once the model is warm. Between requests, the service's engine then held about 1.4 GB once started, of which 1.2 GB are the model's weights, about 2.9 GB after questions of a few seconds, and 3.4 GB after a question of 30 s, against 4.2 GB and 4.8 GB with MLX's default cache, as measured with `vmmap -summary` on 2026-12-17. An inference allocates 0.55 to 0.93 GB beyond the weights for a silence of 0.25 s or a question of 2 to 9 s, and 1.15 GB for 20 s: the 2 GB keep the buffers of a warm period's silent inferences in the cache together with those of a question of up to about 20 s. The self-test fails when the service holds more than 3.5 GB after its checks.
+
 ### Checks
 
 ```sh
@@ -870,6 +872,7 @@ It needs uv, ffmpeg, curl, jq, lsof, npm, microphone access, macOS `say` with th
 - once warm, it transcribes the French question in under 0.5 s;
 - `POST /warm` opens a warm period, which a transcription ends;
 - after 15 s of idle, with a warm period opened 3 s before, it transcribes the French question in at most 0.2 s more than the same question asked again at once; without one, the self-test only reports the time, for reference;
+- it then holds at most 3.5 GB of memory, its physical footprint as `vmmap -summary` reads it (see [Transcription service](#transcription-service));
 - it rejects unusable requests with a clear error;
 - `scripts/robot-daemon.sh` starts the mock daemon on port 18770, or on `BENI_SELFTEST_DAEMON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
 - `scripts/phonon.sh` starts Phonon's server on port 18880, or on `BENI_SELFTEST_PHONON_PORT`, which listens on 127.0.0.1 only, gets none of the shell's keys, and stops;
