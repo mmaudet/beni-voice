@@ -733,8 +733,8 @@ function setUp(script: Script = {}): Beni {
       beni.timeline.push('speech cancelled');
       return { ok: true };
     },
-    // Only the startup checks the voice, which the conversation does not.
-    checkVoice: (): Promise<BodyCommandResult> => Promise.resolve({ ok: true }),
+    // Only the startup readies the body, which the conversation does not.
+    prepare: (): Promise<BodyCommandResult> => Promise.resolve({ ok: true }),
     // Like the daemon, refuses a paused robot at once, or else fetches the audio and plays it.
     say: async (text: string): Promise<BodySayResult> => {
       beni.timeline.push('say');

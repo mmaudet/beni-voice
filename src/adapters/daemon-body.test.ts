@@ -463,4 +463,26 @@ describe('the robot body, through the oh-my-beni daemon', () => {
       `the robot's daemon at ${daemon.url} did not answer`,
     );
   });
+
+  it('gets ready at startup by turning the LEDs off', async () => {
+    const daemon = await startFakeHttpServer(makeDaemonAnswer('READY'));
+
+    const prepared = await makeBody(daemon).prepare();
+
+    expect(prepared).toEqual({ ok: true });
+    expect(findLedRequests(daemon)).toEqual([LEDS_OFF_REQUEST]);
+  });
+
+  it('is not ready when its LEDs cannot be turned off, and says to start the daemon', async () => {
+    const daemon = await startFakeHttpServer({ status: 500, body: null });
+
+    const prepared = await makeBody(daemon).prepare();
+
+    expect(prepared).toEqual({
+      ok: false,
+      error:
+        'The robot is not ready, as its LEDs could not be turned off: the body mode could not ' +
+        'be read: HTTP 500. Start the mock daemon with: scripts/robot-daemon.sh start',
+    });
+  });
 });

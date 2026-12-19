@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 
 import { makeDaemonBody } from './adapters/daemon-body.ts';
 import { makeFfmpegRecorder } from './adapters/ffmpeg-recorder.ts';
-import { makeNebiBody } from './adapters/nebi-body.ts';
 import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
 import { makeGradiumVoice } from './adapters/gradium-voice.ts';
 import { makeJsonLogger } from './adapters/json-logger.ts';
@@ -20,6 +19,7 @@ import {
   startLivekitWakeWordDetector,
   WAKE_WORD_MODEL_PATH,
 } from './adapters/livekit-wake-word.ts';
+import { makeNebiBody } from './adapters/nebi-body.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
 import {
   fetchPhononProblem,
@@ -170,7 +170,7 @@ async function main(): Promise<number> {
   const sources = selectSources(config.sources);
   const checks = describeStartupChecks(
     sources.map(({ displayName }) => displayName),
-    config.output.kind,
+    config.output,
   );
   process.stdout.write(`${checks}\n`);
   // The model is offered the tools of each active source as its server lists them when it starts.

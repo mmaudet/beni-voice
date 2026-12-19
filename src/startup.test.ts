@@ -8,7 +8,7 @@ import { describeStartupChecks, fetchInboxLookup, findSourceWarnings } from './s
 
 describe('what the startup says that it checks', () => {
   it('names the services of every active source, then the microphone', () => {
-    const line = describeStartupChecks(['Twake Calendar', 'Twake Mail', 'Twake Chat'], 'mac');
+    const line = describeStartupChecks(['Twake Calendar', 'Twake Mail', 'Twake Chat'], MAC);
 
     expect(line).toBe(
       'Checking ffmpeg, the voices, the transcription service, the language model, ' +
@@ -17,7 +17,7 @@ describe('what the startup says that it checks', () => {
   });
 
   it('does not name the service of a source that is off', () => {
-    const line = describeStartupChecks(['Twake Calendar', 'Twake Chat'], 'mac');
+    const line = describeStartupChecks(['Twake Calendar', 'Twake Chat'], MAC);
 
     expect(line).toBe(
       'Checking ffmpeg, the voices, the transcription service, the language model, ' +
@@ -26,7 +26,7 @@ describe('what the startup says that it checks', () => {
   });
 
   it('names no service when no source is active', () => {
-    const line = describeStartupChecks([], 'mac');
+    const line = describeStartupChecks([], MAC);
 
     expect(line).toBe(
       'Checking ffmpeg, the voices, the transcription service, the language model and the ' +
@@ -34,15 +34,24 @@ describe('what the startup says that it checks', () => {
     );
   });
 
-  it("names the robot's daemon, before the microphone, for the robot", () => {
-    const line = describeStartupChecks(['Twake Calendar'], 'robot');
+  it.each([
+    { backend: 'nebi', named: 'nebi-cockpit' },
+    { backend: 'daemon', named: "the robot's daemon" },
+  ] as const)(
+    'names $named, before the microphone, for the $backend backend',
+    ({ backend, named }) => {
+      const line = describeStartupChecks(['Twake Calendar'], { kind: 'robot', backend });
 
-    expect(line).toBe(
-      'Checking ffmpeg, the voices, the transcription service, the language model, ' +
-        "Twake Calendar, the robot's daemon and the microphone…",
-    );
-  });
+      expect(line).toBe(
+        'Checking ffmpeg, the voices, the transcription service, the language model, ' +
+          `Twake Calendar, ${named} and the microphone…`,
+      );
+    },
+  );
 });
+
+/** The Mac's output, which no backend serves. */
+const MAC = { kind: 'mac' } as const;
 
 /** What is wrong with a server that started: allowed tools that it lacks or may write with. */
 interface ServerFaults {

@@ -459,10 +459,12 @@ export interface RobotBody {
   /** Silences Beni at once, whatever the robot is saying. */
   cancelSpeech(): Promise<BodyCommandResult>;
   /**
-   * Checks, at the startup, that the robot can play Beni's voice, and when it cannot, says why and
-   * what to do about it.
+   * Readies the body at startup: turns its LEDs off, as Beni is idle, unless the robot is paused or
+   * faulted, and checks that the robot can play Beni's voice, which, through nebi-cockpit, starts
+   * the robot's intercom, and so its microphone, for a few seconds. When the body is not ready,
+   * says why, and what the presenter can do about it, in whole sentences.
    */
-  checkVoice(): Promise<BodyCommandResult>;
+  prepare(): Promise<BodyCommandResult>;
 }
 
 /** Where Beni speaks: on the Mac's speaker, or through the robot's body. */

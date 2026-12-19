@@ -225,16 +225,18 @@ describe("Beni's voice, through nebi-cockpit's simulated robot", () => {
     }
   });
 
-  it('checks the voice: the intercom starts with the simulated robot, and not without a cockpit', async () => {
+  it('gets ready with the simulated robot, and says what to do without a cockpit', async () => {
     const session = new AbortController();
     try {
-      expect(await makeBody({ session }).checkVoice()).toEqual({ ok: true });
+      expect(await makeBody({ session }).prepare()).toEqual({ ok: true });
 
       const unreachable = `http://127.0.0.1:${String(await findFreePort())}`;
-      const checked = await makeBody({ url: unreachable, session }).checkVoice();
+      const prepared = await makeBody({ url: unreachable, session }).prepare();
 
-      expect(checked.ok).toBe(false);
-      expect(checked.ok ? '' : checked.error).toContain('scripts/robot-cockpit.sh start');
+      expect(prepared.ok).toBe(false);
+      const error = prepared.ok ? '' : prepared.error;
+      expect(error).toContain('scripts/robot-cockpit.sh start');
+      expect(error).toContain('nebi setup-wifi');
     } finally {
       session.abort();
     }

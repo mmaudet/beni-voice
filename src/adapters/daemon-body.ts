@@ -139,6 +139,10 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     resumeCheckMs: options.resumeCheckMs,
   });
 
+  // "off" locks the LEDs off (oh-my-beni core.rs, set_led_preset).
+  const turnLedsOff = (): Promise<BodyCommandResult> =>
+    ledGate.change('off', () => command('api/led/preset', { preset: 'off' }));
+
   return {
     disableSpeechSway: () => command('api/safety', { speech_body_sway: false }),
     fetchSpeechSway: async (): Promise<SpeechSwayReading> => {
@@ -159,11 +163,11 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
           pixels: Array.from({ length: LED_COUNT }, () => LED_PIXELS[color]),
         }),
       ),
-    // "auto" hands the LEDs back to the daemon's voice animations; "off" locks them off
-    // (oh-my-beni core.rs, set_led_preset).
+    // "auto" hands the LEDs back to the daemon's voice animations (oh-my-beni core.rs,
+    // set_led_preset).
     releaseLeds: () =>
       ledGate.change('released', () => command('api/led/preset', { preset: 'auto' })),
-    turnLedsOff: () => ledGate.change('off', () => command('api/led/preset', { preset: 'off' })),
+    turnLedsOff,
     // An explicit provider: without one, the daemon would fall back to its own cloud voices.
     say: async (text: string): Promise<BodySayResult> => {
       const answer = await post('api/voice/say', { text, provider: 'http' }, SAY_TIMEOUT_MS);
@@ -172,8 +176,19 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     // The daemon then answers the request to speak that it cut short (oh-my-beni http_api.rs,
     // post_voice_cancel), shows its barge-in cue and its idle_breath preset.
     cancelSpeech: () => command('api/voice/cancel', null),
-    // The daemon fetches Beni's audio itself, from the TTS endpoint, whose start the startup checks.
-    checkVoice: () => Promise.resolve({ ok: true }),
+    // The daemon fetches Beni's audio itself, from the TTS endpoint, whose start the startup checks,
+    // so the LEDs alone tell whether it is ready.
+    prepare: async (): Promise<BodyCommandResult> => {
+      const lights = await turnLedsOff();
+      return lights.ok
+        ? lights
+        : {
+            ok: false,
+            error:
+              `The robot is not ready, as its LEDs could not be turned off: ${lights.error}. ` +
+              'Start the mock daemon with: scripts/robot-daemon.sh start',
+          };
+    },
   };
 }
 

@@ -260,6 +260,8 @@ interface VoiceTestOptions {
   readonly logs?: LogRecord[];
   /** beni-voice's session, which ends with the test unless it ends first. */
   readonly session?: AbortController;
+  /** The cockpit's HTTP API, for the LEDs; COCKPIT_URL, where nothing listens, if unset. */
+  readonly url?: string;
 }
 
 /** The body, which speaks through a fake intercom on a fake clock, for a session of the test. */
@@ -270,7 +272,7 @@ function startVoiceTest(options: VoiceTestOptions = {}): VoiceTest {
   sessions.push(session);
   const { wav } = options.speech ?? makeSpeech(1);
   const body = makeNebiBody({
-    url: COCKPIT_URL,
+    url: options.url ?? COCKPIT_URL,
     signal: session.signal,
     logger: makeLogger(options.logs ?? []),
     clock,
@@ -457,16 +459,35 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect(intercom.audio).toHaveLength(17);
   });
 
-  it('checks the voice by starting the intercom, which it lets go 3 s later', async () => {
-    const { clock, intercom, body } = startVoiceTest();
+  it('gets ready at startup: turns the LEDs off, then starts the intercom, let go 3 s later', async () => {
+    const cockpit = await startFakeHttpServer(cockpitWith(READY));
+    const { clock, intercom, body } = startVoiceTest({ url: cockpit.url });
 
-    const checked = body.checkVoice();
+    const prepared = body.prepare();
     await clock.advance(0);
-    expect(await checked).toEqual({ ok: true });
+    expect(await prepared).toEqual({ ok: true });
     await clock.advance(3_000);
 
+    expect(findLedRequests(cockpit)).toEqual([
+      { route: 'POST /api/eyes/color', body: { r: 0, g: 0, b: 0, w: 0, hold_sec: null } },
+    ]);
     expect(intercom.story).toEqual(['start', 'stop']);
     expect(timesOf(intercom, 'stop')).toEqual([3_000]);
+  });
+
+  it('is not ready when its LEDs cannot be turned off, which says what to do', async () => {
+    const cockpit = await startFakeHttpServer({
+      routes: { 'GET /api/status': { status: 503, body: {} } },
+    });
+    const { intercom, body } = startVoiceTest({ url: cockpit.url });
+
+    expect(await body.prepare()).toEqual({
+      ok: false,
+      error:
+        'The robot is not ready, as its LEDs could not be turned off: the body mode could not ' +
+        `be read: HTTP 503. ${WHAT_TO_DO}`,
+    });
+    expect(intercom.urls).toEqual([]);
   });
 
   it.each([
@@ -478,24 +499,27 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
       reason: 'Robot not connected',
     },
     {
-      what: 'nothing listens at the cockpit',
+      what: 'nothing listens on its intercom',
       refuse: (intercom: FakeIntercom) => {
         intercom.refusesConnections = true;
       },
       reason: 'connection refused',
     },
-  ])('says why the voice cannot play, and what to do, when $what', async (refusal) => {
-    const { intercom, body } = startVoiceTest();
-    refusal.refuse(intercom);
+  ])(
+    'cannot speak when the intercom does not start as $what, which says what to do',
+    async (refusal) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(READY));
+      const { intercom, body } = startVoiceTest({ url: cockpit.url });
+      refusal.refuse(intercom);
 
-    expect(await body.checkVoice()).toEqual({
-      ok: false,
-      error:
-        `nebi-cockpit's intercom at http://127.0.0.1:8000 did not start (${refusal.reason}). ` +
-        "Start nebi-cockpit with scripts/robot-cockpit.sh start, connect the robot from the cockpit's " +
-        'page, and after the robot was switched off, put it back on the Wi-Fi with nebi setup-wifi',
-    });
-  });
+      expect(await body.prepare()).toEqual({
+        ok: false,
+        error:
+          "The robot cannot speak, as nebi-cockpit's intercom did not start: " +
+          `${refusal.reason}. ${WHAT_TO_DO}`,
+      });
+    },
+  );
 
   it('stops the intercom at once when beni-voice closes', async () => {
     const session = new AbortController();
@@ -567,6 +591,13 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect(intercom.urls).toEqual([]);
   });
 });
+
+/** What the presenter is told to do when nebi-cockpit, or the robot behind it, is not ready. */
+const WHAT_TO_DO =
+  'Start nebi-cockpit with: scripts/robot-cockpit.sh start, which runs its simulator, or ' +
+  'BENI_COCKPIT_SIM=off scripts/robot-cockpit.sh start for the real robot, which you then ' +
+  "connect from the cockpit's page. After the robot was switched off, put it back on the Wi-Fi " +
+  'with: uv run --locked --project robot nebi setup-wifi (see Robot output in the README).';
 
 /** When the fake cockpit heard each of what it heard as this, in milliseconds of the fake clock. */
 function timesOf(intercom: FakeIntercom, heard: string): number[] {

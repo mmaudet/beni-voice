@@ -21,13 +21,18 @@ type OutputKind = OutputTarget['kind'];
 
 const OUTPUT_KINDS = ['mac', 'robot'] as const satisfies readonly OutputKind[];
 
+const ROBOT_BACKENDS = ['nebi', 'daemon'] as const;
+
+/** Which backend drives the robot: nebi-cockpit, or the oh-my-beni daemon. */
+export type RobotBackend = (typeof ROBOT_BACKENDS)[number];
+
 /** Where Beni speaks, with what the robot needs. */
 export type OutputSettings =
   | { readonly kind: 'mac' }
   | {
       readonly kind: 'robot';
       /** Which robot backend drives the robot: nebi-cockpit, or the oh-my-beni daemon. */
-      readonly backend: 'nebi' | 'daemon';
+      readonly backend: RobotBackend;
       /** Base URL of the oh-my-beni daemon's HTTP API, for the daemon backend. */
       readonly daemonUrl: string;
       /** The port, on 127.0.0.1, of beni-voice's TTS endpoint, where the daemon fetches audio. */
@@ -449,7 +454,7 @@ function parseOutput(
   file: Readonly<Record<string, unknown>>,
   setting: SettingReader,
 ): ParsedGroup<OutputSettings> {
-  const kind = parseOutputKind(setting('BENI_OUTPUT', 'output', file.output));
+  const kind = parseChoice(setting('BENI_OUTPUT', 'output', file.output), OUTPUT_KINDS);
   if (!kind.ok) {
     return { ok: false, errors: [kind.error] };
   }
@@ -457,7 +462,10 @@ function parseOutput(
     return { ok: true, value: { kind: 'mac' } };
   }
   const robot = isRecord(file.robot) ? file.robot : {};
-  const backend = parseBackend(setting('BENI_ROBOT_BACKEND', 'robot.backend', robot.backend));
+  const backend = parseChoice(
+    setting('BENI_ROBOT_BACKEND', 'robot.backend', robot.backend),
+    ROBOT_BACKENDS,
+  );
   const daemonUrl = parseHttpUrl(setting('BENI_DAEMON_URL', 'robot.daemonUrl', robot.daemonUrl));
   const ttsPort = parsePort(setting('BENI_TTS_PORT', 'robot.ttsPort', robot.ttsPort));
   const cockpitUrl = parseHttpUrl(
@@ -486,20 +494,6 @@ function parseOutput(
   };
 }
 
-const ROBOT_BACKENDS = ['nebi', 'daemon'] as const;
-
-/** Which robot backend drives the robot: nebi-cockpit, or the oh-my-beni daemon. */
-function parseBackend(setting: Setting): Parsed<'nebi' | 'daemon'> {
-  const backend = ROBOT_BACKENDS.find((candidate) => candidate === setting.value) ?? null;
-  if (backend === null) {
-    return makeRejection(
-      setting,
-      ROBOT_BACKENDS.map((choice) => JSON.stringify(choice)).join(' or '),
-    );
-  }
-  return { ok: true, value: backend };
-}
-
 /** A setting that is on or off, as the file and the environment both write it: "on" or "off". */
 function parseSwitch(setting: Setting): Parsed<'on' | 'off'> {
   if (setting.value !== 'on' && setting.value !== 'off') {
@@ -508,15 +502,16 @@ function parseSwitch(setting: Setting): Parsed<'on' | 'off'> {
   return { ok: true, value: setting.value };
 }
 
-function parseOutputKind(setting: Setting): Parsed<OutputKind> {
-  const kind = OUTPUT_KINDS.find((candidate) => candidate === setting.value) ?? null;
-  if (kind === null) {
-    return makeRejection(
-      setting,
-      OUTPUT_KINDS.map((choice) => JSON.stringify(choice)).join(' or '),
-    );
+/** A setting that is one of the choices, as the file and the environment both write it. */
+function parseChoice<Choice extends string>(
+  setting: Setting,
+  choices: readonly Choice[],
+): Parsed<Choice> {
+  const choice = choices.find((candidate) => candidate === setting.value) ?? null;
+  if (choice === null) {
+    return makeRejection(setting, choices.map((each) => JSON.stringify(each)).join(' or '));
   }
-  return { ok: true, value: kind };
+  return { ok: true, value: choice };
 }
 
 function parsePort(setting: Setting): Parsed<number> {

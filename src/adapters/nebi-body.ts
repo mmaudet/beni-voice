@@ -61,11 +61,18 @@ export interface NebiBodyOptions {
 type CockpitRequest =
   { readonly method: 'GET' } | { readonly method: 'POST'; readonly payload: object };
 
+/** What the presenter does when nebi-cockpit, or the robot behind it, is not ready. */
+const WHAT_TO_DO =
+  'Start nebi-cockpit with: scripts/robot-cockpit.sh start, which runs its simulator, or ' +
+  'BENI_COCKPIT_SIM=off scripts/robot-cockpit.sh start for the real robot, which you then ' +
+  "connect from the cockpit's page. After the robot was switched off, put it back on the Wi-Fi " +
+  'with: uv run --locked --project robot nebi setup-wifi (see Robot output in the README).';
+
 /**
- * The robot's body through nebi-cockpit's HTTP API, an alternative to the oh-my-beni daemon. It
- * calls only /api/eyes/color, /api/eyes/release and /api/status, and never a route that moves the
- * robot. Beni keeps its own voice: say sends beni-voice's audio to the robot output only, which is
- * not built yet (see #145), so nebi-cockpit's own text-to-speech is never used.
+ * The robot's body through nebi-cockpit, an alternative to the oh-my-beni daemon. Its LEDs go
+ * through /api/eyes/color and /api/eyes/release, the robot's mode comes from /api/status, and Beni's
+ * voice goes over /ws/intercom: beni-voice renders it, and nebi-cockpit's own text-to-speech is
+ * never used. It never calls a route that moves the robot.
  */
 export function makeNebiBody(options: NebiBodyOptions): RobotBody {
   const fetchAnswer = (
@@ -127,6 +134,11 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     signal: options.signal,
   });
 
+  const turnLedsOff = (): Promise<BodyCommandResult> =>
+    ledGate.change('off', () =>
+      command('api/eyes/color', { r: 0, g: 0, b: 0, w: 0, hold_sec: null }),
+    );
+
   return {
     // nebi does not sway the robot's body while it speaks, so there is nothing to turn off, and the
     // setting always reads off. That the body stays still while speaking is checked in #77.
@@ -138,10 +150,7 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
         command('api/eyes/color', { ...LED_RGBW[color], hold_sec: null }),
       ),
     releaseLeds: () => ledGate.change('released', () => command('api/eyes/release', {})),
-    turnLedsOff: () =>
-      ledGate.change('off', () =>
-        command('api/eyes/color', { r: 0, g: 0, b: 0, w: 0, hold_sec: null }),
-      ),
+    turnLedsOff,
     say: async (text: string): Promise<BodySayResult> => {
       const speech = await options.renderSpeech(text);
       if (!speech.ok) {
@@ -155,18 +164,22 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
       intercom.stopTalking();
       return Promise.resolve({ ok: true });
     },
-    checkVoice: async (): Promise<BodyCommandResult> => {
-      const checked = await intercom.check();
-      return checked.ok
-        ? checked
-        : {
-            ok: false,
-            error:
-              `nebi-cockpit's intercom at ${options.url} did not start (${checked.error}). ` +
-              'Start nebi-cockpit with scripts/robot-cockpit.sh start, connect the robot from ' +
-              "the cockpit's page, and after the robot was switched off, put it back on the " +
-              'Wi-Fi with nebi setup-wifi',
-          };
+    prepare: async (): Promise<BodyCommandResult> => {
+      const lights = await turnLedsOff();
+      if (!lights.ok) {
+        return {
+          ok: false,
+          error: `The robot is not ready, as its LEDs could not be turned off: ${lights.error}. ${WHAT_TO_DO}`,
+        };
+      }
+      const voice = await intercom.check();
+      if (!voice.ok) {
+        return {
+          ok: false,
+          error: `The robot cannot speak, as nebi-cockpit's intercom did not start: ${voice.error}. ${WHAT_TO_DO}`,
+        };
+      }
+      return { ok: true };
     },
   };
 }
