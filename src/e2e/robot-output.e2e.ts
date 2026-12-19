@@ -124,13 +124,6 @@ const STARTUP_REQUESTS: readonly ExpectedRequest[] = [
   INTERCOM_UPGRADE,
 ];
 
-/**
- * How long the command is left to install its handler for Ctrl-C once it prints its prompt, as the
- * handler comes a moment later (src/main.ts, waitUntilTheOperatorQuits): a signal that comes first
- * ends the command with no exit code, which a loaded machine makes likelier.
- */
-const HANDLERS_INSTALLED_MS = 200;
-
 /** How long the robot may take to start to talk once its turn is under way. */
 const TALK_STARTED_MS = 10_000;
 
@@ -407,7 +400,6 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
 
     await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
     const atStartup = toExpectedRequests(cockpitProxy.requests);
-    await sleep(HANDLERS_INSTALLED_MS);
     beniVoice.interrupt();
 
     expect(await beniVoice.exited, `its output:\n${beniVoice.output}`).toBe(0);
