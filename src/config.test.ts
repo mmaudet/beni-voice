@@ -727,6 +727,45 @@ describe('the output target setting', () => {
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'robot',
+    });
+  });
+
+  it("listens through the robot's microphone by default with the robot output, and through the Mac's with input mac", async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
+    });
+
+    const byDefault = await fetchConfig(path, {});
+    const onTheMac = await fetchConfig(path, { BENI_INPUT: 'mac' });
+
+    expect(byDefault.ok && byDefault.config.output).toEqual({
+      kind: 'robot',
+      cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'robot',
+    });
+    expect(onTheMac.ok && onTheMac.config.output).toEqual({
+      kind: 'robot',
+      cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'mac',
+    });
+  });
+
+  it("refuses the robot's microphone with the Mac's output, and an input that it does not know", async () => {
+    const robotInput = writeConfigFile({ ...BASE_FILE, output: 'mac', input: 'robot' });
+    const unknownInput = writeConfigFile({ ...BASE_FILE, output: 'mac', input: 'headset' });
+
+    expect(await fetchConfig(robotInput, {})).toEqual({
+      ok: false,
+      errors: [
+        '"input" in beni-voice.config.json must be "mac" with the Mac\'s output, not "robot"',
+      ],
+    });
+    expect(await fetchConfig(unknownInput, {})).toEqual({
+      ok: false,
+      errors: ['"input" in beni-voice.config.json must be "robot" or "mac", not "headset"'],
     });
   });
 
@@ -745,6 +784,7 @@ describe('the output target setting', () => {
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:9000/',
+      input: 'robot',
     });
   });
 
@@ -760,6 +800,7 @@ describe('the output target setting', () => {
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'robot',
     });
   });
 
