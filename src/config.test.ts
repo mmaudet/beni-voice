@@ -108,7 +108,7 @@ describe('the voice settings', () => {
     expect(loaded.ok && loaded.config.voices).toEqual({
       order: ['phonon', 'gradium', 'say'],
       phononUrl: 'http://127.0.0.1:8880/v1',
-      phonon: { fr: 'Marius' },
+      phonon: { fr: 'Coralie' },
       gradiumUrl: 'https://eu.api.gradium.ai/api',
       gradium: { fr: 'F7Iib4MAyHIRed0x', en: 'Bla6SbVMczYnOhfK' },
       say: { fr: 'Thomas', en: 'Samantha' },
