@@ -112,10 +112,19 @@ start() {
   rm -f "$PID_FILE"
   local sim_flag=()
   [ "$SIM" = off ] || sim_flag=(--sim)
-  # The guarded expansion passes nothing for an empty array, which macOS's bash 3.2 would
-  # otherwise refuse under set -u, as it does when BENI_COCKPIT_SIM is off.
-  "$COCKPIT_BIN" serve ${sim_flag[@]+"${sim_flag[@]}"} --host 127.0.0.1 --port "$COCKPIT_PORT" \
-    </dev/null >"$LOG_FILE" 2>&1 &
+  # A clean environment, so that no key of this shell reaches nebi-cockpit, which loads
+  # extensions: only what it needs to run, and nebi's own settings, PYNEBI_* and NEBI_*.
+  local environment=(HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}")
+  [ -z "${LANG:-}" ] || environment+=(LANG="$LANG")
+  local setting
+  while IFS= read -r setting; do
+    environment+=("$setting")
+  done < <(env | grep -E '^(PYNEBI|NEBI)_[A-Za-z0-9_]*=' || true)
+  # env runs nebi-cockpit in its own place, so $! is nebi-cockpit's pid. The guarded expansion
+  # passes nothing for an empty array, which macOS's bash 3.2 would otherwise refuse under set -u,
+  # as it does when BENI_COCKPIT_SIM is off.
+  env -i "${environment[@]}" "$COCKPIT_BIN" serve ${sim_flag[@]+"${sim_flag[@]}"} \
+    --host 127.0.0.1 --port "$COCKPIT_PORT" </dev/null >"$LOG_FILE" 2>&1 &
   pid=$!
   printf '%s\n' "$pid" >"$PID_FILE"
   local deadline=$((SECONDS + READY_TIMEOUT_SECONDS))
