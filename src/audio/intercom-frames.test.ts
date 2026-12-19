@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { makeStreamedWav } from '../adapters/fake-http-server.ts';
 import { encodeIntercomFrames } from './intercom-frames.ts';
+import { makeStreamedWav } from './streamed-wav.ts';
 import { encodeWav } from './wav.ts';
 
 /** 16-bit little-endian PCM of the samples. */

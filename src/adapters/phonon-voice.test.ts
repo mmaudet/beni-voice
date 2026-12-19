@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { makeStreamedWav } from '../audio/streamed-wav.ts';
 import type { VoiceProvider, Warmth } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { isRecord } from '../json.ts';
@@ -10,7 +11,6 @@ import {
   type FakeAnswer,
   type FakeHttpServer,
   makeSteadyAnswer,
-  makeStreamedWav,
   startFakeHttpServer,
 } from './fake-http-server.ts';
 import {

@@ -748,23 +748,14 @@ describe('the output target setting', () => {
     });
   });
 
-  it('ignores the settings of the oh-my-beni daemon, which beni-voice no longer drives', async () => {
+  it('ignores the robot settings and the environment variables that it does not know', async () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'robot',
-      robot: {
-        backend: 'daemon',
-        daemonUrl: 'http://127.0.0.1:8770',
-        ttsPort: 8771,
-        cockpitUrl: 'http://127.0.0.1:8000',
-      },
+      robot: { voice: 'loud', port: 9000, cockpitUrl: 'http://127.0.0.1:8000' },
     });
 
-    const loaded = await fetchConfig(path, {
-      BENI_ROBOT_BACKEND: 'daemon',
-      BENI_DAEMON_URL: 'http://127.0.0.1:18770',
-      BENI_TTS_PORT: '18771',
-    });
+    const loaded = await fetchConfig(path, { BENI_ROBOT_VOICE: 'loud', BENI_ROBOT_PORT: '9000' });
 
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',

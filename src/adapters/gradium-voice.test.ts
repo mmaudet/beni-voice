@@ -1,14 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { makeStreamedWav } from '../audio/streamed-wav.ts';
 import { WAV_HEADER_BYTES } from '../audio/wav.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
-import {
-  closeFakeHttpServers,
-  makeSteadyAnswer,
-  makeStreamedWav,
-  startFakeHttpServer,
-} from './fake-http-server.ts';
+import { closeFakeHttpServers, makeSteadyAnswer, startFakeHttpServer } from './fake-http-server.ts';
 import { makeGradiumVoice } from './gradium-voice.ts';
 import type { SpeechLimits } from './speech-stream.ts';
 
