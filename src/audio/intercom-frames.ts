@@ -3,10 +3,16 @@ import { findMonoWavPcm } from './wav.ts';
 /** The sample rate of nebi-cockpit's intercom, in hertz. */
 export const INTERCOM_SAMPLE_RATE = 48_000;
 
-/** How many bytes a frame of the intercom holds: 20 ms of 48 kHz mono 16-bit samples. */
-export const INTERCOM_FRAME_BYTES = 1_920;
+/** How much audio a frame of the intercom holds, in milliseconds. */
+export const INTERCOM_FRAME_MS = 20;
 
 const BYTES_PER_SAMPLE = 2;
+
+/** How many samples a frame of the intercom holds: 960. */
+export const INTERCOM_FRAME_SAMPLES = (INTERCOM_SAMPLE_RATE * INTERCOM_FRAME_MS) / 1_000;
+
+/** How many bytes a frame of the intercom holds: 1,920, as its samples are mono and 16-bit. */
+export const INTERCOM_FRAME_BYTES = INTERCOM_FRAME_SAMPLES * BYTES_PER_SAMPLE;
 
 /** A WAV cut into the intercom's frames, or why it could not be. */
 export type IntercomAudio =

@@ -56,7 +56,7 @@ export class FakeClock implements Clock {
 }
 
 /** Lets everything that can run without the clock run, such as the promises that have settled. */
-export function settle(): Promise<void> {
+function settle(): Promise<void> {
   return new Promise((resolve) => {
     setImmediate(resolve);
   });

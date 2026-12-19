@@ -12,7 +12,8 @@ import type {
 import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 import { isRecord } from '../json.ts';
 import { makeLedGate, type ModeReading } from './led-gate.ts';
-import { type ConnectIntercom, connectWebSocket, makeIntercomSession } from './nebi-intercom.ts';
+import { type ConnectIntercom, connectWebSocket } from './intercom-socket.ts';
+import { makeIntercomSession } from './nebi-intercom.ts';
 
 // nebi-cockpit answers a command at once, from the robot link it holds.
 const COMMAND_TIMEOUT_MS = 2_000;

@@ -1,5 +1,6 @@
+import { INTERCOM_FRAME_SAMPLES, INTERCOM_SAMPLE_RATE } from '../audio/intercom-frames.ts';
 import { isRecord } from '../json.ts';
-import type { ConnectIntercom, IntercomSocketListener } from './nebi-intercom.ts';
+import type { ConnectIntercom, IntercomSocketListener } from './intercom-socket.ts';
 
 /** What the fake cockpit heard from beni-voice on its intercom, in order. */
 export type HeardMessage =
@@ -54,7 +55,11 @@ export class FakeIntercom {
       queueMicrotask(() => {
         connection.open = true;
         listener.onOpen();
-        this.#send(connection, { type: 'hello', sample_rate: 48_000, frame_samples: 960 });
+        this.#send(connection, {
+          type: 'hello',
+          sample_rate: INTERCOM_SAMPLE_RATE,
+          frame_samples: INTERCOM_FRAME_SAMPLES,
+        });
         this.#sendState(connection);
       });
     }

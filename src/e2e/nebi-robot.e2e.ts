@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeNebiBody } from '../adapters/nebi-body.ts';
 import { makePhononVoice } from '../adapters/phonon-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
-import { encodeIntercomFrames } from '../audio/intercom-frames.ts';
+import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
 import type { LogFields, RobotBody, Synthesis } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
@@ -180,7 +180,7 @@ describe("Beni's voice, through nebi-cockpit's simulated robot", () => {
       const body = makeBody({ session, render: () => Promise.resolve({ ok: true, wav }) });
       // The room, before Beni speaks, for as long as the phrase lasts.
       const roomFrom = Date.now();
-      await sleep(frameCount * 20);
+      await sleep(frameCount * INTERCOM_FRAME_MS);
       const sentBefore = await fetchFramesSentToTheRobot();
 
       const startedAt = Date.now();
@@ -191,7 +191,7 @@ describe("Beni's voice, through nebi-cockpit's simulated robot", () => {
       expect(said).toEqual({ ok: true, completed: true });
       expect((await fetchFramesSentToTheRobot()) - sentBefore).toBe(frameCount);
       // The phrase took as long to send as it lasts, as it was paced as it plays.
-      expect(endedAt - startedAt).toBeGreaterThanOrEqual(frameCount * 20 - 100);
+      expect(endedAt - startedAt).toBeGreaterThanOrEqual(frameCount * INTERCOM_FRAME_MS - 100);
       const room = listener.loudShareBetween(roomFrom, startedAt);
       const phrase = listener.loudShareBetween(startedAt + ECHO_DELAY_MS, endedAt + ECHO_DELAY_MS);
       // The room's chirp makes about 0.05 of its frames loud, and the phrase's echo about 0.57.
