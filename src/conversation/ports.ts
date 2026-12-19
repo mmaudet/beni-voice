@@ -412,16 +412,16 @@ export type BodyCommandResult =
   { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 /**
- * How a request to speak went: the daemon took it and said the text, to its end or not, or it
- * refused.
+ * How a request to speak went: the robot's backend took it and said the text, to its end or not,
+ * or it refused.
  */
 export type BodySayResult =
   | {
       readonly ok: true;
       /**
-       * Whether the daemon said all of the text. It did not when it cut the speech before its end,
-       * as a newer speech, a cancel or the robot's disconnection does. An answer that does not say
-       * counts as said.
+       * Whether the robot said all of the text. It did not when the speech was cut before its end,
+       * as a newer speech, a cancel or the robot's disconnection does. With the daemon, an answer
+       * that does not say counts as said.
        */
       readonly completed: boolean;
     }
@@ -432,28 +432,29 @@ export type SpeechSwayReading =
 
 export type LedColor = 'blue' | 'amber' | 'soft-white';
 
-/** What the robot's LEDs show: a color, the daemon's own animations, or nothing. */
+/** What the robot's LEDs show: a color, the robot's own animations, or nothing. */
 export type LedState = LedColor | 'released' | 'off';
 
 /**
- * The robot's body, through the oh-my-beni daemon. It offers only what beni-voice may do with the
- * robot: speak and light its LEDs, never move. While the robot is paused or faulted, its LEDs show
- * it, so the LED commands leave them alone until it is resumed.
+ * The robot's body, through nebi-cockpit or the oh-my-beni daemon. It offers only what beni-voice
+ * may do with the robot: speak and light its LEDs, never move. While the robot is paused or
+ * faulted, its LEDs show it, so the LED commands leave them alone until it is resumed.
  */
 export interface RobotBody {
-  /** Asks the daemon to keep the body still while Beni speaks. */
+  /** Asks the backend to keep the body still while Beni speaks; nebi never sways it. */
   disableSpeechSway(): Promise<BodyCommandResult>;
-  /** Reads back whether the daemon sways the body while Beni speaks. */
+  /** Reads back whether the backend sways the body while Beni speaks. */
   fetchSpeechSway(): Promise<SpeechSwayReading>;
-  /** Lights every LED in one color, which holds off the daemon's own LED animations. */
+  /** Lights every LED in one color, which holds off the robot's own LED animations. */
   lightLeds(color: LedColor): Promise<BodyCommandResult>;
-  /** Hands the LEDs back to the daemon's own animations, such as the one while Beni speaks. */
+  /** Hands the LEDs back to the robot's own animations, such as the one while Beni speaks. */
   releaseLeds(): Promise<BodyCommandResult>;
   /** Turns every LED off, and keeps them off until the next LED command. */
   turnLedsOff(): Promise<BodyCommandResult>;
   /**
-   * Has Beni say the text, and resolves once it is said, or cut. The daemon fetches the audio from
-   * beni-voice's TTS endpoint, which passes the request to Conversation.renderSpeech.
+   * Has Beni say the text, and resolves once it is said, or cut. The audio comes from
+   * Conversation.renderSpeech: nebi's body renders it and sends it to the robot, and the daemon
+   * fetches it from beni-voice's TTS endpoint, which passes the request there.
    */
   say(text: string): Promise<BodySayResult>;
   /** Silences Beni at once, whatever the robot is saying. */

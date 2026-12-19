@@ -40,6 +40,10 @@ export interface LedGate {
   change(leds: LedState, apply: () => Promise<BodyCommandResult>): Promise<BodyCommandResult>;
 }
 
+/**
+ * The gate that the LED changes of a robot body go through: one at a time, in order, and none
+ * while the robot is stopped, as its own LEDs then show it, but the newest, once it runs again.
+ */
 export function makeLedGate(options: LedGateOptions): LedGate {
   /** The newest LED change skipped while the robot is stopped, made once it is resumed. */
   let skippedChange: LedChange | null = null;
