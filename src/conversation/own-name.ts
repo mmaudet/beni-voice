@@ -48,17 +48,29 @@ export function isNameSaid(text: string): boolean {
  * whichever it is, the window is given what the body is asked to say.
  */
 export class OwnNameWindow {
-  /** Whether Beni's voice is saying an utterance that names it. */
+  /**
+   * Whether every utterance covers the microphone, whatever its text: the robot's microphone hears
+   * Beni's own voice loud enough for any of it to wake Beni, its echo cancellation
+   * notwithstanding (#149).
+   */
+  readonly #coversEveryUtterance: boolean;
+  /** Whether Beni's voice is saying an utterance that covers the microphone. */
   #saying = false;
-  /** The monotonic time up to which the last utterance that named Beni covers the microphone. */
+  /** The monotonic time up to which the last utterance that covered it covers the microphone. */
   #coveredUntil = Number.NEGATIVE_INFINITY;
 
+  constructor(
+    options: { readonly coversEveryUtterance: boolean } = { coversEveryUtterance: false },
+  ) {
+    this.#coversEveryUtterance = options.coversEveryUtterance;
+  }
+
   /**
-   * The audio of an utterance starts to play: it covers the microphone if its text names Beni.
-   * Beginning cannot fail, so there is nothing to return.
+   * The audio of an utterance starts to play: it covers the microphone if its text names Beni, or
+   * whatever it says when every utterance does. Beginning cannot fail, so there is nothing to return.
    */
   beginUtterance(text: string): void {
-    if (isNameSaid(text)) {
+    if (this.#coversEveryUtterance || isNameSaid(text)) {
       this.#saying = true;
     }
   }

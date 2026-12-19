@@ -83,6 +83,12 @@ export interface ConversationSettings {
    * each answer.
    */
   readonly followUps: boolean;
+  /**
+   * Whether Beni listens through the robot's microphone, which hears Beni's own voice loud enough
+   * to wake it: what it hears while Beni speaks, and for a second after, then wakes nobody,
+   * whatever Beni says. Enter still stops Beni.
+   */
+  readonly listensThroughTheRobot: boolean;
 }
 
 const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
@@ -443,7 +449,7 @@ export class Conversation {
    * When Beni's own voice may fill the microphone with its name, which the wake word detector must
    * not hear, as it would take it for the wake phrase.
    */
-  readonly #ownName = new OwnNameWindow();
+  readonly #ownName: OwnNameWindow;
   /** The question being asked, while the presenter speaks. */
   #questionAudio: QuestionAudio | null = null;
   #listeningSince = 0;
@@ -474,6 +480,7 @@ export class Conversation {
     this.#ports = ports;
     this.#settings = settings;
     this.#wakeWord = ports.wakeWord ?? null;
+    this.#ownName = new OwnNameWindow({ coversEveryUtterance: settings.listensThroughTheRobot });
   }
 
   /**

@@ -245,6 +245,7 @@ export function makeConversationSettings(
     sources,
     question: config.question,
     followUps: config.followUps,
+    listensThroughTheRobot: config.output.kind === 'robot' && config.output.input === 'robot',
   };
 }
 

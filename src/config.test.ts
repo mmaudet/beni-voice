@@ -665,7 +665,26 @@ describe("the conversation's settings", () => {
       sources: ['mail'],
       question: { silenceMs: 600, noSpeechMs: 3000, limitMs: 20_000 },
       followUps: false,
+      listensThroughTheRobot: false,
     });
+  });
+
+  it("listen through the robot only with the robot's output and its microphone as the input", async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
+    });
+
+    const robotInput = await fetchConfig(path, {});
+    const macInput = await fetchConfig(path, { BENI_INPUT: 'mac' });
+
+    expect(
+      robotInput.ok && makeConversationSettings(robotInput.config).listensThroughTheRobot,
+    ).toBe(true);
+    expect(macInput.ok && makeConversationSettings(macInput.config).listensThroughTheRobot).toBe(
+      false,
+    );
   });
 
   it('can be for another session language than the config, as the tests need', async () => {
