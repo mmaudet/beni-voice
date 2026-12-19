@@ -99,10 +99,20 @@ function cockpitWith(telemetry: unknown): FakeRoutes {
   };
 }
 
-/** Telemetry of a running robot, or one paused (locked) or faulted (an HMS alert). */
+/** A fatal HMS alert, a motor fault in nebi's fault table, and a warning, a battery under 10 %. */
+const FATAL_ALERT = { code: '0xF0030201', severity: 'Fatal' };
+const WARNING_ALERT = { code: '0xF0010006', severity: 'Warning' };
+
+/** Telemetry of a running robot, or one paused (locked) or faulted (a fatal HMS alert). */
 const READY = {};
 const PAUSED = { is_locked: true };
-const FAULT = { hms_alerts: [{ code: '0x1', severity: 'Error' }] };
+const FAULT = { hms_alerts: [FATAL_ALERT] };
+
+/** The request that lights the LEDs blue. */
+const BLUE_REQUEST = {
+  route: 'POST /api/eyes/color',
+  body: { r: 0, g: 60, b: 255, w: 0, hold_sec: null },
+};
 
 function findLedRequests(cockpit: FakeHttpServer): RecordedRequest[] {
   return cockpit.requests.filter(({ route }) => route.startsWith('POST /api/eyes/'));
@@ -113,10 +123,7 @@ describe('the robot body, through nebi-cockpit', () => {
     {
       leds: 'blue',
       run: (body: RobotBody) => body.lightLeds('blue'),
-      request: {
-        route: 'POST /api/eyes/color',
-        body: { r: 0, g: 60, b: 255, w: 0, hold_sec: null },
-      },
+      request: BLUE_REQUEST,
     },
     {
       leds: 'amber',
@@ -156,6 +163,7 @@ describe('the robot body, through nebi-cockpit', () => {
   it.each([
     { mode: 'PAUSED', telemetry: PAUSED },
     { mode: 'FAULT', telemetry: FAULT },
+    { mode: 'FAULT', telemetry: { hms_alerts: [WARNING_ALERT, FATAL_ALERT] } },
   ])(
     'leaves the LEDs of a $mode robot alone, and logs the change skipped',
     async ({ mode, telemetry }) => {
@@ -169,6 +177,25 @@ describe('the robot body, through nebi-cockpit', () => {
       expect(logs).toEqual([
         { level: 'info', event: 'leds_skipped', fields: { leds: 'blue', mode } },
       ]);
+    },
+  );
+
+  it.each([
+    { alert: 'an Info alert', hmsAlert: { code: '0xF0030401', severity: 'Info' } },
+    { alert: 'a Warning alert', hmsAlert: WARNING_ALERT },
+    { alert: 'an Error alert', hmsAlert: { code: '0xF0010004', severity: 'Error' } },
+    { alert: 'an alert of no severity', hmsAlert: { code: '0x00000006' } },
+  ])(
+    'lights the LEDs of a robot that has $alert, as only a fatal alert stops them',
+    async ({ hmsAlert }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith({ hms_alerts: [hmsAlert] }));
+      const logs: LogRecord[] = [];
+
+      const result = await makeBody(cockpit, logs).lightLeds('blue');
+
+      expect(result).toEqual({ ok: true });
+      expect(findLedRequests(cockpit)).toEqual([BLUE_REQUEST]);
+      expect(logs).toEqual([]);
     },
   );
 

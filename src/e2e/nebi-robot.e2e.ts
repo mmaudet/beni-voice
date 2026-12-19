@@ -25,8 +25,18 @@ const ECHO_DELAY_MS = 360;
 /** A frame of the microphone this loud, in root mean square, holds more than the room's noise. */
 const LOUD_FRAME_RMS = 1_000;
 
-/** An HMS fault that the simulator raises on request, as nebi-cockpit's own default. */
-const SIMULATED_FAULT = { code: '0x01010001', instance: 0 };
+/** An HMS alert that the simulator raises on request, by its code in nebi's fault table. */
+interface SimulatedAlert {
+  readonly code: string;
+  readonly instance: number;
+}
+
+/** A fatal alert, a motor fault, and a warning, a battery under 10 %, in nebi's fault table. */
+const SIMULATED_FATAL_ALERT: SimulatedAlert = { code: '0xF0030201', instance: 0 };
+const SIMULATED_WARNING: SimulatedAlert = { code: '0xF0010006', instance: 0 };
+
+/** How long the simulated robot may take to report an alert that it was told to raise. */
+const ALERT_RAISED_MS = 5_000;
 
 /** How long a resumed robot may take to show Beni's LEDs again: the body reads its mode each 0.5 s. */
 const RESUME_SHOWN_MS = 5_000;
@@ -252,30 +262,67 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
       const body = makeBody({ session, logs });
       expect(await body.lightLeds('blue')).toEqual({ ok: true });
 
-      await postToTheCockpit('/api/system/hms/inject_sim_fault', SIMULATED_FAULT);
-      const isFaulted = async (): Promise<boolean> => (await fetchActiveFaults()) > 0;
-      expect(await waitUntil(isFaulted, 5_000, 100)).toBe(true);
-      expect(await body.lightLeds('amber')).toEqual({ ok: true });
-      expect(logs).toContainEqual({
-        event: 'leds_skipped',
-        fields: { leds: 'amber', mode: 'FAULT' },
+      await withSimulatedAlert(SIMULATED_FATAL_ALERT, async () => {
+        expect(await body.lightLeds('amber')).toEqual({ ok: true });
+        expect(logs).toContainEqual({
+          event: 'leds_skipped',
+          fields: { leds: 'amber', mode: 'FAULT' },
+        });
+        expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
+
+        await postToTheCockpit('/api/system/hms/clear', SIMULATED_FATAL_ALERT);
+
+        const restored = (): boolean => logs.some(({ event }) => event === 'leds_restored');
+        expect(await waitUntil(restored, RESUME_SHOWN_MS, 100)).toBe(true);
+        expect(await cockpit.fetchEyes()).toMatchObject({
+          mode: 'color',
+          rgbw: [255, 110, 0, 0],
+        });
       });
-      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
-
-      await postToTheCockpit('/api/system/hms/clear', SIMULATED_FAULT);
-
-      const restored = (): boolean => logs.some(({ event }) => event === 'leds_restored');
-      expect(await waitUntil(restored, RESUME_SHOWN_MS, 100)).toBe(true);
-      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [255, 110, 0, 0] });
     } finally {
       session.abort();
-      // The cockpit refuses to clear a fault that is cleared already.
-      if ((await fetchActiveFaults()) > 0) {
-        await postToTheCockpit('/api/system/hms/clear', SIMULATED_FAULT);
-      }
+    }
+  });
+
+  it('shows them while the robot has only a warning, such as a low battery', async () => {
+    const session = new AbortController();
+    const logs: LogRecord[] = [];
+    try {
+      const body = makeBody({ session, logs });
+      expect(await body.lightLeds('blue')).toEqual({ ok: true });
+
+      await withSimulatedAlert(SIMULATED_WARNING, async () => {
+        expect(await body.lightLeds('amber')).toEqual({ ok: true });
+
+        expect(await cockpit.fetchEyes()).toMatchObject({
+          mode: 'color',
+          rgbw: [255, 110, 0, 0],
+        });
+        expect(logs.filter(({ event }) => event === 'leds_skipped')).toEqual([]);
+      });
+    } finally {
+      session.abort();
     }
   });
 });
+
+/**
+ * Runs the test while the simulated robot reports this alert, which it is told to raise first, and
+ * clears the alert after, unless the test cleared it already, as the cockpit refuses to clear an
+ * alert twice.
+ */
+async function withSimulatedAlert(alert: SimulatedAlert, run: () => Promise<void>): Promise<void> {
+  await postToTheCockpit('/api/system/hms/inject_sim_fault', alert);
+  try {
+    const isRaised = async (): Promise<boolean> => (await fetchActiveAlerts()) > 0;
+    expect(await waitUntil(isRaised, ALERT_RAISED_MS, 100)).toBe(true);
+    await run();
+  } finally {
+    if ((await fetchActiveAlerts()) > 0) {
+      await postToTheCockpit('/api/system/hms/clear', alert);
+    }
+  }
+}
 
 async function postToTheCockpit(path: string, payload: object): Promise<void> {
   const response = await fetch(`${cockpit.url}${path}`, {
@@ -290,11 +337,11 @@ async function postToTheCockpit(path: string, payload: object): Promise<void> {
   }
 }
 
-/** How many faults the simulated robot reports. */
-async function fetchActiveFaults(): Promise<number> {
+/** How many HMS alerts the simulated robot reports. */
+async function fetchActiveAlerts(): Promise<number> {
   const response = await fetch(`${cockpit.url}/api/status`);
   const status: unknown = await response.json();
   const telemetry = isRecord(status) ? status.telemetry : null;
-  const faults = isRecord(telemetry) ? telemetry.hms_alerts : null;
-  return Array.isArray(faults) ? faults.length : 0;
+  const alerts = isRecord(telemetry) ? telemetry.hms_alerts : null;
+  return Array.isArray(alerts) ? alerts.length : 0;
 }

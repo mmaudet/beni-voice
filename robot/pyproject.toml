@@ -11,3 +11,12 @@ dependencies = [
 
 [tool.uv]
 package = false
+
+# From lukaville/nebi's main at one commit, the same for the three, until a release holds it: from
+# this commit on, nebi-lib joins the two parts in which the robot's firmware V26.11 sends each HMS
+# fault, its module_id and its 16-bit fault_code, which nebi-lib 0.2.0 on PyPI reads as unknown
+# faults (#160). Back to PyPI once a release holds it.
+[tool.uv.sources]
+nebi-cli = { git = "https://github.com/lukaville/nebi", rev = "b0b73b3b39cc5d341e84e8f425763f9878428c97", subdirectory = "nebi-cli" }
+nebi-cockpit = { git = "https://github.com/lukaville/nebi", rev = "b0b73b3b39cc5d341e84e8f425763f9878428c97", subdirectory = "nebi-cockpit" }
+nebi-lib = { git = "https://github.com/lukaville/nebi", rev = "b0b73b3b39cc5d341e84e8f425763f9878428c97", subdirectory = "nebi-lib" }

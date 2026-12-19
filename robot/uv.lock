@@ -62,9 +62,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "nebi-cli", specifier = "==0.2.0" },
-    { name = "nebi-cockpit", specifier = "==0.3.0" },
-    { name = "nebi-lib", extras = ["sim"], specifier = "==0.2.0" },
+    { name = "nebi-cli", git = "https://github.com/lukaville/nebi?subdirectory=nebi-cli&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97" },
+    { name = "nebi-cockpit", git = "https://github.com/lukaville/nebi?subdirectory=nebi-cockpit&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97" },
+    { name = "nebi-lib", extras = ["sim"], git = "https://github.com/lukaville/nebi?subdirectory=nebi-lib&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97" },
 ]
 
 [[package]]
@@ -308,7 +308,7 @@ wheels = [
 [[package]]
 name = "nebi-cli"
 version = "0.2.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/lukaville/nebi?subdirectory=nebi-cli&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97#b0b73b3b39cc5d341e84e8f425763f9878428c97" }
 dependencies = [
     { name = "fastapi" },
     { name = "nebi-cockpit" },
@@ -318,15 +318,11 @@ dependencies = [
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9b/46/b62d7f5e3ce555c5551b57a161204c707ef39a6bcf452dfe6413779345dc/nebi_cli-0.2.0.tar.gz", hash = "sha256:208b90b5fccdfad87f5a5cfee6a4c5ae38b572ffa4c9b24c1f01f7430711f02d", size = 116233, upload-time = "2026-11-19T20:45:49.221Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d0/ea/a4c5632ce59daf6f038fe5ba48a93dcff80a62685e0f878bbec04f426f17/nebi_cli-0.2.0-py3-none-any.whl", hash = "sha256:3e7c7844f9dc235eeb585b4b2a09d60e789411e155135ba9a5db849f38dd2eb7", size = 118835, upload-time = "2026-11-19T20:45:47.785Z" },
-]
 
 [[package]]
 name = "nebi-cockpit"
 version = "0.3.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/lukaville/nebi?subdirectory=nebi-cockpit&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97#b0b73b3b39cc5d341e84e8f425763f9878428c97" }
 dependencies = [
     { name = "av" },
     { name = "fastapi" },
@@ -337,15 +333,11 @@ dependencies = [
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/59/ef/9f881d77f91bc5b31e9f19145f31b744ca255f4013b323555d8bd6a6e754/nebi_cockpit-0.3.0.tar.gz", hash = "sha256:c944346f7b3a329ce1793ccfd0b012297ebd414ca98d185382294f502fb9cf69", size = 132072, upload-time = "2026-11-19T20:45:49.642Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/93/37/b8abc4f02b45687772aaf0a27b878af8645c6e6251ac3877c3441fd2a3db/nebi_cockpit-0.3.0-py3-none-any.whl", hash = "sha256:e5cf3a0f6dc2b828d09363e78baa58b28dbb36be4e0c8fb075c329c430611dd7", size = 136785, upload-time = "2026-11-19T20:45:48.482Z" },
-]
 
 [[package]]
 name = "nebi-lib"
 version = "0.2.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/lukaville/nebi?subdirectory=nebi-lib&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97#b0b73b3b39cc5d341e84e8f425763f9878428c97" }
 dependencies = [
     { name = "av" },
     { name = "bleak" },
@@ -355,10 +347,6 @@ dependencies = [
     { name = "numpy" },
     { name = "pillow" },
     { name = "protobuf" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/0b/32/e890c8a12e94f7dc27da35d85bdb0c7d0950bf0049b61071a0a5468751da/nebi_lib-0.2.0.tar.gz", hash = "sha256:d3886928c8eecae784a9be9a864af0de872dfe3a52f3096708abcec01ebc2c60", size = 285195, upload-time = "2026-11-19T20:45:48.623Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f6/5b/64f2195e158c4920e34b8dfdca440d52bd6958e95a54aecb07695432cab7/nebi_lib-0.2.0-py3-none-any.whl", hash = "sha256:bb32f78d2bb2f1d2a1e6e69a438fe705908974debad63bcf15c3a9e0c2c36343", size = 466103, upload-time = "2026-11-19T20:45:46.833Z" },
 ]
 
 [package.optional-dependencies]
