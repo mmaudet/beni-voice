@@ -278,7 +278,9 @@ const PLAYBACK_START_MS = 250;
 /**
  * How long the voices have, together, to render what the robot says. The robot speaks only once
  * the whole audio is rendered, so the presenter waits in silence until then: past the budget, Beni
- * gives up rather than keep them waiting.
+ * gives up rather than keep them waiting. The 14 s are those of the first robot output, kept to
+ * bound that wait as before; #150, which would stream the audio to the robot as it renders,
+ * revisits them.
  */
 const ROBOT_SPEECH_BUDGET_MS = 14_000;
 

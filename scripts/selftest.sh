@@ -22,9 +22,9 @@
 #   - no key of the shell reaches the server;
 #   - it stops the server.
 # Then the assistant's end-to-end tests (npm run e2e) run against this service, the robot ones
-# against the mock daemon: the sway guard, a French question said back through the daemon, the
-# daemon's request to beni-voice's TTS endpoint in its contract format, Gradium's audio played by
-# the daemon, and the red LEDs of the paused robot left alone. The answer ones call the language
+# against nebi-cockpit's simulator: the phases on the LEDs, a French question said back over the
+# robot's intercom, the phrase said while Beni reads the agenda, the stops with Enter and with
+# "Hé Beni", and the follow-ups. The answer ones call the language
 # model's real API: Beni's persona, a follow-up in one session, and the startup checks of the key
 # and the model. The wake word ones replay "Hé Beni", a question and silence through the trained
 # model, Silero VAD and the transcription service, and Beni answers without a key press; they are

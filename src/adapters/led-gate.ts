@@ -11,7 +11,7 @@ const RESUME_CHECK_MS = 500;
 export type ModeReading =
   { readonly ok: true; readonly mode: string } | { readonly ok: false; readonly error: string };
 
-/** An LED change to make, and the backend request that makes it. */
+/** An LED change to make, and the request to the robot that makes it. */
 interface LedChange {
   readonly leds: LedState;
   readonly apply: () => Promise<BodyCommandResult>;

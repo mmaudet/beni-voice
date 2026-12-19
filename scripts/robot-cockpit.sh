@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts, stops and reports nebi-cockpit, the daemon of beni-voice's nebi robot backend.
+# Starts, stops and reports nebi-cockpit, the daemon through which beni-voice drives the robot.
 # By default it starts in simulator mode, so no real robot is contacted, which is what the tests
 # use. Set BENI_COCKPIT_SIM=off to start it against a real robot, which you then connect from the
 # cockpit's own UI (see Robot output in the README).
