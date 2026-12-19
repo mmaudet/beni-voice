@@ -2,6 +2,8 @@
 
 The robot plays audio only while its intercom is started, which turns its microphone on (nebi's `speaker.py`), and nebi-cockpit lets a client talk only once that client has started the intercom, which streams the microphone to it. So beni-voice accepts that the robot's microphone is on while Beni speaks through the robot, and drops each of its frames as it comes, never writing or logging robot audio; with [#149](https://github.com/mmaudet/beni-voice/issues/149), that microphone becomes Beni's ear by default.
 
+[ADR 0002](0002-robot-microphone-as-benis-ear.md) supersedes this decision for the microphone as Beni's ear: beni-voice then keeps its frames in memory, as the Mac's, instead of dropping them.
+
 ## Consequences
 
 - The microphone is on while Beni speaks and for 3 s after, as the intercom stays started between phrases, and for 3 s at startup, when beni-voice checks the intercom. With hands-free listening through the robot (#149), it is on as long as beni-voice runs.

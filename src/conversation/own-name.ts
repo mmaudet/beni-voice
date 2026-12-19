@@ -38,27 +38,40 @@ export function isNameSaid(text: string): boolean {
  *
  * Beni's voice says utterances, each the audio of one request to a voice: the acknowledgement that
  * fills the wait while the brain reads Twake, and the answer. Beni cannot tell where in an
- * utterance's audio a word falls, so an utterance whose text names Beni covers the microphone
- * whole, from the moment its audio starts to play to NAME_MARGIN_MS after it ends, and no finer: an
- * answer of three sentences, one of which says the name, covers all three. An utterance that does
- * not name Beni covers nothing.
+ * utterance's audio a word falls, so an utterance that covers the microphone covers it whole, from
+ * the moment its audio starts to play to NAME_MARGIN_MS after it ends, and no finer: an answer of
+ * three sentences, one of which says the name, covers all three. In the Mac's microphone, an
+ * utterance covers it when its text names Beni, and one that does not covers nothing. The robot's
+ * microphone hears Beni's own voice loud enough to wake it, whatever it says (ADR 0002), so when
+ * Beni listens through it, every utterance covers the microphone, as the window is told when it is
+ * made.
  *
  * The acknowledgements are fixed, and none names Beni (the sources' tests pin it), so on the Mac
  * only the answers are given to this window. On the robot, whose body is asked to say a text
  * whichever it is, the window is given what the body is asked to say.
  */
 export class OwnNameWindow {
-  /** Whether Beni's voice is saying an utterance that names it. */
+  /**
+   * Whether every utterance covers the microphone, whatever its text: the robot's microphone hears
+   * Beni's own voice loud enough for any of it to wake Beni, its echo cancellation
+   * notwithstanding (#149).
+   */
+  readonly #coversEveryUtterance: boolean;
+  /** Whether Beni's voice is saying an utterance that covers the microphone. */
   #saying = false;
-  /** The monotonic time up to which the last utterance that named Beni covers the microphone. */
+  /** The monotonic time up to which the last utterance that covered it covers the microphone. */
   #coveredUntil = Number.NEGATIVE_INFINITY;
 
+  constructor(options: { readonly coversEveryUtterance: boolean }) {
+    this.#coversEveryUtterance = options.coversEveryUtterance;
+  }
+
   /**
-   * The audio of an utterance starts to play: it covers the microphone if its text names Beni.
-   * Beginning cannot fail, so there is nothing to return.
+   * The audio of an utterance starts to play: it covers the microphone if its text names Beni, or
+   * whatever it says when every utterance does. Beginning cannot fail, so there is nothing to return.
    */
   beginUtterance(text: string): void {
-    if (isNameSaid(text)) {
+    if (this.#coversEveryUtterance || isNameSaid(text)) {
       this.#saying = true;
     }
   }

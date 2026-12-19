@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { describeAddCommand, describeHowToAddKey, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
+import { SETUP_WIFI_HINT } from './adapters/nebi-body.ts';
 import type { OpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { runProcess } from './adapters/processes.ts';
 import { hasSayVoice, MANAGE_VOICES_PATH } from './adapters/say-voice.ts';
@@ -13,7 +14,12 @@ import {
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
 import { fetchInboxId, LIST_MAILBOXES_TOOL } from './adapters/twake-mail-inbox.ts';
 import { type AudioFrame, isDigitalSilence } from './audio/frames.ts';
-import type { Config } from './config.ts';
+import {
+  type Config,
+  listensThroughTheRobot,
+  type MicrophoneInput,
+  type OutputSettings,
+} from './config.ts';
 import {
   findUnavailableTools,
   isOffered,
@@ -25,13 +31,48 @@ import { ensureFullStop, joinInEnglish, normalizeToOneLine } from './text.ts';
 
 const MICROPHONE_PROBE_MS = 500;
 
-const MICROPHONE_PERMISSION_HINT =
+/** What the presenter does about a microphone that does not work, which depends on whose it is. */
+interface MicrophoneWords {
+  /** What the microphone is called as a sentence begins with it. */
+  readonly name: string;
+  /** What to do when it does not start, or stops. */
+  readonly fix: string;
+  /** What to do when it sends only silence. */
+  readonly silenceFix: string;
+}
+
+const MAC_MICROPHONE_FIX =
   'Allow your terminal app in System Settings > Privacy & Security > Microphone, then restart beni-voice.';
 
-/** The audio tools each output target needs: the robot plays Beni's voice itself. */
-const AUDIO_TOOLS: Readonly<
-  Record<OutputTarget['kind'], { readonly tools: readonly string[]; readonly hint: string }>
-> = {
+const ROBOT_MICROPHONE_FIX =
+  'Check that nebi-cockpit is running and that the robot is connected from its page. ' +
+  `${SETUP_WIFI_HINT}.`;
+
+/** How each microphone is called, and what the presenter does when it does not work. */
+const MICROPHONES: Readonly<Record<MicrophoneInput, MicrophoneWords>> = {
+  mac: {
+    name: 'The microphone',
+    fix: MAC_MICROPHONE_FIX,
+    silenceFix: `${MAC_MICROPHONE_FIX} If it is allowed, check the input device and its level in System Settings > Sound.`,
+  },
+  robot: {
+    name: "The robot's microphone",
+    fix: ROBOT_MICROPHONE_FIX,
+    silenceFix: ROBOT_MICROPHONE_FIX,
+  },
+};
+
+/** The audio tools that beni-voice needs, and how to install them. */
+export interface AudioTools {
+  readonly tools: readonly string[];
+  readonly hint: string;
+}
+
+/**
+ * The audio tools that each output needs when Beni listens through the Mac's microphone, which
+ * ffmpeg records: the robot plays Beni's voice itself, so only the Mac's output needs ffplay.
+ */
+const AUDIO_TOOLS: Readonly<Record<OutputSettings['kind'], AudioTools>> = {
   mac: {
     tools: ['ffmpeg', 'ffplay'],
     hint: 'beni-voice records and plays audio with ffmpeg and ffplay. Install them with: brew install ffmpeg',
@@ -43,21 +84,34 @@ const AUDIO_TOOLS: Readonly<
 };
 
 /**
+ * The audio tools that the settings need: ffplay plays Beni's voice on the Mac, and ffmpeg records
+ * the Mac's microphone. The robot plays Beni's voice itself, and its microphone is read through
+ * nebi-cockpit, so Beni needs neither when it listens through it.
+ */
+export function findAudioTools(output: OutputSettings): AudioTools {
+  if (listensThroughTheRobot(output)) {
+    return { tools: [], hint: '' };
+  }
+  return AUDIO_TOOLS[output.kind];
+}
+
+/**
  * What beni-voice says that it checks as it starts, such as "Checking ffmpeg, the voices and the
  * microphone…". The display names are those of the active sources: a source that is off is not
- * named.
+ * named. ffmpeg is named only where it is checked, which is not where Beni listens through the
+ * robot.
  */
 export function describeStartupChecks(
   displayNames: readonly string[],
-  outputKind: OutputTarget['kind'],
+  output: OutputSettings,
 ): string {
   const checks = [
-    'ffmpeg',
+    ...(findAudioTools(output).tools.includes('ffmpeg') ? ['ffmpeg'] : []),
     'the voices',
     'the transcription service',
     'the language model',
     ...displayNames,
-    ...(outputKind === 'robot' ? ['nebi-cockpit'] : []),
+    ...(output.kind === 'robot' ? ['nebi-cockpit'] : []),
     'the microphone',
   ];
   return `Checking ${joinInEnglish(checks)}…`;
@@ -191,7 +245,7 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
   const { config, recorder, output, languageModel, signal } = dependencies;
   const problems: string[] = [];
 
-  const { tools, hint } = AUDIO_TOOLS[output.kind];
+  const { tools, hint } = findAudioTools(config.output);
   const audioTools = await Promise.all(
     tools.map((tool) => runProcess(tool, ['-version'], { signal })),
   );
@@ -231,7 +285,10 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
   }
 
   if (hasAudioTools) {
-    const microphone = await findMicrophoneProblem(recorder);
+    const microphone = await findMicrophoneProblem(
+      recorder,
+      listensThroughTheRobot(config.output) ? 'robot' : 'mac',
+    );
     if (microphone !== null) {
       problems.push(microphone);
     }
@@ -264,28 +321,32 @@ async function findLanguageModelProblem(
 }
 
 /**
- * Records half a second and drops it. Digital silence means the presenter cannot be heard: a muted
- * input sends it, and so, presumably, does macOS to a terminal without microphone permission
- * (not checked: the Mac this was built on had the permission).
+ * Records half a second, or the probe's time, and drops it. Digital silence means the presenter
+ * cannot be heard: a muted input sends it, and so, presumably, does macOS to a terminal without
+ * microphone permission (not checked: the Mac this was built on had the permission). What the
+ * presenter is told to do depends on whose microphone it is: the Mac's has its settings, and the
+ * robot's has nebi-cockpit.
  */
-async function findMicrophoneProblem(recorder: Recorder): Promise<string | null> {
+export async function findMicrophoneProblem(
+  recorder: Recorder,
+  input: MicrophoneInput,
+  probeMs = MICROPHONE_PROBE_MS,
+): Promise<string | null> {
+  const { name, fix, silenceFix } = MICROPHONES[input];
   const frames: AudioFrame[] = [];
   const started = await recorder.start((frame) => {
     frames.push(frame);
   });
   if (!started.ok) {
-    return `The microphone did not start: ${started.error}. ${MICROPHONE_PERMISSION_HINT}`;
+    return `${name} did not start: ${started.error}. ${fix}`;
   }
-  await sleep(MICROPHONE_PROBE_MS);
+  await sleep(probeMs);
   const stopped = await started.recording.stop();
   if (!stopped.ok) {
-    return `The microphone stopped unexpectedly: ${stopped.error}. ${MICROPHONE_PERMISSION_HINT}`;
+    return `${name} stopped unexpectedly: ${stopped.error}. ${fix}`;
   }
   if (isDigitalSilence(frames)) {
-    return (
-      `The microphone sends only silence. ${MICROPHONE_PERMISSION_HINT} ` +
-      'If it is allowed, check the input device and its level in System Settings > Sound.'
-    );
+    return `${name} sends only silence. ${silenceFix}`;
   }
   return null;
 }

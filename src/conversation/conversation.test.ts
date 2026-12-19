@@ -168,6 +168,8 @@ interface Script {
    * wake word, are those of Beni without follow-ups.
    */
   readonly followUps?: boolean;
+  /** Whether Beni listens through the robot's microphone, which hears Beni's voice; off by default. */
+  readonly listensThroughTheRobot?: boolean;
   /** How the scripted voice detector goes wrong; by default it hears every frame at once. */
   readonly voiceDetection?: {
     /** The first question's verdicts wait for this promise. */
@@ -1054,6 +1056,7 @@ function setUp(script: Script = {}): Beni {
       sources: findActiveSources(servers),
       question: script.question ?? { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
       followUps: script.followUps ?? false,
+      listensThroughTheRobot: script.listensThroughTheRobot ?? false,
     },
   );
   return { ...beni, conversation };
@@ -6272,6 +6275,44 @@ describe("Beni's own voice saying its name", () => {
       output: 'robot',
       wakeWord: {},
       chatReplies: [{ ok: true, text: NAMING_ANSWER }],
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    beni.clock.advance(NAME_MARGIN_MS - 1);
+    beni.hear(PHRASE_END);
+    await settle();
+    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    beni.clock.advance(1);
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(justBeforeTheMargin).toBe('waiting');
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+  });
+
+  it("does not cancel the robot's speech for a wake phrase that the robot's own microphone hears, whatever Beni says, as it hears Beni's voice too", async () => {
+    const beni = setUp({
+      output: 'robot',
+      listensThroughTheRobot: true,
+      wakeWord: {},
+      chatReplies: [{ ok: true, text: 'Il était une fois un robot.' }],
+      robot: { hearsTheWakePhraseWhileSaying: 'Il était une fois un robot.' },
+    });
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    expect(beni.timeline).not.toContain('cancelSpeech');
+    expect(phasesOf(beni).at(-1)).toBe('waiting');
+  });
+
+  it("hears the robot's own microphone again a second after the robot has spoken", async () => {
+    const beni = setUp({
+      output: 'robot',
+      listensThroughTheRobot: true,
+      wakeWord: {},
+      chatReplies: [{ ok: true, text: 'Il était une fois un robot.' }],
     });
     await wakeBeniAndAsk(beni);
     await beni.conversation.waitUntilTheTurnEnds();

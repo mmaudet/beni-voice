@@ -2,9 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import type { RunningToolServer } from './adapters/mcp-tool-server.ts';
 import type { SourceFailure, SourceServers } from './adapters/source-servers.ts';
-import type { ToolDescription, ToolResult } from './conversation/ports.ts';
+import type { AudioFrame } from './audio/frames.ts';
+import type { OutputSettings } from './config.ts';
+import type { Recorder, ToolDescription, ToolResult } from './conversation/ports.ts';
 import { type Source, SOURCES } from './conversation/sources.ts';
-import { describeStartupChecks, fetchInboxLookup, findSourceWarnings } from './startup.ts';
+import {
+  describeStartupChecks,
+  fetchInboxLookup,
+  findAudioTools,
+  findMicrophoneProblem,
+  findSourceWarnings,
+} from './startup.ts';
 
 describe('what the startup says that it checks', () => {
   it('names the services of every active source, then the microphone', () => {
@@ -34,18 +42,182 @@ describe('what the startup says that it checks', () => {
     );
   });
 
-  it('names nebi-cockpit, before the microphone, for the robot', () => {
-    const line = describeStartupChecks(['Twake Calendar'], 'robot');
+  it("names nebi-cockpit, before the microphone, for the robot with the Mac's microphone", () => {
+    const line = describeStartupChecks(['Twake Calendar'], ROBOT_WITH_THE_MACS_MICROPHONE);
 
     expect(line).toBe(
       'Checking ffmpeg, the voices, the transcription service, the language model, ' +
         'Twake Calendar, nebi-cockpit and the microphone…',
     );
   });
+
+  it('names no ffmpeg when Beni listens through the robot, which checks none', () => {
+    const line = describeStartupChecks(['Twake Calendar'], ROBOT_WITH_ITS_MICROPHONE);
+
+    expect(line).toBe(
+      'Checking the voices, the transcription service, the language model, ' +
+        'Twake Calendar, nebi-cockpit and the microphone…',
+    );
+  });
 });
 
-/** The Mac's output, which needs no robot. */
-const MAC = 'mac';
+/** The Mac's output, which needs no robot, and so listens through the Mac's microphone. */
+const MAC: OutputSettings = { kind: 'mac' };
+
+/** The robot's output, with the Mac's microphone that the presenter chose with input mac. */
+const ROBOT_WITH_THE_MACS_MICROPHONE: OutputSettings = {
+  kind: 'robot',
+  cockpitUrl: 'http://127.0.0.1:8000/',
+  input: 'mac',
+};
+
+/** The robot's output, with its own microphone, which is its default. */
+const ROBOT_WITH_ITS_MICROPHONE: OutputSettings = {
+  kind: 'robot',
+  cockpitUrl: 'http://127.0.0.1:8000/',
+  input: 'robot',
+};
+
+describe('the audio tools that the startup requires', () => {
+  it.each([
+    { what: "the Mac's output and microphone", output: MAC, tools: ['ffmpeg', 'ffplay'] },
+    {
+      what: "the robot's output and the Mac's microphone",
+      output: ROBOT_WITH_THE_MACS_MICROPHONE,
+      tools: ['ffmpeg'],
+    },
+    { what: "the robot's output and microphone", output: ROBOT_WITH_ITS_MICROPHONE, tools: [] },
+  ])('are $tools for $what', ({ output, tools }) => {
+    expect(findAudioTools(output).tools).toEqual(tools);
+  });
+
+  it('say how to install ffmpeg wherever the Mac records', () => {
+    expect(findAudioTools(MAC).hint).toContain('brew install ffmpeg');
+    expect(findAudioTools(ROBOT_WITH_THE_MACS_MICROPHONE).hint).toContain('brew install ffmpeg');
+  });
+});
+
+/** A recorder that gives the frames, then stops as the outcome says, or that cannot start. */
+function makeRecorder(
+  outcome:
+    | { readonly startError: string }
+    | { readonly frames: readonly AudioFrame[]; readonly stopError?: string },
+): Recorder {
+  return {
+    start: (onFrame) => {
+      if ('startError' in outcome) {
+        return Promise.resolve({ ok: false, error: outcome.startError });
+      }
+      for (const frame of outcome.frames) {
+        onFrame(frame);
+      }
+      return Promise.resolve({
+        ok: true,
+        recording: {
+          stop: () =>
+            Promise.resolve(
+              outcome.stopError === undefined
+                ? { ok: true }
+                : { ok: false, error: outcome.stopError },
+            ),
+          discard: () => Promise.resolve(),
+        },
+      });
+    },
+  };
+}
+
+/** What the microphone picks up in the room: frames that are not digital silence. */
+const SOUND: readonly AudioFrame[] = [new Int16Array(512).fill(40)];
+
+/** What a muted input sends. */
+const DIGITAL_SILENCE: readonly AudioFrame[] = [new Int16Array(512)];
+
+/** The checks do not wait to hear anything in these tests, as the recorders give all at once. */
+const NO_PROBE_MS = 0;
+
+describe("what the startup finds of the Mac's microphone", () => {
+  it('says which settings of macOS to look at when it does not start', async () => {
+    const recorder = makeRecorder({ startError: 'ffmpeg exited with code 1' });
+
+    const problem = await findMicrophoneProblem(recorder, 'mac', NO_PROBE_MS);
+
+    expect(problem).toBe(
+      'The microphone did not start: ffmpeg exited with code 1. Allow your terminal app in ' +
+        'System Settings > Privacy & Security > Microphone, then restart beni-voice.',
+    );
+  });
+
+  it('says which settings of macOS to look at when it sends only silence', async () => {
+    const recorder = makeRecorder({ frames: DIGITAL_SILENCE });
+
+    const problem = await findMicrophoneProblem(recorder, 'mac', NO_PROBE_MS);
+
+    expect(problem).toBe(
+      'The microphone sends only silence. Allow your terminal app in System Settings > ' +
+        'Privacy & Security > Microphone, then restart beni-voice. If it is allowed, check the ' +
+        'input device and its level in System Settings > Sound.',
+    );
+  });
+
+  it('finds nothing wrong with one that hears sound', async () => {
+    const recorder = makeRecorder({ frames: SOUND });
+
+    expect(await findMicrophoneProblem(recorder, 'mac', NO_PROBE_MS)).toBeNull();
+  });
+});
+
+describe("what the startup finds of the robot's microphone", () => {
+  /** What the presenter does for the robot: nebi-cockpit, its page, and the Wi-Fi after a power-off. */
+  const WHAT_TO_DO_FOR_THE_ROBOT =
+    'Check that nebi-cockpit is running and that the robot is connected from its page. After the ' +
+    'robot was switched off, put it back on the Wi-Fi with: ' +
+    'uv run --locked --project robot nebi setup-wifi.';
+
+  it('says what to do for the robot, not for macOS, when it does not start', async () => {
+    const recorder = makeRecorder({
+      startError: "the robot's microphone gave no audio within 5 s",
+    });
+
+    const problem = await findMicrophoneProblem(recorder, 'robot', NO_PROBE_MS);
+
+    expect(problem).toBe(
+      "The robot's microphone did not start: the robot's microphone gave no audio within 5 s. " +
+        WHAT_TO_DO_FOR_THE_ROBOT,
+    );
+    expect(problem).not.toContain('System Settings');
+  });
+
+  it('says what to do for the robot, not for macOS, when it stops as it is tried', async () => {
+    const recorder = makeRecorder({
+      frames: SOUND,
+      stopError: "the capture stopped: nebi-cockpit's intercom closed",
+    });
+
+    const problem = await findMicrophoneProblem(recorder, 'robot', NO_PROBE_MS);
+
+    expect(problem).toBe(
+      "The robot's microphone stopped unexpectedly: the capture stopped: nebi-cockpit's " +
+        `intercom closed. ${WHAT_TO_DO_FOR_THE_ROBOT}`,
+    );
+    expect(problem).not.toContain('System Settings');
+  });
+
+  it('says what to do for the robot, not for macOS, when it sends only silence', async () => {
+    const recorder = makeRecorder({ frames: DIGITAL_SILENCE });
+
+    const problem = await findMicrophoneProblem(recorder, 'robot', NO_PROBE_MS);
+
+    expect(problem).toBe(`The robot's microphone sends only silence. ${WHAT_TO_DO_FOR_THE_ROBOT}`);
+    expect(problem).not.toContain('System Settings');
+  });
+
+  it('finds nothing wrong with one that hears sound', async () => {
+    const recorder = makeRecorder({ frames: SOUND });
+
+    expect(await findMicrophoneProblem(recorder, 'robot', NO_PROBE_MS)).toBeNull();
+  });
+});
 
 /** What is wrong with a server that started: allowed tools that it lacks or may write with. */
 interface ServerFaults {

@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { makeNebiBody } from '../adapters/nebi-body.ts';
+import { makeNebiIntercom } from '../adapters/nebi-intercom.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
@@ -851,6 +852,7 @@ function makeRobotConversation(session: RobotSession, ports: RobotConversationPo
     signal,
     logger: logs.logger,
     clock: SYSTEM_CLOCK,
+    intercom: makeNebiIntercom({ url: cockpitProxy.url, signal, clock: SYSTEM_CLOCK }),
     renderSpeech: async (text) => {
       const speech = await conversation.renderSpeech(text);
       rendered.push({ text, frameCount: speech.ok ? countIntercomFrames(speech.wav) : 0 });
@@ -1024,9 +1026,12 @@ function getReceivedAt(request: RecordedRequest | undefined): number {
   return request.receivedAt;
 }
 
-/** beni-voice as a command, speaking through the robot that the nebi-cockpit at the URL drives. */
+/**
+ * beni-voice as a command, speaking through the robot that the nebi-cockpit at the URL drives, and
+ * listening through the Mac's microphone, as these tests are about the robot's output.
+ */
 function startBeniVoiceOnTheRobot(url: string): BeniVoiceProcess {
-  return new BeniVoiceProcess({ BENI_OUTPUT: 'robot', BENI_COCKPIT_URL: url });
+  return new BeniVoiceProcess({ BENI_OUTPUT: 'robot', BENI_COCKPIT_URL: url, BENI_INPUT: 'mac' });
 }
 
 /**
