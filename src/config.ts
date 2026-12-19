@@ -21,6 +21,11 @@ type OutputKind = OutputTarget['kind'];
 
 const OUTPUT_KINDS = ['mac', 'robot'] as const satisfies readonly OutputKind[];
 
+const INPUTS = ['robot', 'mac'] as const;
+
+/** Which microphone Beni listens through: the robot's, or the Mac's. */
+export type MicrophoneInput = (typeof INPUTS)[number];
+
 /** Where Beni speaks, with what the robot needs. */
 export type OutputSettings =
   | { readonly kind: 'mac' }
@@ -28,7 +33,17 @@ export type OutputSettings =
       readonly kind: 'robot';
       /** Base URL of nebi-cockpit's HTTP API, which drives the robot. */
       readonly cockpitUrl: string;
+      /** The microphone that Beni listens through: the robot's by default, or the Mac's. */
+      readonly input: MicrophoneInput;
     };
+
+/**
+ * Whether Beni listens through the robot's microphone: with the robot's output, unless its input is
+ * the Mac's. The Mac's output has no robot to listen through.
+ */
+export function listensThroughTheRobot(output: OutputSettings): boolean {
+  return output.kind === 'robot' && output.input === 'robot';
+}
 
 /** The OpenAI-compatible chat model that answers; its API key is in the macOS Keychain. */
 export interface LlmSettings {
@@ -132,7 +147,7 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_QUESTION_SILENCE_MS,
  * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_HANDS_FREE, BENI_FOLLOW_UPS,
- * BENI_OUTPUT, BENI_COCKPIT_URL and BENI_LOG_LEVEL.
+ * BENI_OUTPUT, BENI_INPUT, BENI_COCKPIT_URL and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -238,6 +253,7 @@ export function makeConversationSettings(
     sources,
     question: config.question,
     followUps: config.followUps,
+    listensThroughTheRobot: listensThroughTheRobot(config.output),
   };
 }
 
@@ -447,8 +463,16 @@ function parseOutput(
   if (!kind.ok) {
     return { ok: false, errors: [kind.error] };
   }
+  // The robot's microphone by default with the robot, and only with it.
+  const inputSetting = setting('BENI_INPUT', 'input', file.input ?? kind.value);
+  const input = parseChoice(inputSetting, INPUTS);
+  if (!input.ok) {
+    return { ok: false, errors: [input.error] };
+  }
   if (kind.value === 'mac') {
-    return { ok: true, value: { kind: 'mac' } };
+    return input.value === 'mac'
+      ? { ok: true, value: { kind: 'mac' } }
+      : { ok: false, errors: [makeRejection(inputSetting, '"mac" with the Mac\'s output').error] };
   }
   const robot = isRecord(file.robot) ? file.robot : {};
   const cockpitUrl = parseHttpUrl(
@@ -457,7 +481,7 @@ function parseOutput(
   if (!cockpitUrl.ok) {
     return { ok: false, errors: [cockpitUrl.error] };
   }
-  return { ok: true, value: { kind: 'robot', cockpitUrl: cockpitUrl.value } };
+  return { ok: true, value: { kind: 'robot', cockpitUrl: cockpitUrl.value, input: input.value } };
 }
 
 /** A setting that is on or off, as the file and the environment both write it: "on" or "off". */

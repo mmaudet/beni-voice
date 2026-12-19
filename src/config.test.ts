@@ -4,7 +4,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { fetchConfig, makeBrainSettings, makeConversationSettings } from './config.ts';
+import {
+  fetchConfig,
+  listensThroughTheRobot,
+  makeBrainSettings,
+  makeConversationSettings,
+  type OutputSettings,
+} from './config.ts';
 
 const SHIPPED_CONFIG = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 
@@ -665,7 +671,26 @@ describe("the conversation's settings", () => {
       sources: ['mail'],
       question: { silenceMs: 600, noSpeechMs: 3000, limitMs: 20_000 },
       followUps: false,
+      listensThroughTheRobot: false,
     });
+  });
+
+  it("listen through the robot only with the robot's output and its microphone as the input", async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
+    });
+
+    const robotInput = await fetchConfig(path, {});
+    const macInput = await fetchConfig(path, { BENI_INPUT: 'mac' });
+
+    expect(
+      robotInput.ok && makeConversationSettings(robotInput.config).listensThroughTheRobot,
+    ).toBe(true);
+    expect(macInput.ok && makeConversationSettings(macInput.config).listensThroughTheRobot).toBe(
+      false,
+    );
   });
 
   it('can be for another session language than the config, as the tests need', async () => {
@@ -727,7 +752,62 @@ describe('the output target setting', () => {
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'robot',
     });
+  });
+
+  it("listens through the robot's microphone by default with the robot output, and through the Mac's with input mac", async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
+    });
+
+    const byDefault = await fetchConfig(path, {});
+    const onTheMac = await fetchConfig(path, { BENI_INPUT: 'mac' });
+
+    expect(byDefault.ok && byDefault.config.output).toEqual({
+      kind: 'robot',
+      cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'robot',
+    });
+    expect(onTheMac.ok && onTheMac.config.output).toEqual({
+      kind: 'robot',
+      cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'mac',
+    });
+  });
+
+  it("refuses the robot's microphone with the Mac's output, and an input that it does not know", async () => {
+    const robotInput = writeConfigFile({ ...BASE_FILE, output: 'mac', input: 'robot' });
+    const unknownInput = writeConfigFile({ ...BASE_FILE, output: 'mac', input: 'headset' });
+
+    expect(await fetchConfig(robotInput, {})).toEqual({
+      ok: false,
+      errors: [
+        '"input" in beni-voice.config.json must be "mac" with the Mac\'s output, not "robot"',
+      ],
+    });
+    expect(await fetchConfig(unknownInput, {})).toEqual({
+      ok: false,
+      errors: ['"input" in beni-voice.config.json must be "robot" or "mac", not "headset"'],
+    });
+  });
+
+  it.each<{ what: string; output: OutputSettings; listens: boolean }>([
+    { what: "the Mac's output", output: { kind: 'mac' }, listens: false },
+    {
+      what: "the robot's output and the Mac's microphone",
+      output: { kind: 'robot', cockpitUrl: 'http://127.0.0.1:8000/', input: 'mac' },
+      listens: false,
+    },
+    {
+      what: "the robot's output and its own microphone",
+      output: { kind: 'robot', cockpitUrl: 'http://127.0.0.1:8000/', input: 'robot' },
+      listens: true,
+    },
+  ])('says whether Beni listens through the robot with $what', ({ output, listens }) => {
+    expect(listensThroughTheRobot(output)).toBe(listens);
   });
 
   it('is overridden by the environment', async () => {
@@ -745,6 +825,7 @@ describe('the output target setting', () => {
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:9000/',
+      input: 'robot',
     });
   });
 
@@ -760,6 +841,7 @@ describe('the output target setting', () => {
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'robot',
     });
   });
 

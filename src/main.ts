@@ -18,7 +18,8 @@ import {
   startLivekitWakeWordDetector,
   WAKE_WORD_MODEL_PATH,
 } from './adapters/livekit-wake-word.ts';
-import { makeNebiBody } from './adapters/nebi-body.ts';
+import { makeNebiBody, SETUP_WIFI_HINT } from './adapters/nebi-body.ts';
+import { type IntercomSession, makeNebiIntercom } from './adapters/nebi-intercom.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
 import {
   fetchPhononProblem,
@@ -26,6 +27,7 @@ import {
   type PhononProblemKind,
   type PhononVoiceOptions,
 } from './adapters/phonon-voice.ts';
+import { makeRobotRecorder } from './adapters/robot-recorder.ts';
 import { makeSayVoice } from './adapters/say-voice.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
@@ -37,6 +39,7 @@ import { type Key, readKeys } from './adapters/terminal-keys.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
 import {
   fetchConfig,
+  listensThroughTheRobot,
   makeBrainSettings,
   makeConversationSettings,
   type OutputSettings,
@@ -49,6 +52,7 @@ import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type {
   Logger,
   OutputTarget,
+  Recorder,
   Synthesis,
   VoiceProvider,
   WakeWordDetector,
@@ -168,7 +172,7 @@ async function main(): Promise<number> {
   const sources = selectSources(config.sources);
   const checks = describeStartupChecks(
     sources.map(({ displayName }) => displayName),
-    config.output.kind,
+    config.output,
   );
   process.stdout.write(`${checks}\n`);
   // The model is offered the tools of each active source as its server lists them when it starts.
@@ -183,17 +187,24 @@ async function main(): Promise<number> {
   // The brain's persona gives the model the inbox's id, so the id is looked up before the brain is
   // built. Beni starts without it when the lookup fails, and the warning comes with the others.
   const inboxLookup = await fetchInboxLookup(sourceServers);
-  const recorder = makeFfmpegRecorder({
-    signal: session.signal,
-    startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
-    logger,
-  });
+  // The robot's intercom, which Beni's voice shares with the robot's microphone when Beni listens
+  // through it: one session for the run, which the Mac's output has none of.
+  const intercom =
+    config.output.kind === 'robot'
+      ? makeNebiIntercom({
+          url: config.output.cockpitUrl,
+          signal: session.signal,
+          clock: SYSTEM_CLOCK,
+        })
+      : null;
+  const recorder = makeRecorder(config.output, { signal: session.signal, logger, intercom });
   // The robot's body renders what Beni says through the conversation, which is built with the
   // output, so the body asks the conversation only once Beni speaks, when it exists.
   const output = makeOutputTarget(config.output, {
     signal: session.signal,
     logger,
     renderSpeech: (text) => conversation.renderSpeech(text),
+    intercom,
   });
   const display = makeTerminalDisplay(process.stdout);
   const conversation = new Conversation(
@@ -349,14 +360,19 @@ interface OutputDependencies {
   readonly logger: Logger;
   /** Renders what Beni says with the voice chain, for the robot's body. */
   readonly renderSpeech: (text: string) => Promise<Synthesis>;
+  /** The robot's intercom, which the robot's output has and the Mac's has not. */
+  readonly intercom: IntercomSession | null;
 }
 
 function makeOutputTarget(
   settings: OutputSettings,
-  { signal, logger, renderSpeech }: OutputDependencies,
+  { signal, logger, renderSpeech, intercom }: OutputDependencies,
 ): OutputTarget {
   if (settings.kind === 'mac') {
     return { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
+  }
+  if (intercom === null) {
+    throw new Error("the robot's output needs the robot's intercom");
   }
   const body = makeNebiBody({
     url: settings.cockpitUrl,
@@ -364,8 +380,31 @@ function makeOutputTarget(
     logger,
     renderSpeech,
     clock: SYSTEM_CLOCK,
+    intercom,
   });
   return { kind: 'robot', body };
+}
+
+/**
+ * The recorder of the microphone that Beni listens through: the robot's, through its intercom, with
+ * the robot's output unless the input is the Mac's, and else the Mac's, through ffmpeg. It tells the
+ * presenter when the robot's microphone is gone, and when it is back.
+ */
+function makeRecorder(
+  settings: OutputSettings,
+  { signal, logger, intercom }: Pick<OutputDependencies, 'signal' | 'logger' | 'intercom'>,
+): Recorder {
+  if (intercom !== null && listensThroughTheRobot(settings)) {
+    return makeRobotRecorder({
+      intercom,
+      clock: SYSTEM_CLOCK,
+      startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
+      onPresence: (present) => {
+        reportRobotPresence(present, logger);
+      },
+    });
+  }
+  return makeFfmpegRecorder({ signal, startTimeoutMs: MICROPHONE_START_TIMEOUT_MS, logger });
 }
 
 /**
@@ -378,6 +417,22 @@ function warnAboutSources(warnings: readonly StartupWarning[], logger: Logger): 
     process.stderr.write(`${warning.line}\n`);
     logger.warn(warning.event, warning.fields);
   }
+}
+
+/**
+ * Says in the terminal that the robot's microphone is gone, with what brings it back, or that it is
+ * back, and logs it. Hands-free listening goes on meanwhile, as nebi-cockpit reconnects the robot.
+ */
+function reportRobotPresence(present: boolean, logger: Logger): void {
+  if (present) {
+    process.stdout.write("The robot's microphone is back.\n");
+    logger.info('robot_microphone_back', {});
+    return;
+  }
+  process.stdout.write(
+    `The robot's microphone is gone: Beni hears nothing until it is back. ${SETUP_WIFI_HINT}\n`,
+  );
+  logger.warn('robot_microphone_gone', {});
 }
 
 function describeOutput(settings: OutputSettings): string {

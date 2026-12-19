@@ -11,8 +11,7 @@ import type {
 import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 import { isRecord } from '../json.ts';
 import { makeLedGate, type ModeReading } from './led-gate.ts';
-import { type ConnectIntercom, connectWebSocket } from './intercom-socket.ts';
-import { makeIntercomSession } from './nebi-intercom.ts';
+import type { IntercomSession } from './nebi-intercom.ts';
 
 // nebi-cockpit answers a command at once, from the robot link it holds.
 const COMMAND_TIMEOUT_MS = 2_000;
@@ -52,20 +51,26 @@ export interface NebiBodyOptions {
   readonly renderSpeech: (text: string) => Promise<Synthesis>;
   /** Paces Beni's audio to the robot, and times how long the intercom stays open. */
   readonly clock: Clock;
-  /** Connects to nebi-cockpit's intercom: with Node's own WebSocket client if unset. */
-  readonly connect?: ConnectIntercom | undefined;
+  /**
+   * The robot's intercom, which Beni's voice shares with the robot's microphone, so that it is made
+   * once, by makeNebiIntercom, and given to everything that needs it.
+   */
+  readonly intercom: IntercomSession;
 }
 
 /** A request to nebi-cockpit: a GET, or a POST of a JSON payload. */
 type CockpitRequest =
   { readonly method: 'GET' } | { readonly method: 'POST'; readonly payload: object };
 
+/** What the presenter does once the robot was switched off, which takes it off the home Wi-Fi. */
+export const SETUP_WIFI_HINT =
+  'After the robot was switched off, put it back on the Wi-Fi with: uv run --locked --project robot nebi setup-wifi';
+
 /** What the presenter does when nebi-cockpit, or the robot behind it, is not ready. */
 const WHAT_TO_DO =
   'Start nebi-cockpit with: scripts/robot-cockpit.sh start, which runs its simulator, or ' +
   'BENI_COCKPIT_SIM=off scripts/robot-cockpit.sh start for the real robot, which you then ' +
-  "connect from the cockpit's page. After the robot was switched off, put it back on the Wi-Fi " +
-  'with: uv run --locked --project robot nebi setup-wifi (see Robot output in the README).';
+  `connect from the cockpit's page. ${SETUP_WIFI_HINT} (see Robot output in the README).`;
 
 /**
  * The robot's body through nebi-cockpit. Its LEDs go through /api/eyes/color and
@@ -126,12 +131,7 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     resumeCheckMs: options.resumeCheckMs,
   });
 
-  const intercom = makeIntercomSession({
-    url: makeIntercomUrl(options.url),
-    connect: options.connect ?? connectWebSocket,
-    clock: options.clock,
-    signal: options.signal,
-  });
+  const { intercom } = options;
 
   const turnLedsOff = (): Promise<BodyCommandResult> =>
     ledGate.change('off', () =>
@@ -176,13 +176,6 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
       return { ok: true };
     },
   };
-}
-
-/** nebi-cockpit's intercom, beside its HTTP API: ws for http, wss for https. */
-function makeIntercomUrl(base: string): string {
-  const url = makeServiceUrl(base, 'ws/intercom');
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-  return url.href;
 }
 
 /** The body's mode from nebi's telemetry: faulted when it has an alert, paused when it is locked. */

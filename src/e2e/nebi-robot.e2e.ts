@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { makeNebiBody } from '../adapters/nebi-body.ts';
+import { makeNebiIntercom } from '../adapters/nebi-intercom.ts';
 import { makePhononVoice } from '../adapters/phonon-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { waitUntil } from '../adapters/wait-until.ts';
@@ -72,11 +73,13 @@ function makeBody(options: {
   const log = (event: string, fields: LogFields = {}): void => {
     logs.push({ event, fields });
   };
+  const url = options.url ?? cockpit.url;
   return makeNebiBody({
-    url: options.url ?? cockpit.url,
+    url,
     signal: options.session.signal,
     logger: { info: log, warn: log, error: log },
     clock: SYSTEM_CLOCK,
+    intercom: makeNebiIntercom({ url, signal: options.session.signal, clock: SYSTEM_CLOCK }),
     renderSpeech:
       options.render ?? (() => Promise.resolve({ ok: false, error: 'no voice in this test' })),
   });

@@ -767,7 +767,14 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
     voices: [voice],
     speaker,
     // The echo brain says the question back, so it has no use for the history, and reads nothing.
-    settings: { language: 'fr', historyExchanges: 0, sources: [], question, followUps: false },
+    settings: {
+      language: 'fr',
+      historyExchanges: 0,
+      sources: [],
+      question,
+      followUps: false,
+      listensThroughTheRobot: false,
+    },
   });
   await conversation.pushToTalk();
   await sleep(SPEAKING_MS);
