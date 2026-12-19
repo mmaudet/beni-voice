@@ -26,10 +26,14 @@ export type OutputSettings =
   | { readonly kind: 'mac' }
   | {
       readonly kind: 'robot';
-      /** Base URL of the oh-my-beni daemon's HTTP API. */
+      /** Which robot backend drives the robot: nebi-cockpit, or the oh-my-beni daemon. */
+      readonly backend: 'nebi' | 'daemon';
+      /** Base URL of the oh-my-beni daemon's HTTP API, for the daemon backend. */
       readonly daemonUrl: string;
       /** The port, on 127.0.0.1, of beni-voice's TTS endpoint, where the daemon fetches audio. */
       readonly ttsPort: number;
+      /** Base URL of nebi-cockpit's HTTP API, for the nebi backend. */
+      readonly cockpitUrl: string;
     };
 
 /** The OpenAI-compatible chat model that answers; its API key is in the macOS Keychain. */
@@ -453,15 +457,47 @@ function parseOutput(
     return { ok: true, value: { kind: 'mac' } };
   }
   const robot = isRecord(file.robot) ? file.robot : {};
+  const backend = parseBackend(setting('BENI_ROBOT_BACKEND', 'robot.backend', robot.backend));
   const daemonUrl = parseHttpUrl(setting('BENI_DAEMON_URL', 'robot.daemonUrl', robot.daemonUrl));
   const ttsPort = parsePort(setting('BENI_TTS_PORT', 'robot.ttsPort', robot.ttsPort));
-  if (!daemonUrl.ok || !ttsPort.ok) {
-    return { ok: false, errors: [...listRejection(daemonUrl), ...listRejection(ttsPort)] };
+  const cockpitUrl = parseHttpUrl(
+    setting('BENI_COCKPIT_URL', 'robot.cockpitUrl', robot.cockpitUrl),
+  );
+  if (!backend.ok || !daemonUrl.ok || !ttsPort.ok || !cockpitUrl.ok) {
+    return {
+      ok: false,
+      errors: [
+        ...listRejection(backend),
+        ...listRejection(daemonUrl),
+        ...listRejection(ttsPort),
+        ...listRejection(cockpitUrl),
+      ],
+    };
   }
   return {
     ok: true,
-    value: { kind: 'robot', daemonUrl: daemonUrl.value, ttsPort: ttsPort.value },
+    value: {
+      kind: 'robot',
+      backend: backend.value,
+      daemonUrl: daemonUrl.value,
+      ttsPort: ttsPort.value,
+      cockpitUrl: cockpitUrl.value,
+    },
   };
+}
+
+const ROBOT_BACKENDS = ['nebi', 'daemon'] as const;
+
+/** Which robot backend drives the robot: nebi-cockpit, or the oh-my-beni daemon. */
+function parseBackend(setting: Setting): Parsed<'nebi' | 'daemon'> {
+  const backend = ROBOT_BACKENDS.find((candidate) => candidate === setting.value) ?? null;
+  if (backend === null) {
+    return makeRejection(
+      setting,
+      ROBOT_BACKENDS.map((choice) => JSON.stringify(choice)).join(' or '),
+    );
+  }
+  return { ok: true, value: backend };
 }
 
 /** A setting that is on or off, as the file and the environment both write it: "on" or "off". */

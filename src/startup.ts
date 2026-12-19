@@ -178,6 +178,14 @@ function makeInboxNotFound(reason: string): InboxLookup {
   };
 }
 
+/** How the presenter starts each robot backend, for when it does not answer at startup. */
+const ROBOT_BACKEND_STARTS: Readonly<Record<'nebi' | 'daemon', string>> = {
+  nebi:
+    'Start nebi-cockpit with: scripts/robot-cockpit.sh start, then, for the real robot, connect ' +
+    "it from the cockpit's page (see Robot output in the README)",
+  daemon: 'Start the mock daemon with: scripts/robot-daemon.sh start',
+};
+
 export interface StartupDependencies {
   readonly config: Config;
   readonly recorder: Recorder;
@@ -223,13 +231,14 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
   }
 
   // Beni is idle at startup, so its LEDs are off, unless the robot is paused or faulted; this also
-  // tells whether the daemon is ready.
+  // tells whether the robot backend is ready.
   if (output.kind === 'robot') {
     const lights = await output.body.turnLedsOff();
     if (!lights.ok) {
+      const backend = config.output.kind === 'robot' ? config.output.backend : 'nebi';
       problems.push(
         `The robot is not ready, as its LEDs could not be turned off: ${lights.error}. ` +
-          'Start the mock daemon with: scripts/robot-daemon.sh start',
+          ROBOT_BACKEND_STARTS[backend],
       );
     }
   }

@@ -719,15 +719,22 @@ describe('the output target setting', () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'robot',
-      robot: { daemonUrl: 'http://127.0.0.1:8770', ttsPort: 8771 },
+      robot: {
+        backend: 'nebi',
+        daemonUrl: 'http://127.0.0.1:8770',
+        ttsPort: 8771,
+        cockpitUrl: 'http://127.0.0.1:8000',
+      },
     });
 
     const loaded = await fetchConfig(path, {});
 
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
+      backend: 'nebi',
       daemonUrl: 'http://127.0.0.1:8770/',
       ttsPort: 8771,
+      cockpitUrl: 'http://127.0.0.1:8000/',
     });
   });
 
@@ -735,19 +742,28 @@ describe('the output target setting', () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'mac',
-      robot: { daemonUrl: 'http://127.0.0.1:8770', ttsPort: 8771 },
+      robot: {
+        backend: 'nebi',
+        daemonUrl: 'http://127.0.0.1:8770',
+        ttsPort: 8771,
+        cockpitUrl: 'http://127.0.0.1:8000',
+      },
     });
 
     const loaded = await fetchConfig(path, {
       BENI_OUTPUT: 'robot',
+      BENI_ROBOT_BACKEND: 'daemon',
       BENI_DAEMON_URL: 'http://127.0.0.1:18770',
       BENI_TTS_PORT: '18771',
+      BENI_COCKPIT_URL: 'http://127.0.0.1:9000',
     });
 
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
+      backend: 'daemon',
       daemonUrl: 'http://127.0.0.1:18770/',
       ttsPort: 18771,
+      cockpitUrl: 'http://127.0.0.1:9000/',
     });
   });
 
@@ -776,8 +792,10 @@ describe('the output target setting', () => {
     expect(unusable).toEqual({
       ok: false,
       errors: [
+        '"robot.backend" in beni-voice.config.json must be "nebi" or "daemon", not undefined',
         '"robot.daemonUrl" in beni-voice.config.json must be an http(s) URL, not "ftp://127.0.0.1"',
         '"robot.ttsPort" in beni-voice.config.json must be a port from 1 to 65535, not 70000',
+        '"robot.cockpitUrl" in beni-voice.config.json must be an http(s) URL, not undefined',
       ],
     });
   });

@@ -1227,10 +1227,14 @@ function getAnsweredAt(request: RecordedRequest | undefined): number {
   return answeredAt;
 }
 
-/** beni-voice as a command, speaking through the robot whose daemon it reaches at url. */
+/**
+ * beni-voice as a command, speaking through the robot whose daemon it reaches at url: the daemon
+ * backend, as nebi is the default one.
+ */
 function startBeniVoiceOnTheRobot(url: string): BeniVoiceProcess {
   return new BeniVoiceProcess({
     BENI_OUTPUT: 'robot',
+    BENI_ROBOT_BACKEND: 'daemon',
     BENI_DAEMON_URL: url,
     BENI_TTS_PORT: String(ttsPort),
   });
