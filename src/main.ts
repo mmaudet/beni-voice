@@ -98,7 +98,32 @@ async function main(): Promise<number> {
   const { config } = loaded;
   const logger = makeJsonLogger({ level: config.logLevel, output: process.stderr });
   const session = new AbortController();
+  // Ctrl-C, or a signal that quits, is heard from the start: during the startup, it cancels what
+  // the startup waits for, and the startup ends as a quit does; once Beni is ready, it ends the
+  // session. Each signal is heard once, so that a second Ctrl-C ends an exit that hangs.
+  const quitting = new AbortController();
+  const quit = (): void => {
+    quitting.abort();
+  };
+  for (const signal of QUIT_SIGNALS) {
+    process.once(signal, quit);
+  }
+  // A call, as the signal comes while the startup awaits, which a check of the flag would not see.
+  const hasQuit = (): boolean => quitting.signal.aborted;
+  const startup = { done: false };
+  quitting.signal.addEventListener(
+    'abort',
+    () => {
+      if (!startup.done) {
+        session.abort();
+      }
+    },
+    { once: true },
+  );
   const detectorStart = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
+  if (hasQuit()) {
+    return endAsAQuit();
+  }
   if (!detectorStart.ok) {
     process.stderr.write(`The voice detector could not start: ${detectorStart.error}\n`);
     return 1;
@@ -106,6 +131,9 @@ async function main(): Promise<number> {
   const wakeWord = config.handsFree ? await startWakeWordDetector(logger) : null;
   // The key is read before the startup checks, as the brain cannot be built without it.
   const apiKey = await fetchKeychainSecret(LLM_API_KEY_ITEM, session.signal);
+  if (hasQuit()) {
+    return endAsAQuit();
+  }
   if (!apiKey.ok) {
     process.stderr.write(
       `The key to the language model's API could not be read from the Keychain: ${apiKey.error}\n` +
@@ -123,6 +151,9 @@ async function main(): Promise<number> {
   const gradiumKey = config.voices.order.includes('gradium')
     ? await fetchKeychainSecret(GRADIUM_API_KEY_ITEM, session.signal)
     : null;
+  if (hasQuit()) {
+    return endAsAQuit();
+  }
   if (gradiumKey !== null && !gradiumKey.ok) {
     const fix = describeHowToAddKey(GRADIUM_API_KEY_ITEM);
     process.stderr.write(
@@ -140,6 +171,9 @@ async function main(): Promise<number> {
   const phononProblem = config.voices.order.includes('phonon')
     ? await fetchPhononProblem(phononOptions, config.language)
     : null;
+  if (hasQuit()) {
+    return endAsAQuit();
+  }
   if (phononProblem !== null) {
     const fix = PHONON_FIXES[phononProblem.kind];
     process.stderr.write(`Phonon is off, as ${phononProblem.reason}.\n${fix}\n`);
@@ -180,9 +214,15 @@ async function main(): Promise<number> {
     fetchKey: (item) => fetchKeychainSecret(item, session.signal),
   });
   const toolServers = [...sourceServers.started.values()];
+  const closeServers = async (): Promise<void> => {
+    await Promise.all(toolServers.map((server) => server.close()));
+  };
   // The brain's persona gives the model the inbox's id, so the id is looked up before the brain is
   // built. Beni starts without it when the lookup fails, and the warning comes with the others.
   const inboxLookup = await fetchInboxLookup(sourceServers);
+  if (hasQuit()) {
+    return endAsAQuit(closeServers);
+  }
   const recorder = makeFfmpegRecorder({
     signal: session.signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
@@ -225,9 +265,6 @@ async function main(): Promise<number> {
     makeConversationSettings(config, config.language, findActiveSources(toolServers)),
   );
 
-  const closeServers = async (): Promise<void> => {
-    await Promise.all(toolServers.map((server) => server.close()));
-  };
   // The phrases render, and the brain reads what is slow to read cold, while the checks run, so
   // that they add as little as they can to the startup.
   const [problems] = await Promise.all([
@@ -241,6 +278,11 @@ async function main(): Promise<number> {
     conversation.renderAcknowledgements(),
     conversation.keepTheBrainWarm(),
   ]);
+  if (hasQuit()) {
+    return endAsAQuit(closeServers);
+  }
+  // From here a quit ends the session, which the startup no longer cancels.
+  startup.done = true;
   if (problems.length > 0) {
     await closeServers();
     process.stderr.write(problems.map((problem) => `${problem}\n`).join(''));
@@ -259,7 +301,11 @@ async function main(): Promise<number> {
   // Beni waits for its wake word, if it can hear one, and else for the talk key.
   await conversation.start();
 
-  await waitUntilTheOperatorQuits(conversation, logger);
+  await waitUntilTheOperatorQuits(conversation, logger, quitting.signal);
+  // The signals are let go as the exit begins, so that a second Ctrl-C ends an exit that hangs.
+  for (const signal of QUIT_SIGNALS) {
+    process.off(signal, quit);
+  }
   await conversation.shutdown();
   // Stops Beni's voice, and any request under way, without waiting for the servers to close.
   session.abort();
@@ -268,7 +314,12 @@ async function main(): Promise<number> {
     conversation.waitUntilTheTurnEnds(),
     sleep(QUIT_GRACE_MS, undefined, { ref: false }),
   ]);
-  await closeServers();
+  return endAsAQuit(closeServers);
+}
+
+/** Ends beni-voice as a quit does, once the servers that it started, if any, are closed. */
+async function endAsAQuit(closeServers?: () => Promise<void>): Promise<number> {
+  await closeServers?.();
   process.stdout.write('\nBye.\n');
   return 0;
 }
@@ -388,21 +439,15 @@ function describeOutput(settings: OutputSettings): string {
 }
 
 /**
- * Enter is the talk key, and M mutes hands-free listening, or turns it back on. Ctrl-C, Ctrl-D, a
- * signal, or the end of the input quits. The signals are let go with the terminal, so that a
- * second Ctrl-C ends an exit that hangs.
+ * Enter is the talk key, and M mutes hands-free listening, or turns it back on. Ctrl-C, Ctrl-D,
+ * the end of the input, or the quitting signal, which a signal that quits aborts, ends the wait,
+ * at once when it came during the startup.
  */
 async function waitUntilTheOperatorQuits(
   conversation: Conversation,
   logger: Logger,
+  quitting: AbortSignal,
 ): Promise<void> {
-  const signalled = new AbortController();
-  const quit = (): void => {
-    signalled.abort();
-  };
-  for (const signal of QUIT_SIGNALS) {
-    process.once(signal, quit);
-  }
   const actions: Readonly<Record<Key, () => void>> = {
     enter: () => {
       pushToTalkAndForget(conversation, logger);
@@ -411,19 +456,13 @@ async function waitUntilTheOperatorQuits(
       muteOrUnmuteAndForget(conversation, logger);
     },
   };
-  try {
-    await readKeys({
-      input: process.stdin,
-      signal: signalled.signal,
-      onKey: (key) => {
-        actions[key]();
-      },
-    });
-  } finally {
-    for (const signal of QUIT_SIGNALS) {
-      process.off(signal, quit);
-    }
-  }
+  await readKeys({
+    input: process.stdin,
+    signal: quitting,
+    onKey: (key) => {
+      actions[key]();
+    },
+  });
 }
 
 function pushToTalkAndForget(conversation: Conversation, logger: Logger): void {

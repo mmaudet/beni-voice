@@ -220,6 +220,17 @@ describe('the beni-voice command', () => {
     expect(logsCarrySpeech).toBe(false);
   });
 
+  it('quits on Ctrl-C during its startup checks, as it does once ready', async () => {
+    const beniVoice = new BeniVoiceProcess();
+
+    await beniVoice.until(() => beniVoice.stdout.includes('Checking '));
+    beniVoice.interrupt();
+
+    expect(await beniVoice.exited, `its output:\n${beniVoice.output}`).toBe(0);
+    expect(beniVoice.stdout).toContain('Bye.');
+    expect(beniVoice.stdout).not.toContain('Press Enter to talk');
+  });
+
   it('reports a microphone capture that stops during the question', async () => {
     const beniVoice = new BeniVoiceProcess();
 
