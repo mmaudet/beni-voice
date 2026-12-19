@@ -583,7 +583,7 @@ nebi-cockpit is nebi's robot daemon: it pairs with the robot by itself over Blue
 - The LEDs show Beni's phases (see below). beni-voice sets them with `POST /api/eyes/color`, in red, green, blue and white, held until the next change, and hands them back to nebi's own animations with `POST /api/eyes/release` while Beni speaks. While the robot is paused or faulted, which nebi-cockpit's `GET /api/status` tells by its telemetry, `is_locked` or an HMS alert, beni-voice leaves them alone, and makes the newest change it left undone once the robot runs again.
 - At startup, beni-voice turns the LEDs off, then starts the intercom, which turns the robot's microphone on for 3 s. It refuses to start when either fails, and says how to start nebi-cockpit, for its simulator or for the real robot, and how to put the robot back on the Wi-Fi.
 
-**Prerequisites:** uv, and the robot on the home Wi-Fi, which nebi sets up over Bluetooth and which the robot forgets each time it is switched off. Run `uv run --locked --project robot nebi setup-wifi`, which takes the home Wi-Fi from `~/.config/pynebi/wifi.json`, or asks for it, and asks to hold the robot's power button for 3 to 5 s; `uv run --locked --project robot nebi discover` then finds the robot's address on the LAN. The cockpit script installs the `robot/` project itself, with `uv sync --locked --project robot`. nebi's own robot commands, such as `nebi up`, `nebi say` or `nebi eyes`, start a daemon of nebi's on port 8765, where the transcription service listens: run them with `NEBI_PORT` set to another port, such as 8766.
+**Prerequisites:** uv, and the robot on the home Wi-Fi, which nebi sets up over Bluetooth and which the robot forgets each time it is switched off. Run `uv run --locked --project robot nebi setup-wifi`, which takes the home Wi-Fi from `~/.config/pynebi/wifi.json`, or asks for it, and asks to hold the robot's power button for 3 to 5 s; `uv run --locked --project robot nebi discover` then finds the robot's address on the LAN. The cockpit script installs the `robot/` project itself, with `uv sync --locked --project robot`. nebi's own robot commands, such as `nebi up`, `nebi say` or `nebi eyes`, start a daemon of nebi's on port 8765, which is why the transcription service listens on 8775.
 
 **Run:**
 
@@ -642,7 +642,7 @@ After setup, the service runs without network access.
 uv run --project transcription beni-transcription serve
 ```
 
-The service loads the model from the cache without network access and warms it up. Then it listens on `http://127.0.0.1:8765`; use `--port` to change the port. It handles one request at a time. Its log carries metadata only, such as durations and statuses, never transcripts.
+The service loads the model from the cache without network access and warms it up. Then it listens on `http://127.0.0.1:8775`, off the 8765 that nebi's own daemon takes and the 8790 of mcp-twake-ai's gateway; use `--port` to change the port. It handles one request at a time. Its log carries metadata only, such as durations and statuses, never transcripts.
 
 ### API
 
@@ -655,7 +655,7 @@ The service loads the model from the cache without network access and warms it u
 - `POST /warm`, with an empty body, opens a warm period and answers `{"status": "warm", "seconds": 60}`. Until the next transcription request, or for 60 s, the service runs a silent inference of 0.25 s about every 0.5 s, between requests, so never at the same time as a transcription. Outside a warm period it runs none. A silent inference that fails ends the warm period, and the service goes on. beni-voice calls this route when recording starts.
 
 ```sh
-curl -F file=@question.wav -F language=fr http://127.0.0.1:8765/v1/audio/transcriptions
+curl -F file=@question.wav -F language=fr http://127.0.0.1:8775/v1/audio/transcriptions
 ```
 
 On an M4 Pro, a 2 to 4 s question takes 0.1 to 0.2 s when requests follow each other. After some idle seconds the GPU slows down, and the next request takes 0.4 to 1.1 s. With a warm period opened while the presenter speaks, a 2 to 5 s French question asked after 15 s of idle took 0.11 to 0.17 s in the end-to-end test, with the primer.
