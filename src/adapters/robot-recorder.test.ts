@@ -100,6 +100,42 @@ describe("the robot's recorder, through nebi-cockpit's intercom", () => {
     });
   });
 
+  it('says that the robot is gone when no frame comes for 2 s as it records, then that it is back, without ending the recording', async () => {
+    const { clock, cockpit, frames } = setUp();
+    const presence: string[] = [];
+    const recorder = makeRobotRecorder({
+      session: makeIntercomSession({
+        url: 'ws://127.0.0.1:8000/ws/intercom',
+        connect: cockpit.connect,
+        clock,
+        signal: new AbortController().signal,
+      }),
+      clock,
+      startTimeoutMs: 3_000,
+      onPresence: (present) => presence.push(present ? 'back' : 'gone'),
+    });
+    const losses: string[] = [];
+    const starting = recorder.start(
+      (frame) => frames.push(frame),
+      (reason) => losses.push(reason),
+    );
+    await waitUntil(() => cockpit.story.includes('start'), WAIT_MS);
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    await starting;
+
+    await clock.advance(1_999);
+    const beforeTwoSeconds = [...presence];
+    await clock.advance(1);
+    const afterTwoSeconds = [...presence];
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+
+    expect(beforeTwoSeconds).toEqual([]);
+    expect(afterTwoSeconds).toEqual(['gone']);
+    expect(presence).toEqual(['gone', 'back']);
+    expect(losses).toEqual([]);
+  });
+
   it('fails to start when the robot gives no audio within the start timeout, and lets the intercom go', async () => {
     const { clock, cockpit, recorder } = setUp();
     const starting = recorder.start(() => undefined);

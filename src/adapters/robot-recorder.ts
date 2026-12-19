@@ -8,7 +8,16 @@ export interface RobotRecorderOptions {
   readonly clock: Clock;
   /** How long the robot's microphone may take to give its first frame once the intercom starts. */
   readonly startTimeoutMs: number;
+  /**
+   * Told, as it records, that the robot is gone, false, when no frame of its microphone has come for
+   * 2 s, as when it drops off the Wi-Fi, and that it is back, true, once one comes again. The
+   * recording goes on: nebi-cockpit reconnects the robot by itself.
+   */
+  readonly onPresence?: ((present: boolean) => void) | undefined;
 }
+
+/** How long the robot's microphone may stay silent, as it records, before the robot counts as gone. */
+const PRESENCE_TIMEOUT_MS = 2_000;
 
 /** Where a capture of the robot's microphone stands. */
 type CaptureState = 'starting' | 'recording' | 'ended';
@@ -23,15 +32,38 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
   return {
     start: async (onFrame, onLost) => {
       const downsampler = new MicrophoneDownsampler();
-      const capture: { state: CaptureState; lost: string | null } = {
-        state: 'starting',
-        lost: null,
+      const capture: {
+        state: CaptureState;
+        lost: string | null;
+        gone: boolean;
+        cancelWatch: () => void;
+      } = { state: 'starting', lost: null, gone: false, cancelWatch: () => undefined };
+      /** Counts the robot as gone once no frame has come for a while, as it records. */
+      const watchPresence = (): void => {
+        capture.cancelWatch();
+        capture.cancelWatch = options.clock.after(PRESENCE_TIMEOUT_MS, () => {
+          if (capture.state === 'recording') {
+            capture.gone = true;
+            options.onPresence?.(false);
+          }
+        });
+      };
+      const end = (state: CaptureState): void => {
+        capture.state = state;
+        capture.cancelWatch();
       };
       const firstFrame = Promise.withResolvers<RecordingStop>();
       const listening = await options.session.listen(
         (pcm) => {
           if (capture.state === 'ended') {
             return;
+          }
+          if (capture.state === 'recording') {
+            if (capture.gone) {
+              capture.gone = false;
+              options.onPresence?.(true);
+            }
+            watchPresence();
           }
           for (const frame of downsampler.push(pcm)) {
             onFrame(frame);
@@ -41,7 +73,7 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
         (reason) => {
           capture.lost = reason;
           if (capture.state === 'recording') {
-            capture.state = 'ended';
+            end('ended');
             onLost?.(reason);
           }
           firstFrame.resolve({ ok: false, error: reason });
@@ -60,11 +92,12 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
       const first = await firstFrame.promise;
       cancelTimeout();
       if (!first.ok) {
-        capture.state = 'ended';
+        end('ended');
         listening.stop();
         return first;
       }
       capture.state = 'recording';
+      watchPresence();
       return {
         ok: true,
         recording: {
@@ -76,7 +109,7 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
                   : { ok: false, error: `the capture stopped: ${capture.lost}` },
               );
             }
-            capture.state = 'ended';
+            end('ended');
             for (const frame of downsampler.flush()) {
               onFrame(frame);
             }
@@ -84,7 +117,7 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
             return Promise.resolve({ ok: true });
           },
           discard: (): Promise<void> => {
-            capture.state = 'ended';
+            end('ended');
             listening.stop();
             return Promise.resolve();
           },

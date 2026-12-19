@@ -201,6 +201,9 @@ async function main(): Promise<number> {
           session: intercom,
           clock: SYSTEM_CLOCK,
           startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
+          onPresence: (present) => {
+            reportRobotPresence(present, logger);
+          },
         })
       : makeFfmpegRecorder({
           signal: session.signal,
@@ -401,6 +404,23 @@ function warnAboutSources(warnings: readonly StartupWarning[], logger: Logger): 
     process.stderr.write(`${warning.line}\n`);
     logger.warn(warning.event, warning.fields);
   }
+}
+
+/**
+ * Says in the terminal that the robot's microphone is gone, with what brings it back, or that it is
+ * back, and logs it. Hands-free listening goes on meanwhile, as nebi-cockpit reconnects the robot.
+ */
+function reportRobotPresence(present: boolean, logger: Logger): void {
+  if (present) {
+    process.stdout.write("The robot's microphone is back.\n");
+    logger.info('robot_microphone_back', {});
+    return;
+  }
+  process.stdout.write(
+    "The robot's microphone is gone: Beni hears nothing until it is back. After the robot was " +
+      'switched off, put it back on the Wi-Fi with: uv run --locked --project robot nebi setup-wifi\n',
+  );
+  logger.warn('robot_microphone_gone', {});
 }
 
 function describeOutput(settings: OutputSettings): string {
