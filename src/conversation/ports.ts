@@ -461,6 +461,13 @@ export interface RobotBody {
    * says why, and what the presenter can do about it, in whole sentences.
    */
   prepare(): Promise<BodyCommandResult>;
+  /**
+   * Pauses the robot's own offline voice wake-up while beni-voice drives the robot: when it hears a
+   * voice, it takes the robot's eyes back from Beni's colours, which then flicker (#159).
+   */
+  pauseOwnWakeUp(): Promise<BodyCommandResult>;
+  /** Resumes the robot's own voice wake-up, as beni-voice lets the robot go. */
+  resumeOwnWakeUp(): Promise<BodyCommandResult>;
 }
 
 /** Where Beni speaks: on the Mac's speaker, or through the robot's body. */

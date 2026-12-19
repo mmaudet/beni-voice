@@ -196,6 +196,30 @@ export type InboxLookup =
   | { readonly ok: false; readonly warnings: readonly StartupWarning[] };
 
 /**
+ * Pauses the robot's own offline voice wake-up, with the robot's output, as its reactions to a voice
+ * take the robot's eyes back from Beni's colours (#159). A refusal is no reason to stop: the startup
+ * warns of it, and goes on with eyes that may flicker.
+ */
+export async function pauseTheRobotsOwnWakeUp(output: OutputTarget): Promise<StartupWarning[]> {
+  if (output.kind !== 'robot') {
+    return [];
+  }
+  const paused = await output.body.pauseOwnWakeUp();
+  if (paused.ok) {
+    return [];
+  }
+  return [
+    {
+      line:
+        `The robot's own voice wake-up could not be paused (${paused.error}): the robot's eyes ` +
+        'may flicker while someone speaks to it.',
+      event: 'robot_wake_up_not_paused',
+      fields: { message: paused.error },
+    },
+  ];
+}
+
+/**
  * Looks up the mail's inbox on its server, for the mail's line to give the model its id. As for the
  * model, the call is made only when the server lists the tool as one that only reads. With no mail
  * server running, there is nothing to look up and no warning: those of the sources say why.

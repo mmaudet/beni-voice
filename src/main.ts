@@ -64,6 +64,7 @@ import {
   fetchInboxLookup,
   findSourceWarnings,
   findStartupProblems,
+  pauseTheRobotsOwnWakeUp,
   type StartupWarning,
 } from './startup.ts';
 
@@ -301,7 +302,11 @@ async function main(): Promise<number> {
   }
 
   warnAboutSources(
-    [...findSourceWarnings(sourceServers), ...(inboxLookup.ok ? [] : inboxLookup.warnings)],
+    [
+      ...findSourceWarnings(sourceServers),
+      ...(inboxLookup.ok ? [] : inboxLookup.warnings),
+      ...(await pauseTheRobotsOwnWakeUp(output)),
+    ],
     logger,
   );
   process.stdout.write(
@@ -318,6 +323,14 @@ async function main(): Promise<number> {
     process.off(signal, quit);
   }
   await conversation.shutdown();
+  // The robot's own voice wake-up comes back as beni-voice lets the robot go, before the session
+  // ends, which would cancel the request.
+  if (output.kind === 'robot') {
+    const resumed = await output.body.resumeOwnWakeUp();
+    if (!resumed.ok) {
+      logger.warn('robot_wake_up_not_resumed', { message: resumed.error });
+    }
+  }
   // Stops Beni's voice, and any request under way, without waiting for the servers to close.
   session.abort();
   // The turn under way, if any, then ends as a quit; one that hangs does not hold up the exit.

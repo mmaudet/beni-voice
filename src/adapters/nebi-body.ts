@@ -191,6 +191,10 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
       }
       return { ok: true };
     },
+    // nebi pauses or resumes the robot's offline wake-word session (its set_voice_wakeup); it cannot
+    // read whether the session runs.
+    pauseOwnWakeUp: () => command('api/audio/voice_wakeup', { enabled: false }),
+    resumeOwnWakeUp: () => command('api/audio/voice_wakeup', { enabled: true }),
   };
 }
 

@@ -261,6 +261,34 @@ describe('the robot body, through nebi-cockpit', () => {
 
     expect(result).toEqual({ ok: false, error: 'robot is busy' });
   });
+
+  it("pauses the robot's own voice wake-up, then resumes it, through nebi-cockpit", async () => {
+    const cockpit = await startFakeHttpServer({
+      routes: { 'POST /api/audio/voice_wakeup': { status: 200, body: { ok: true, seq: 7 } } },
+    });
+    const body = makeBody(cockpit);
+
+    const paused = await body.pauseOwnWakeUp();
+    const resumed = await body.resumeOwnWakeUp();
+
+    expect([paused, resumed]).toEqual([{ ok: true }, { ok: true }]);
+    expect(cockpit.requests).toEqual([
+      { route: 'POST /api/audio/voice_wakeup', body: { enabled: false } },
+      { route: 'POST /api/audio/voice_wakeup', body: { enabled: true } },
+    ]);
+  });
+
+  it("returns nebi-cockpit's reason when it refuses to pause the robot's own voice wake-up", async () => {
+    const cockpit = await startFakeHttpServer({
+      routes: {
+        'POST /api/audio/voice_wakeup': { status: 503, body: { detail: 'robot not connected' } },
+      },
+    });
+
+    const paused = await makeBody(cockpit).pauseOwnWakeUp();
+
+    expect(paused).toEqual({ ok: false, error: 'robot not connected' });
+  });
 });
 
 /** Beni's audio, 48 kHz as the intercom takes it, so that its frames are its own samples. */

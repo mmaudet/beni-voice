@@ -133,7 +133,14 @@ const READING_TURN_REQUESTS: readonly ExpectedRequest[] = [
 const STARTUP_REQUESTS: readonly ExpectedRequest[] = [
   ...ledChanges(LED_REQUESTS.off),
   INTERCOM_UPGRADE,
+  { route: 'POST /api/audio/voice_wakeup', body: { enabled: false } },
 ];
+
+/** The robot's own voice wake-up, resumed as the command exits. */
+const WAKE_UP_RESUMED: ExpectedRequest = {
+  route: 'POST /api/audio/voice_wakeup',
+  body: { enabled: true },
+};
 
 /** How long the robot may take to start to talk once its turn is under way. */
 const TALK_STARTED_MS = 10_000;
@@ -434,6 +441,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
     expect(toExpectedRequests(cockpitProxy.requests)).toEqual([
       ...STARTUP_REQUESTS,
       ...ledChanges(LED_REQUESTS.off),
+      WAKE_UP_RESUMED,
     ]);
   });
 

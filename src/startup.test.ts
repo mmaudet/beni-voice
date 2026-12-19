@@ -4,7 +4,14 @@ import type { RunningToolServer } from './adapters/mcp-tool-server.ts';
 import type { SourceFailure, SourceServers } from './adapters/source-servers.ts';
 import type { AudioFrame } from './audio/frames.ts';
 import type { OutputSettings } from './config.ts';
-import type { Recorder, ToolDescription, ToolResult } from './conversation/ports.ts';
+import type {
+  BodyCommandResult,
+  OutputTarget,
+  Recorder,
+  RobotBody,
+  ToolDescription,
+  ToolResult,
+} from './conversation/ports.ts';
 import { type Source, SOURCES } from './conversation/sources.ts';
 import {
   describeStartupChecks,
@@ -12,7 +19,71 @@ import {
   findAudioTools,
   findMicrophoneProblem,
   findSourceWarnings,
+  pauseTheRobotsOwnWakeUp,
 } from './startup.ts';
+
+/** A robot body that does as told, and answers the pause of its own wake-up with paused. */
+function makeBodyThatPauses(paused: BodyCommandResult, calls: string[]): RobotBody {
+  const ok = (): Promise<BodyCommandResult> => Promise.resolve({ ok: true });
+  return {
+    lightLeds: ok,
+    releaseLeds: ok,
+    turnLedsOff: ok,
+    say: () => Promise.resolve({ ok: true, completed: true }),
+    cancelSpeech: ok,
+    prepare: ok,
+    pauseOwnWakeUp: () => {
+      calls.push('pauseOwnWakeUp');
+      return Promise.resolve(paused);
+    },
+    resumeOwnWakeUp: ok,
+  };
+}
+
+describe("the robot's own voice wake-up at startup", () => {
+  it('pauses it through the robot, and warns of nothing once it is paused', async () => {
+    const calls: string[] = [];
+    const output: OutputTarget = { kind: 'robot', body: makeBodyThatPauses({ ok: true }, calls) };
+
+    const warnings = await pauseTheRobotsOwnWakeUp(output);
+
+    expect(calls).toEqual(['pauseOwnWakeUp']);
+    expect(warnings).toEqual([]);
+  });
+
+  it('warns, on a line and in the logs, when nebi-cockpit refuses to pause it, and the startup goes on', async () => {
+    const calls: string[] = [];
+    const output: OutputTarget = {
+      kind: 'robot',
+      body: makeBodyThatPauses({ ok: false, error: 'robot not connected' }, calls),
+    };
+
+    const warnings = await pauseTheRobotsOwnWakeUp(output);
+
+    expect(warnings).toEqual([
+      {
+        line:
+          "The robot's own voice wake-up could not be paused (robot not connected): the robot's " +
+          'eyes may flicker while someone speaks to it.',
+        event: 'robot_wake_up_not_paused',
+        fields: { message: 'robot not connected' },
+      },
+    ]);
+  });
+
+  it("leaves the Mac's output alone", async () => {
+    const output: OutputTarget = {
+      kind: 'mac',
+      speaker: {
+        start: () => {
+          throw new Error('no speaker in this test');
+        },
+      },
+    };
+
+    expect(await pauseTheRobotsOwnWakeUp(output)).toEqual([]);
+  });
+});
 
 describe('what the startup says that it checks', () => {
   it('names the services of every active source, then the microphone', () => {
