@@ -883,47 +883,6 @@ export function hasWholePhrase(text: string, phrase: string): boolean {
   });
 }
 
-/** Where the cockpit script runs nebi-cockpit, and whether with its simulator. */
-export interface CockpitSettings {
-  readonly url: string;
-  readonly runDir: string;
-  readonly simulator: boolean;
-}
-
-/** Runs the cockpit script with these settings; a failure throws, failing the test. */
-export function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): void {
-  const run = spawnSync(join(ROOT, 'scripts/robot-cockpit.sh'), [command], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      BENI_COCKPIT_URL: settings.url,
-      BENI_COCKPIT_RUN_DIR: settings.runDir,
-      BENI_COCKPIT_SIM: settings.simulator ? 'on' : 'off',
-    },
-    encoding: 'utf8',
-  });
-  if (run.status !== 0) {
-    throw new Error(`scripts/robot-cockpit.sh ${command} failed:\n${run.stdout}${run.stderr}`);
-  }
-}
-
-/** How many frames of audio the nebi-cockpit at the URL has sent to the robot so far. */
-export async function fetchFramesSentToTheRobot(cockpitUrl: string): Promise<number> {
-  const response = await fetch(`${cockpitUrl}/api/audio/intercom`);
-  const status: unknown = await response.json();
-  if (!isRecord(status) || typeof status.tx_frames !== 'number') {
-    throw new Error(`nebi-cockpit's intercom status has no tx_frames: ${JSON.stringify(status)}`);
-  }
-  return status.tx_frames;
-}
-
-/** What the simulated robot's eyes show, as the nebi-cockpit at the URL reports it. */
-export async function fetchEyes(cockpitUrl: string): Promise<unknown> {
-  const response = await fetch(`${cockpitUrl}/api/eyes`);
-  const eyes: unknown = await response.json();
-  return isRecord(eyes) ? eyes.status : null;
-}
-
 export async function findFreePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => {

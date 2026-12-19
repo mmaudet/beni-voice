@@ -1,8 +1,7 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
 import { loadavg } from 'node:os';
-import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -12,12 +11,12 @@ import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { waitUntil } from '../adapters/wait-until.ts';
-import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation, type ConversationPorts } from '../conversation/conversation.ts';
 import { NAME_MARGIN_MS } from '../conversation/own-name.ts';
 import type { Brain, Phase, Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
-import { isRecord } from '../json.ts';
+import { type Cockpit, countIntercomFrames, startCockpit } from './cockpit.ts';
 import {
   ALWAYS_SPEAKING,
   BENI_NAME,
@@ -25,8 +24,6 @@ import {
   CALENDAR_READING_BRAIN,
   type CapturedLogs,
   ECHO_BRAIN,
-  fetchEyes,
-  fetchFramesSentToTheRobot,
   fetchSaidQuestion,
   fetchTestConfig,
   findFreePort,
@@ -45,7 +42,6 @@ import {
   phasesOf,
   PRIMER_WORD,
   type ReplayMicrophone,
-  runCockpitScript,
   SILENCE_THAT_ENDS_THE_WINDOW_MS,
   startHandsFreeDetectors,
   textsOf,
@@ -57,11 +53,9 @@ import {
 // upgrade of its intercom's WebSocket, which the proxy passes on as a tunnel of bytes. What the
 // robot got is read from nebi-cockpit itself.
 //
-// Left out of the port from the oh-my-beni daemon: the three paused-robot tests, as the simulator
-// cannot pause the robot, which locks only while charging (nebi-robot.e2e.ts covers the fault path,
-// the unit tests the pause); the speech that another client cut, as only one client talks to the
-// robot at a time, so none can cut Beni; the Gradium test, which a unit test of intercom-frames.ts
-// covers for a WAV with open sizes; and every expectation about the speech sway, which nebi has not.
+// These tests do not cover a paused robot, as the simulator cannot pause one (nebi-robot.e2e.ts
+// covers a fault, and the unit tests a pause), nor a speech that another client cuts, as only one
+// client talks to the robot at a time.
 
 const QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
 const KEY_WORDS = ['agenda', 'aujourd'];
@@ -86,7 +80,7 @@ const INTERCOM_UPGRADE: ExpectedRequest = { route: 'GET /ws/intercom', body: nul
  * them, which the cockpit holds until it is told to release them (hold_sec is null), off, and the
  * hand-back of the LEDs to the robot's own animations.
  */
-const LEDS = {
+const LED_REQUESTS = {
   softWhite: {
     route: 'POST /api/eyes/color',
     body: { r: 64, g: 43, b: 17, w: 45, hold_sec: null },
@@ -98,8 +92,8 @@ const LEDS = {
 } as const satisfies Record<string, ExpectedRequest>;
 
 /** The requests of these LED changes, in order: each reads the robot's mode first. */
-function ledChanges(...leds: readonly ExpectedRequest[]): ExpectedRequest[] {
-  return leds.flatMap((led) => [STATUS_READ, led]);
+function ledChanges(...ledRequests: readonly ExpectedRequest[]): ExpectedRequest[] {
+  return ledRequests.flatMap((ledRequest) => [STATUS_READ, ledRequest]);
 }
 
 /**
@@ -108,9 +102,9 @@ function ledChanges(...leds: readonly ExpectedRequest[]): ExpectedRequest[] {
  * idle and again at exit.
  */
 const TURN_REQUESTS: readonly ExpectedRequest[] = [
-  ...ledChanges(LEDS.blue, LEDS.amber, LEDS.released),
+  ...ledChanges(LED_REQUESTS.blue, LED_REQUESTS.amber, LED_REQUESTS.released),
   INTERCOM_UPGRADE,
-  ...ledChanges(LEDS.off, LEDS.off),
+  ...ledChanges(LED_REQUESTS.off, LED_REQUESTS.off),
 ];
 
 /**
@@ -118,13 +112,16 @@ const TURN_REQUESTS: readonly ExpectedRequest[] = [
  * as it says an answer, the LEDs go back to amber, then the answer, which finds the intercom open.
  */
 const READING_TURN_REQUESTS: readonly ExpectedRequest[] = [
-  ...ledChanges(LEDS.blue, LEDS.amber, LEDS.released),
+  ...ledChanges(LED_REQUESTS.blue, LED_REQUESTS.amber, LED_REQUESTS.released),
   INTERCOM_UPGRADE,
-  ...ledChanges(LEDS.amber, LEDS.released, LEDS.off, LEDS.off),
+  ...ledChanges(LED_REQUESTS.amber, LED_REQUESTS.released, LED_REQUESTS.off, LED_REQUESTS.off),
 ];
 
 /** What beni-voice does to the robot as it starts: the LEDs off, and a check of the intercom. */
-const STARTUP_REQUESTS: readonly ExpectedRequest[] = [...ledChanges(LEDS.off), INTERCOM_UPGRADE];
+const STARTUP_REQUESTS: readonly ExpectedRequest[] = [
+  ...ledChanges(LED_REQUESTS.off),
+  INTERCOM_UPGRADE,
+];
 
 /**
  * How long the command is left to install its handler for Ctrl-C once it prints its prompt, as the
@@ -255,6 +252,15 @@ interface RecordingProxy {
   close(): Promise<void>;
 }
 
+/** What the proxy's handlers share: where they pass requests on, and what they keep. */
+interface ProxyState {
+  /** Where the requests go; null for a proxy that refuses them all. */
+  readonly target: string | null;
+  readonly requests: RecordedRequest[];
+  /** The sockets of the tunnels, which the server no longer tracks once they are upgraded. */
+  readonly tunnels: Set<Duplex>;
+}
+
 /** What Beni's voices rendered for the body to send to the robot. */
 interface RenderedSpeech {
   readonly text: string;
@@ -262,38 +268,41 @@ interface RenderedSpeech {
   readonly frameCount: number;
 }
 
-interface RobotTurn {
+/**
+ * What a session of the robot output came to: what Beni showed and logged, what its voices
+ * rendered for the body, and how many frames of audio the robot was sent.
+ */
+interface RobotSessionOutcome {
   readonly shown: readonly TurnEvent[];
   readonly logs: string;
   readonly rendered: readonly RenderedSpeech[];
-  /** How many frames of audio nebi-cockpit sent to the robot during the turn. */
+  /** How many frames of audio nebi-cockpit sent to the robot during the session. */
   readonly framesSent: number;
+}
+
+interface RobotTurn extends RobotSessionOutcome {
   /** Whether the cockpit reported the talk over after the presenter's stop, if there was one. */
   readonly isTalkStopped: boolean | null;
 }
 
 let config: Config;
-/** Where nebi-cockpit's simulator listens. */
-let cockpitUrl: string;
-let cockpitRunDir: string;
+/** nebi-cockpit's simulator, which the tests read the simulated robot from. */
+let cockpit: Cockpit;
 /** Between beni-voice and nebi-cockpit: what the robot's body is given as the cockpit's address. */
 let cockpitProxy: RecordingProxy;
 
 describe("the robot output, against nebi-cockpit's simulator", () => {
   beforeAll(async () => {
     config = await fetchTestConfig();
-    cockpitUrl = `http://127.0.0.1:${String(await findFreePort())}`;
-    cockpitRunDir = makeTestTempDir();
-    cockpitProxy = await startRecordingProxy(cockpitUrl);
-    runCockpitScript('start', { url: cockpitUrl, runDir: cockpitRunDir, simulator: true });
+    cockpit = await startCockpit();
+    cockpitProxy = await startRecordingProxy(cockpit.url);
   }, 120_000);
 
   afterAll(async () => {
     try {
-      runCockpitScript('stop', { url: cockpitUrl, runDir: cockpitRunDir, simulator: true });
+      cockpit.stop();
     } finally {
       await cockpitProxy.close();
-      rmSync(cockpitRunDir, { recursive: true, force: true });
     }
   });
 
@@ -309,7 +318,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(answer.toLowerCase()).toContain(word);
     }
     expect(problemsOf(shown)).toEqual([]);
-    expect(describeRequests(cockpitProxy.requests)).toEqual(TURN_REQUESTS);
+    expect(toExpectedRequests(cockpitProxy.requests)).toEqual(TURN_REQUESTS);
     // The cockpit answered every request, the upgrade of the intercom included.
     expect(cockpitProxy.requests.filter(({ answeredAt }) => answeredAt === null)).toEqual([]);
     // The robot was sent all of the audio that beni-voice rendered for the answer.
@@ -321,11 +330,11 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       { voice: 'say', durationMs: expect.any(Number) as number, outcome: 'spoke' },
     ]);
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
-    expect(await fetchEyes(cockpitUrl)).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
+    expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
     expect(logs).not.toContain('leds_failed');
     expect(logs).not.toContain('speech_cancel_failed');
     // Nothing of the question or the answer goes to nebi-cockpit but as audio, nor into a log.
-    const cockpitLog = readFileSync(join(cockpitRunDir, 'cockpit.log'), 'utf8');
+    const cockpitLog = cockpit.readLog();
     const sentToTheCockpit = JSON.stringify(cockpitProxy.requests);
     for (const word of KEY_WORDS) {
       expect(logs.toLowerCase()).not.toContain(word);
@@ -346,7 +355,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
     ).toEqual(['acknowledgement', 'answer']);
     expect(problemsOf(shown)).toEqual([]);
     // Blue while listening, amber while thinking, the phrase, amber again, then the answer.
-    expect(describeRequests(cockpitProxy.requests)).toEqual(READING_TURN_REQUESTS);
+    expect(toExpectedRequests(cockpitProxy.requests)).toEqual(READING_TURN_REQUESTS);
     // The robot was sent the audio of both, one after the other.
     expect(rendered.map(({ text }) => text)).toEqual(['Je regarde votre agenda.', answer]);
     expect(framesSent).toBe(sumFrames(rendered));
@@ -385,10 +394,10 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
     expect(problemsOf(shown)).toEqual([]);
     expect(shown.filter((event) => event.type === 'stopped')).toHaveLength(1);
     expect(shown.some((event) => event.type === 'timings')).toBe(false);
-    expect(describeRequests(cockpitProxy.requests)).toEqual(TURN_REQUESTS);
+    expect(toExpectedRequests(cockpitProxy.requests)).toEqual(TURN_REQUESTS);
     expect(logs).toContain('"event":"turn_stopped","during":"speaking"');
     expect(logs).not.toContain('speech_cancel_failed');
-    expect(await fetchEyes(cockpitUrl)).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
+    expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
   });
 
   it('runs as a command that turns the LEDs off at startup and on exit, and checks the intercom', async () => {
@@ -396,7 +405,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
     const beniVoice = startBeniVoiceOnTheRobot(cockpitProxy.url);
 
     await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
-    const atStartup = describeRequests(cockpitProxy.requests);
+    const atStartup = toExpectedRequests(cockpitProxy.requests);
     await sleep(HANDLERS_INSTALLED_MS);
     beniVoice.interrupt();
 
@@ -405,9 +414,9 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       `Beni speaks through the robot, driven by nebi-cockpit at ${cockpitProxy.url}/.`,
     );
     expect(atStartup).toEqual(STARTUP_REQUESTS);
-    expect(describeRequests(cockpitProxy.requests)).toEqual([
+    expect(toExpectedRequests(cockpitProxy.requests)).toEqual([
       ...STARTUP_REQUESTS,
-      ...ledChanges(LEDS.off),
+      ...ledChanges(LED_REQUESTS.off),
     ]);
   });
 
@@ -476,17 +485,17 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(shown.filter((event) => event.type === 'stopped')).toHaveLength(1);
       // The LEDs show that Beni listens again, in blue, once the first answer was released to the
       // robot, and the later question's answer follows. The intercom opens for the talks.
-      expect(withoutUpgrades(describeRequests(requests))).toEqual(
+      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
         ledChanges(
-          LEDS.softWhite,
-          LEDS.blue,
-          LEDS.amber,
-          LEDS.released,
-          LEDS.blue,
-          LEDS.amber,
-          LEDS.released,
-          LEDS.softWhite,
-          LEDS.off,
+          LED_REQUESTS.softWhite,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.amber,
+          LED_REQUESTS.released,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.amber,
+          LED_REQUESTS.released,
+          LED_REQUESTS.softWhite,
+          LED_REQUESTS.off,
         ),
       );
       expectTheIntercomToOpenAtMostOncePerTalk(requests, 2);
@@ -595,16 +604,23 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       // Waiting for the phrase: soft white. Listening: blue. Transcribing: amber. Speaking: the
       // LEDs go back to the robot, and none is lit until the window, a margin after the end of the
       // talk: blue. The window given up: soft white. The exit: off.
-      expect(describeRequests(requests)).toEqual([
-        ...ledChanges(LEDS.softWhite, LEDS.blue, LEDS.amber, LEDS.released),
+      expect(toExpectedRequests(requests)).toEqual([
+        ...ledChanges(
+          LED_REQUESTS.softWhite,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.amber,
+          LED_REQUESTS.released,
+        ),
         INTERCOM_UPGRADE,
-        ...ledChanges(LEDS.blue, LEDS.softWhite, LEDS.off),
+        ...ledChanges(LED_REQUESTS.blue, LED_REQUESTS.softWhite, LED_REQUESTS.off),
       ]);
       // The talk outlasted the margin, and the window opened a margin after its end, not after its
       // start: the robot's speech is paced as it plays, so the end of the talk is the end of the
       // request to speak. The window is the first LED change after the LEDs went to the robot.
-      const released = requests.findIndex(({ route }) => route === LEDS.released.route);
-      const windowLit = requests.slice(released).find(({ route }) => route === LEDS.blue.route);
+      const released = requests.findIndex(({ route }) => route === LED_REQUESTS.released.route);
+      const windowLit = requests
+        .slice(released)
+        .find(({ route }) => route === LED_REQUESTS.blue.route);
       const speechMs = (rendered[0]?.frameCount ?? 0) * INTERCOM_FRAME_MS;
       const marginMs = getReceivedAt(windowLit) - talkEndedAt;
       expect(framesSent).toBe(rendered[0]?.frameCount);
@@ -671,18 +687,18 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       // first answer: the LEDs go to the robot, and the window follows, blue. The first speech in
       // it: blue as well, as Beni listens, then amber, then the LEDs go back to the robot as the
       // second answer is said, and the new window is blue again, until the exit.
-      expect(withoutUpgrades(describeRequests(requests))).toEqual(
+      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
         ledChanges(
-          LEDS.softWhite,
-          LEDS.blue,
-          LEDS.amber,
-          LEDS.released,
-          LEDS.blue,
-          LEDS.blue,
-          LEDS.amber,
-          LEDS.released,
-          LEDS.blue,
-          LEDS.off,
+          LED_REQUESTS.softWhite,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.amber,
+          LED_REQUESTS.released,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.amber,
+          LED_REQUESTS.released,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.off,
         ),
       );
       expectTheIntercomToOpenAtMostOncePerTalk(requests, 2);
@@ -751,14 +767,17 @@ function runRobotTurn(options: RobotTurnOptions = {}): Promise<RobotTurn> {
     const answering = conversation.pushToTalk();
     let isTalkStopped: boolean | null = null;
     if (options.stopsWhileSpeaking === true) {
-      if (!(await waitUntil(fetchIsTalking, TALK_STARTED_MS))) {
+      if (!(await waitUntil(() => cockpit.fetchIsTalking(), TALK_STARTED_MS))) {
         throw new Error(
           `the robot did not start to talk in time; Beni went through: ${phasesOf(session.shown).join(', ')}`,
         );
       }
       await sleep(SPEAKING_BEFORE_THE_STOP_MS);
       await conversation.pushToTalk();
-      isTalkStopped = await waitUntil(async () => !(await fetchIsTalking()), TALK_STOPPED_MS);
+      isTalkStopped = await waitUntil(
+        async () => !(await cockpit.fetchIsTalking()),
+        TALK_STOPPED_MS,
+      );
     }
     await answering;
     // Exits as beni-voice does, which waits for the LED changes still in flight.
@@ -812,7 +831,7 @@ async function runInARobotSession<T>(
   const tempDir = makeTestTempDir();
   try {
     const say = makeSayVoice({ voices: config.voices.say, tempDir, signal: abort.signal });
-    const sentBefore = await fetchFramesSentToTheRobot(cockpitUrl);
+    const sentBefore = await cockpit.fetchFramesSent();
     return await work({
       signal: abort.signal,
       say,
@@ -820,7 +839,7 @@ async function runInARobotSession<T>(
       logs: makeCapturedLogs(),
       config: sessionConfig,
       rendered: [],
-      fetchFramesSent: async () => (await fetchFramesSentToTheRobot(cockpitUrl)) - sentBefore,
+      fetchFramesSent: async () => (await cockpit.fetchFramesSent()) - sentBefore,
     });
   } finally {
     abort.abort();
@@ -842,7 +861,7 @@ function makeRobotConversation(session: RobotSession, ports: RobotConversationPo
     clock: SYSTEM_CLOCK,
     renderSpeech: async (text) => {
       const speech = await conversation.renderSpeech(text);
-      rendered.push({ text, frameCount: speech.ok ? countFrames(speech.wav) : 0 });
+      rendered.push({ text, frameCount: speech.ok ? countIntercomFrames(speech.wav) : 0 });
       return speech;
     },
   });
@@ -864,12 +883,6 @@ function makeRobotConversation(session: RobotSession, ports: RobotConversationPo
   return conversation;
 }
 
-/** How many frames of the intercom the body cuts the audio into, to send them to the robot. */
-function countFrames(wav: Uint8Array): number {
-  const audio = encodeIntercomFrames(wav);
-  return audio.ok ? audio.frames.length : 0;
-}
-
 /** How many frames of the intercom all that was rendered makes. */
 function sumFrames(rendered: readonly RenderedSpeech[]): number {
   return rendered.reduce((sum, { frameCount }) => sum + frameCount, 0);
@@ -889,14 +902,9 @@ interface HandsFreeSession {
   readonly shown: readonly TurnEvent[];
 }
 
-interface HandsFreeRobotRun {
-  readonly shown: readonly TurnEvent[];
-  readonly logs: string;
+interface HandsFreeRobotRun extends RobotSessionOutcome {
   /** What nebi-cockpit was sent since the session began, as the proxy saw it. */
   readonly requests: readonly RecordedRequest[];
-  readonly rendered: readonly RenderedSpeech[];
-  /** How many frames of audio nebi-cockpit sent to the robot during the session. */
-  readonly framesSent: number;
 }
 
 /**
@@ -929,7 +937,7 @@ function runHandsFreeRobotSession(
     const session: HandsFreeSession = { microphone, sounds, shown: robot.shown };
     await conversation.start();
     sayToBeni(session, sounds.question);
-    if (!(await waitUntil(fetchIsTalking, HANDS_FREE_LIMIT_MS))) {
+    if (!(await waitUntil(() => cockpit.fetchIsTalking(), HANDS_FREE_LIMIT_MS))) {
       throw new Error(
         `the robot did not start to talk in time; Beni went through: ${phasesOf(robot.shown).join(', ')}`,
       );
@@ -978,18 +986,6 @@ async function waitForPhases(shown: readonly TurnEvent[], phases: readonly Phase
 }
 
 /**
- * Whether nebi-cockpit has the robot talk. Beni's talk holds the microphone of the cockpit's
- * speaker from its talk on to its talk off, which /api/voice/status reports as mic_held. The
- * intercom's own status says nothing of it: only the state that a client is sent of itself has a
- * talking flag. It goes straight to the cockpit, so that the proxy does not record it.
- */
-async function fetchIsTalking(): Promise<boolean> {
-  const response = await fetch(`${cockpitUrl}/api/voice/status`);
-  const status: unknown = await response.json();
-  return isRecord(status) && status.mic_held === true;
-}
-
-/**
  * Waits until nebi-cockpit has no talk under way, which it is asked every TALK_POLL_MS, and gives
  * when the poll that found none began, on the clock of performance.now(). The talk ended after the
  * poll before it, which still found one, and before the cockpit answered this one, so the time is
@@ -999,7 +995,7 @@ async function waitForTheTalkToEnd(): Promise<number> {
   const deadline = performance.now() + TALK_ENDED_MS;
   for (;;) {
     const polledAt = performance.now();
-    if (!(await fetchIsTalking())) {
+    if (!(await cockpit.fetchIsTalking())) {
       return polledAt;
     }
     if (polledAt > deadline) {
@@ -1047,16 +1043,14 @@ function startBeniVoiceOnTheRobot(url: string): BeniVoiceProcess {
  * bytes, as the robot's body derives the address of the intercom from the one of the cockpit.
  */
 async function startRecordingProxy(target: string | null): Promise<RecordingProxy> {
-  const requests: RecordedRequest[] = [];
-  /** The sockets of the tunnels, which the server no longer tracks once they are upgraded. */
-  const tunnels = new Set<Duplex>();
+  const proxy: ProxyState = { target, requests: [], tunnels: new Set() };
   const server = createServer((request, response) => {
-    forward(request, response, target, requests).catch((error: unknown) => {
+    forward(proxy, request, response).catch((error: unknown) => {
       response.writeHead(502).end(String(error));
     });
   });
   server.on('upgrade', (request, client, head) => {
-    tunnelUpgrade(request, client, head, target, requests, tunnels);
+    tunnelUpgrade(proxy, request, client, head);
   });
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', resolve);
@@ -1067,14 +1061,14 @@ async function startRecordingProxy(target: string | null): Promise<RecordingProx
   }
   return {
     url: `http://127.0.0.1:${String(address.port)}`,
-    requests,
+    requests: proxy.requests,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => {
           resolve();
         });
         server.closeAllConnections();
-        for (const socket of tunnels) {
+        for (const socket of proxy.tunnels) {
           socket.destroy();
         }
       }),
@@ -1097,6 +1091,26 @@ function recordRequest(
   return recorded;
 }
 
+/**
+ * Records the request the moment the proxy has it. A proxy with no target answers it as refused,
+ * with the 503 that `refuse` writes, and gives nothing back; any other gives the record, and the
+ * target to pass the request on to.
+ */
+function recordOrRefuse(
+  { target, requests }: ProxyState,
+  request: IncomingMessage,
+  body: unknown,
+  refuse: () => void,
+): { readonly recorded: RecordedRequest; readonly target: string } | null {
+  const recorded = recordRequest(request, body, requests);
+  if (target === null) {
+    recorded.answeredAt = performance.now();
+    refuse();
+    return null;
+  }
+  return { recorded, target };
+}
+
 /** The JSON that a body holds; null for none, and its text for what is no JSON. */
 function parseBody(text: string): unknown {
   if (text === '') {
@@ -1110,22 +1124,22 @@ function parseBody(text: string): unknown {
 }
 
 async function forward(
+  proxy: ProxyState,
   request: IncomingMessage,
   response: ServerResponse,
-  target: string | null,
-  requests: RecordedRequest[],
 ): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of request as AsyncIterable<Buffer>) {
     chunks.push(chunk);
   }
   const body = Buffer.concat(chunks).toString('utf8');
-  const recorded = recordRequest(request, parseBody(body), requests);
-  if (target === null) {
-    recorded.answeredAt = performance.now();
+  const accepted = recordOrRefuse(proxy, request, parseBody(body), () => {
     response.writeHead(503).end();
+  });
+  if (accepted === null) {
     return;
   }
+  const { recorded, target } = accepted;
   const headers: Record<string, string> = {};
   if (request.headers['content-type'] !== undefined) {
     headers['Content-Type'] = request.headers['content-type'];
@@ -1150,38 +1164,37 @@ async function forward(
  * any request.
  */
 function tunnelUpgrade(
+  proxy: ProxyState,
   request: IncomingMessage,
   client: Duplex,
   head: Buffer,
-  target: string | null,
-  requests: RecordedRequest[],
-  tunnels: Set<Duplex>,
 ): void {
-  const recorded = recordRequest(request, null, requests);
-  if (target === null) {
-    recorded.answeredAt = performance.now();
+  const accepted = recordOrRefuse(proxy, request, null, () => {
     client.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+  });
+  if (accepted === null) {
     return;
   }
+  const { recorded, target } = accepted;
   const { hostname, port } = new URL(target);
-  const cockpit = connect(Number(port), hostname);
-  tunnels.add(client).add(cockpit);
+  const cockpitSocket = connect(Number(port), hostname);
+  proxy.tunnels.add(client).add(cockpitSocket);
   const destroyBoth = (): void => {
     client.destroy();
-    cockpit.destroy();
-    tunnels.delete(client);
-    tunnels.delete(cockpit);
+    cockpitSocket.destroy();
+    proxy.tunnels.delete(client);
+    proxy.tunnels.delete(cockpitSocket);
   };
-  for (const side of [client, cockpit]) {
+  for (const side of [client, cockpitSocket]) {
     side.on('error', destroyBoth);
     side.on('close', destroyBoth);
   }
-  cockpit.once('connect', () => {
-    cockpit.write(describeUpgrade(request));
-    cockpit.write(head);
-    client.pipe(cockpit);
-    cockpit.pipe(client);
-    cockpit.once('data', () => {
+  cockpitSocket.once('connect', () => {
+    cockpitSocket.write(describeUpgrade(request));
+    cockpitSocket.write(head);
+    client.pipe(cockpitSocket);
+    cockpitSocket.pipe(client);
+    cockpitSocket.once('data', () => {
       recorded.answeredAt = performance.now();
     });
   });
@@ -1207,7 +1220,7 @@ function clearRecordedRequests(): void {
 }
 
 /** What the proxy recorded, as a test expects it: the route and the body of each request. */
-function describeRequests(requests: readonly RecordedRequest[]): ExpectedRequest[] {
+function toExpectedRequests(requests: readonly RecordedRequest[]): ExpectedRequest[] {
   return requests.map(({ route, body }) => ({ route, body }));
 }
 
