@@ -18,7 +18,8 @@ import {
   startLivekitWakeWordDetector,
   WAKE_WORD_MODEL_PATH,
 } from './adapters/livekit-wake-word.ts';
-import { makeNebiBody } from './adapters/nebi-body.ts';
+import { makeNebiBody, makeNebiIntercom } from './adapters/nebi-body.ts';
+import type { IntercomSession } from './adapters/nebi-intercom.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
 import {
   fetchPhononProblem,
@@ -26,6 +27,7 @@ import {
   type PhononProblemKind,
   type PhononVoiceOptions,
 } from './adapters/phonon-voice.ts';
+import { makeRobotRecorder } from './adapters/robot-recorder.ts';
 import { makeSayVoice } from './adapters/say-voice.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
@@ -183,17 +185,35 @@ async function main(): Promise<number> {
   // The brain's persona gives the model the inbox's id, so the id is looked up before the brain is
   // built. Beni starts without it when the lookup fails, and the warning comes with the others.
   const inboxLookup = await fetchInboxLookup(sourceServers);
-  const recorder = makeFfmpegRecorder({
-    signal: session.signal,
-    startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
-    logger,
-  });
+  // The robot's intercom, which Beni's voice shares with the robot's microphone when Beni listens
+  // through it.
+  const intercom =
+    config.output.kind === 'robot'
+      ? makeNebiIntercom({
+          url: config.output.cockpitUrl,
+          signal: session.signal,
+          clock: SYSTEM_CLOCK,
+        })
+      : null;
+  const recorder =
+    intercom !== null && config.output.kind === 'robot' && config.output.input === 'robot'
+      ? makeRobotRecorder({
+          session: intercom,
+          clock: SYSTEM_CLOCK,
+          startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
+        })
+      : makeFfmpegRecorder({
+          signal: session.signal,
+          startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
+          logger,
+        });
   // The robot's body renders what Beni says through the conversation, which is built with the
   // output, so the body asks the conversation only once Beni speaks, when it exists.
   const output = makeOutputTarget(config.output, {
     signal: session.signal,
     logger,
     renderSpeech: (text) => conversation.renderSpeech(text),
+    intercom,
   });
   const display = makeTerminalDisplay(process.stdout);
   const conversation = new Conversation(
@@ -349,11 +369,13 @@ interface OutputDependencies {
   readonly logger: Logger;
   /** Renders what Beni says with the voice chain, for the robot's body. */
   readonly renderSpeech: (text: string) => Promise<Synthesis>;
+  /** The robot's intercom, for the robot's output; null for the Mac's. */
+  readonly intercom: IntercomSession | null;
 }
 
 function makeOutputTarget(
   settings: OutputSettings,
-  { signal, logger, renderSpeech }: OutputDependencies,
+  { signal, logger, renderSpeech, intercom }: OutputDependencies,
 ): OutputTarget {
   if (settings.kind === 'mac') {
     return { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
@@ -364,6 +386,7 @@ function makeOutputTarget(
     logger,
     renderSpeech,
     clock: SYSTEM_CLOCK,
+    intercom: intercom ?? undefined,
   });
   return { kind: 'robot', body };
 }

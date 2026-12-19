@@ -12,7 +12,7 @@ import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } fro
 import { isRecord } from '../json.ts';
 import { makeLedGate, type ModeReading } from './led-gate.ts';
 import { type ConnectIntercom, connectWebSocket } from './intercom-socket.ts';
-import { makeIntercomSession } from './nebi-intercom.ts';
+import { type IntercomSession, makeIntercomSession } from './nebi-intercom.ts';
 
 // nebi-cockpit answers a command at once, from the robot link it holds.
 const COMMAND_TIMEOUT_MS = 2_000;
@@ -54,6 +54,32 @@ export interface NebiBodyOptions {
   readonly clock: Clock;
   /** Connects to nebi-cockpit's intercom: with Node's own WebSocket client if unset. */
   readonly connect?: ConnectIntercom | undefined;
+  /**
+   * The robot's intercom, which the robot's microphone shares when Beni listens through it; a
+   * session of the body's own if unset.
+   */
+  readonly intercom?: IntercomSession | undefined;
+}
+
+/** Where nebi-cockpit is, and how to reach its intercom. */
+export interface NebiIntercomOptions {
+  /** Base URL of nebi-cockpit's HTTP API, such as http://127.0.0.1:8000. */
+  readonly url: string;
+  /** Aborting it ends the session. */
+  readonly signal: AbortSignal;
+  readonly clock: Clock;
+  /** Connects to nebi-cockpit's intercom: with Node's own WebSocket client if unset. */
+  readonly connect?: ConnectIntercom | undefined;
+}
+
+/** The robot's intercom through nebi-cockpit, which Beni's voice and the robot's microphone share. */
+export function makeNebiIntercom(options: NebiIntercomOptions): IntercomSession {
+  return makeIntercomSession({
+    url: makeIntercomUrl(options.url),
+    connect: options.connect ?? connectWebSocket,
+    clock: options.clock,
+    signal: options.signal,
+  });
 }
 
 /** A request to nebi-cockpit: a GET, or a POST of a JSON payload. */
@@ -126,12 +152,7 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     resumeCheckMs: options.resumeCheckMs,
   });
 
-  const intercom = makeIntercomSession({
-    url: makeIntercomUrl(options.url),
-    connect: options.connect ?? connectWebSocket,
-    clock: options.clock,
-    signal: options.signal,
-  });
+  const intercom = options.intercom ?? makeNebiIntercom(options);
 
   const turnLedsOff = (): Promise<BodyCommandResult> =>
     ledGate.change('off', () =>
