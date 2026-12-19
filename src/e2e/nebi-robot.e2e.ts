@@ -41,23 +41,30 @@ beforeAll(async () => {
   config = await fetchTestConfig();
   cockpitUrl = `http://127.0.0.1:${String(await findFreePort())}`;
   runDir = mkdtempSync(join(tmpdir(), 'beni-voice-cockpit-'));
-  runCockpitScript('start');
+  runCockpitScript('start', { url: cockpitUrl, runDir, simulator: true });
 }, 120_000);
 
 afterAll(() => {
-  runCockpitScript('stop');
+  runCockpitScript('stop', { url: cockpitUrl, runDir, simulator: true });
   rmSync(runDir, { recursive: true, force: true });
 });
 
-/** Runs the cockpit script with the test's settings; a failure throws, failing the tests. */
-function runCockpitScript(command: 'start' | 'stop'): void {
+/** Where the cockpit script runs nebi-cockpit, and whether with its simulator. */
+interface CockpitSettings {
+  readonly url: string;
+  readonly runDir: string;
+  readonly simulator: boolean;
+}
+
+/** Runs the cockpit script with these settings; a failure throws, failing the test. */
+function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): void {
   const run = spawnSync(join(ROOT, 'scripts/robot-cockpit.sh'), [command], {
     cwd: ROOT,
     env: {
       ...process.env,
-      BENI_COCKPIT_URL: cockpitUrl,
-      BENI_COCKPIT_RUN_DIR: runDir,
-      BENI_COCKPIT_SIM: 'on',
+      BENI_COCKPIT_URL: settings.url,
+      BENI_COCKPIT_RUN_DIR: settings.runDir,
+      BENI_COCKPIT_SIM: settings.simulator ? 'on' : 'off',
     },
     encoding: 'utf8',
   });
@@ -65,6 +72,27 @@ function runCockpitScript(command: 'start' | 'stop'): void {
     throw new Error(`scripts/robot-cockpit.sh ${command} failed:\n${run.stdout}${run.stderr}`);
   }
 }
+
+describe('the cockpit script', () => {
+  // nebi-cockpit then waits for a robot to be connected from its page, and contacts none itself.
+  it('starts nebi-cockpit without its simulator, for the real robot, when told to', async () => {
+    const settings = {
+      url: `http://127.0.0.1:${String(await findFreePort())}`,
+      runDir: mkdtempSync(join(tmpdir(), 'beni-voice-cockpit-')),
+      simulator: false,
+    };
+    try {
+      runCockpitScript('start', settings);
+
+      const status: unknown = await (await fetch(`${settings.url}/api/status`)).json();
+
+      expect(status).toMatchObject({ connected: false, connection: { flow: 'disconnected' } });
+    } finally {
+      runCockpitScript('stop', settings);
+      rmSync(settings.runDir, { recursive: true, force: true });
+    }
+  });
+});
 
 interface LogRecord {
   readonly event: string;

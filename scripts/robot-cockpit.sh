@@ -112,7 +112,9 @@ start() {
   rm -f "$PID_FILE"
   local sim_flag=()
   [ "$SIM" = off ] || sim_flag=(--sim)
-  "$COCKPIT_BIN" serve "${sim_flag[@]}" --host 127.0.0.1 --port "$COCKPIT_PORT" \
+  # The guarded expansion passes nothing for an empty array, which macOS's bash 3.2 would
+  # otherwise refuse under set -u, as it does when BENI_COCKPIT_SIM is off.
+  "$COCKPIT_BIN" serve ${sim_flag[@]+"${sim_flag[@]}"} --host 127.0.0.1 --port "$COCKPIT_PORT" \
     </dev/null >"$LOG_FILE" 2>&1 &
   pid=$!
   printf '%s\n' "$pid" >"$PID_FILE"
