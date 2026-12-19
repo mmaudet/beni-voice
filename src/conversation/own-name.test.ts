@@ -48,14 +48,14 @@ describe("a text that says Beni's name", () => {
 
 describe("the stretch of the microphone that Beni's own voice may fill with its name", () => {
   it('covers nothing before Beni says anything', () => {
-    const ownName = new OwnNameWindow();
+    const ownName = new OwnNameWindow({ coversEveryUtterance: false });
 
     expect(ownName.isCovering(0)).toBe(false);
     expect(ownName.isCovering(5000)).toBe(false);
   });
 
   it('covers an utterance that names Beni from the start of its audio to the margin after its end', () => {
-    const ownName = new OwnNameWindow();
+    const ownName = new OwnNameWindow({ coversEveryUtterance: false });
 
     ownName.beginUtterance('Je suis Beni.');
     const whileSaying = [ownName.isCovering(1000), ownName.isCovering(9000)];
@@ -69,7 +69,7 @@ describe("the stretch of the microphone that Beni's own voice may fill with its 
   });
 
   it('covers nothing for an utterance that does not name Beni, whatever its length', () => {
-    const ownName = new OwnNameWindow();
+    const ownName = new OwnNameWindow({ coversEveryUtterance: false });
 
     ownName.beginUtterance('Je regarde votre agenda.');
     const whileSaying = ownName.isCovering(1000);
@@ -81,7 +81,7 @@ describe("the stretch of the microphone that Beni's own voice may fill with its 
   });
 
   it('covers the whole of an answer of which one sentence names Beni, and no finer', () => {
-    const ownName = new OwnNameWindow();
+    const ownName = new OwnNameWindow({ coversEveryUtterance: false });
 
     ownName.beginUtterance('Il fait beau. Je suis Beni. Voulez-vous autre chose ?');
 
@@ -90,7 +90,7 @@ describe("the stretch of the microphone that Beni's own voice may fill with its 
   });
 
   it('covers the margin after each utterance that names Beni, counted from its own end', () => {
-    const ownName = new OwnNameWindow();
+    const ownName = new OwnNameWindow({ coversEveryUtterance: false });
 
     ownName.beginUtterance('Beni écoute.');
     ownName.endUtterance(2000);
@@ -110,7 +110,7 @@ describe("the stretch of the microphone that Beni's own voice may fill with its 
   });
 
   it('keeps the margin of an utterance that named Beni when one that does not ends after it', () => {
-    const ownName = new OwnNameWindow();
+    const ownName = new OwnNameWindow({ coversEveryUtterance: false });
 
     ownName.beginUtterance('Beni écoute.');
     ownName.endUtterance(2000);
@@ -122,10 +122,30 @@ describe("the stretch of the microphone that Beni's own voice may fill with its 
   });
 
   it('is not moved by the end of an utterance that never began', () => {
-    const ownName = new OwnNameWindow();
+    const ownName = new OwnNameWindow({ coversEveryUtterance: false });
 
     ownName.endUtterance(3000);
 
     expect(ownName.isCovering(3000)).toBe(false);
+  });
+});
+
+describe("the stretch of the microphone that Beni's own voice fills when every utterance covers it", () => {
+  it('covers an utterance that does not name Beni from the start of its audio to the margin after its end', () => {
+    const ownName = new OwnNameWindow({ coversEveryUtterance: true });
+
+    ownName.beginUtterance('Je regarde votre agenda.');
+    const whileSaying = ownName.isCovering(1000);
+    ownName.endUtterance(4000);
+
+    expect(whileSaying).toBe(true);
+    expect(ownName.isCovering(4000 + NAME_MARGIN_MS - 1)).toBe(true);
+    expect(ownName.isCovering(4000 + NAME_MARGIN_MS)).toBe(false);
+  });
+
+  it('covers nothing before Beni says anything', () => {
+    const ownName = new OwnNameWindow({ coversEveryUtterance: true });
+
+    expect(ownName.isCovering(0)).toBe(false);
   });
 });

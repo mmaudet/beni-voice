@@ -11,8 +11,11 @@ import { waitUntil } from './wait-until.ts';
 /** How long a test waits for what the fake cockpit and the recorder do on their own. */
 const WAIT_MS = 1_000;
 
-/** The recorder on a session with the fake cockpit, with the frames that it hands out. */
-function setUp(): {
+/**
+ * The recorder on an intercom with the fake cockpit, with the frames that it hands out, and the
+ * listener that it tells that the robot is gone, or back, if the test gives one.
+ */
+function setUp(onPresence?: (present: boolean) => void): {
   readonly clock: FakeClock;
   readonly cockpit: FakeIntercom;
   readonly recorder: ReturnType<typeof makeRobotRecorder>;
@@ -20,13 +23,13 @@ function setUp(): {
 } {
   const clock = new FakeClock();
   const cockpit = new FakeIntercom({ now: () => clock.now() });
-  const session = makeIntercomSession({
+  const intercom = makeIntercomSession({
     url: 'ws://127.0.0.1:8000/ws/intercom',
     connect: cockpit.connect,
     clock,
     signal: new AbortController().signal,
   });
-  const recorder = makeRobotRecorder({ session, clock, startTimeoutMs: 3_000 });
+  const recorder = makeRobotRecorder({ intercom, clock, startTimeoutMs: 3_000, onPresence });
   return { clock, cockpit, recorder, frames: [] };
 }
 
@@ -101,19 +104,10 @@ describe("the robot's recorder, through nebi-cockpit's intercom", () => {
   });
 
   it('says that the robot is gone when no frame comes for 2 s as it records, then that it is back, without ending the recording', async () => {
-    const { clock, cockpit, frames } = setUp();
     const presence: string[] = [];
-    const recorder = makeRobotRecorder({
-      session: makeIntercomSession({
-        url: 'ws://127.0.0.1:8000/ws/intercom',
-        connect: cockpit.connect,
-        clock,
-        signal: new AbortController().signal,
-      }),
-      clock,
-      startTimeoutMs: 3_000,
-      onPresence: (present) => presence.push(present ? 'back' : 'gone'),
-    });
+    const { clock, cockpit, recorder, frames } = setUp((present) =>
+      presence.push(present ? 'back' : 'gone'),
+    );
     const losses: string[] = [];
     const starting = recorder.start(
       (frame) => frames.push(frame),
@@ -137,19 +131,10 @@ describe("the robot's recorder, through nebi-cockpit's intercom", () => {
   });
 
   it('says that the robot is gone as soon as nebi-cockpit says that it dropped, and back once its microphone comes again', async () => {
-    const { clock, cockpit, frames } = setUp();
     const presence: string[] = [];
-    const recorder = makeRobotRecorder({
-      session: makeIntercomSession({
-        url: 'ws://127.0.0.1:8000/ws/intercom',
-        connect: cockpit.connect,
-        clock,
-        signal: new AbortController().signal,
-      }),
-      clock,
-      startTimeoutMs: 3_000,
-      onPresence: (present) => presence.push(present ? 'back' : 'gone'),
-    });
+    const { cockpit, recorder, frames } = setUp((present) =>
+      presence.push(present ? 'back' : 'gone'),
+    );
     const starting = recorder.start((frame) => frames.push(frame));
     await waitUntil(() => cockpit.story.includes('start'), WAIT_MS);
     cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
@@ -164,6 +149,55 @@ describe("the robot's recorder, through nebi-cockpit's intercom", () => {
 
     expect(whileDropped).toEqual(['gone']);
     expect(presence).toEqual(['gone', 'back']);
+  });
+
+  it('does not say that the robot is back for a frame that comes while nebi-cockpit says that it is not connected, but for the next once it says that it is', async () => {
+    const presence: string[] = [];
+    const { cockpit, recorder, frames } = setUp((present) =>
+      presence.push(present ? 'back' : 'gone'),
+    );
+    const starting = recorder.start((frame) => frames.push(frame));
+    await waitUntil(() => cockpit.story.includes('start'), WAIT_MS);
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    await starting;
+
+    cockpit.setRobotConnected(false);
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    const whileTheLinkIsDown = [...presence];
+    cockpit.setRobotConnected(true);
+    const whenTheLinkIsBack = [...presence];
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+
+    expect(whileTheLinkIsDown).toEqual(['gone']);
+    expect(whenTheLinkIsBack).toEqual(['gone']);
+    expect(presence).toEqual(['gone', 'back']);
+  });
+
+  it('lets the intercom go 3 s after a discard, as after a stop, and hands out no frame after it', async () => {
+    const { clock, cockpit, recorder, frames } = setUp();
+    const starting = recorder.start((frame) => frames.push(frame));
+    await waitUntil(() => cockpit.story.includes('start'), WAIT_MS);
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    const started = await starting;
+    const handedOutBefore = frames.length;
+
+    if (started.ok) {
+      await started.recording.discard();
+    }
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    await clock.advance(2_999);
+    const storyBeforeTheLinger = [...cockpit.story];
+    await clock.advance(1);
+
+    // The 128 samples that did not make a whole frame are dropped, not padded as a stop does.
+    expect(started.ok).toBe(true);
+    expect(handedOutBefore).toBe(1);
+    expect(frames).toHaveLength(1);
+    expect(storyBeforeTheLinger).toEqual(['start']);
+    expect(cockpit.story).toEqual(['start', 'stop']);
   });
 
   it('fails to start when the robot gives no audio within the start timeout, and lets the intercom go', async () => {

@@ -4,7 +4,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { fetchConfig, makeBrainSettings, makeConversationSettings } from './config.ts';
+import {
+  fetchConfig,
+  listensThroughTheRobot,
+  makeBrainSettings,
+  makeConversationSettings,
+  type OutputSettings,
+} from './config.ts';
 
 const SHIPPED_CONFIG = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 
@@ -786,6 +792,22 @@ describe('the output target setting', () => {
       ok: false,
       errors: ['"input" in beni-voice.config.json must be "robot" or "mac", not "headset"'],
     });
+  });
+
+  it.each<{ what: string; output: OutputSettings; listens: boolean }>([
+    { what: "the Mac's output", output: { kind: 'mac' }, listens: false },
+    {
+      what: "the robot's output and the Mac's microphone",
+      output: { kind: 'robot', cockpitUrl: 'http://127.0.0.1:8000/', input: 'mac' },
+      listens: false,
+    },
+    {
+      what: "the robot's output and its own microphone",
+      output: { kind: 'robot', cockpitUrl: 'http://127.0.0.1:8000/', input: 'robot' },
+      listens: true,
+    },
+  ])('says whether Beni listens through the robot with $what', ({ output, listens }) => {
+    expect(listensThroughTheRobot(output)).toBe(listens);
   });
 
   it('is overridden by the environment', async () => {

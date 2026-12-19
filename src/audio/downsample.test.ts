@@ -24,6 +24,31 @@ function makeToneFrames(hertz: number, amplitude: number, seconds: number): Uint
   return frames;
 }
 
+/** The chunks joined into the one PCM that they make. */
+function joinChunks(chunks: readonly Uint8Array[]): Uint8Array {
+  const joined = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return joined;
+}
+
+/**
+ * The PCM cut into chunks of the byte lengths, taken in turn over and over, the last chunk
+ * shorter if the PCM ends in it. A chunk is a view of the PCM, as a message of a socket may be.
+ */
+function cutIntoChunks(pcm: Uint8Array, lengths: readonly number[]): Uint8Array[] {
+  const chunks: Uint8Array[] = [];
+  for (let offset = 0, turn = 0; offset < pcm.length; turn += 1) {
+    const length = lengths[turn % lengths.length] ?? 1;
+    chunks.push(pcm.subarray(offset, offset + length));
+    offset += length;
+  }
+  return chunks;
+}
+
 /** All the frames that the downsampler hands out for the PCM, in order, the last one flushed. */
 function downsample(pcm: readonly Uint8Array[]): AudioFrame[] {
   const downsampler = new MicrophoneDownsampler();
@@ -62,5 +87,30 @@ describe("the robot microphone's downsampling, from 48 kHz to 16 kHz", () => {
     expect(frames).toHaveLength(94);
     expect(frames.every((frame) => frame.length === 512)).toBe(true);
     expect([...(frames.at(-1) ?? [])].slice(384).every((sample) => sample === 0)).toBe(true);
+  });
+
+  it.each([
+    { chunks: 'of odd byte lengths, which cut samples in two', lengths: [1, 3, 1_001, 7] },
+    { chunks: 'of a number of samples that three does not divide', lengths: [2, 4, 10, 1_922] },
+    { chunks: 'of one byte', lengths: [1] },
+  ])(
+    'hands out the same frames for PCM in chunks $chunks as for the PCM in one push',
+    ({ lengths }) => {
+      const pcm = joinChunks(makeToneFrames(1_000, 10_000, 1));
+
+      const inOnePush = downsample([pcm]);
+      const inChunks = downsample(cutIntoChunks(pcm, lengths));
+
+      expect(inOnePush.length).toBeGreaterThan(30);
+      expect(inChunks).toEqual(inOnePush);
+    },
+  );
+
+  it('drops a last byte that is no whole sample, as the audio ends', () => {
+    const pcm = joinChunks(makeToneFrames(1_000, 10_000, 1));
+
+    const withAStrayByte = downsample([joinChunks([pcm, new Uint8Array([1])])]);
+
+    expect(withAStrayByte).toEqual(downsample([pcm]));
   });
 });

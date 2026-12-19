@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { makeNebiBody } from '../adapters/nebi-body.ts';
+import { makeNebiIntercom } from '../adapters/nebi-intercom.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
@@ -859,6 +860,7 @@ function makeRobotConversation(session: RobotSession, ports: RobotConversationPo
     signal,
     logger: logs.logger,
     clock: SYSTEM_CLOCK,
+    intercom: makeNebiIntercom({ url: cockpitProxy.url, signal, clock: SYSTEM_CLOCK }),
     renderSpeech: async (text) => {
       const speech = await conversation.renderSpeech(text);
       rendered.push({ text, frameCount: speech.ok ? countIntercomFrames(speech.wav) : 0 });

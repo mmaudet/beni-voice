@@ -1,17 +1,18 @@
 import { MicrophoneDownsampler } from '../audio/downsample.ts';
 import type { Clock, Recorder, RecordingStop } from '../conversation/ports.ts';
-import type { IntercomSession } from './nebi-intercom.ts';
+import type { IntercomSession, RobotLinkListener } from './nebi-intercom.ts';
 
 export interface RobotRecorderOptions {
   /** The robot's intercom, which Beni's voice shares. */
-  readonly session: Pick<IntercomSession, 'listen'>;
+  readonly intercom: Pick<IntercomSession, 'listen'>;
   readonly clock: Clock;
   /** How long the robot's microphone may take to give its first frame once the intercom starts. */
   readonly startTimeoutMs: number;
   /**
-   * Told, as it records, that the robot is gone, false, when no frame of its microphone has come for
-   * 2 s, as when it drops off the Wi-Fi, and that it is back, true, once one comes again. The
-   * recording goes on: nebi-cockpit reconnects the robot by itself.
+   * Told, as it records, that the robot is gone, false, when nebi-cockpit says that it dropped or no
+   * frame of its microphone has come for 2 s, as when it drops off the Wi-Fi, and that it is back,
+   * true, once a frame comes again while the cockpit says that it is connected. The recording goes
+   * on: nebi-cockpit reconnects the robot by itself.
    */
   readonly onPresence?: ((present: boolean) => void) | undefined;
 }
@@ -23,6 +24,72 @@ const PRESENCE_TIMEOUT_MS = 2_000;
 type CaptureState = 'starting' | 'recording' | 'ended';
 
 /**
+ * Whether the robot is there while its microphone is recorded: it is gone once nebi-cockpit says
+ * that it dropped, or once no frame has come for a while, and back once a frame comes while the
+ * cockpit says that it is connected. Each change is told once.
+ */
+interface PresenceWatch {
+  /** The recording begins: the robot is there until it is gone. */
+  begin(): void;
+  /** The recording ends, and the robot is no longer watched. */
+  end(): void;
+  /** A frame of the robot's microphone has come. */
+  hearFrame(): void;
+  /** nebi-cockpit says whether the robot is connected to it. */
+  hearLink: RobotLinkListener;
+}
+
+function makePresenceWatch(
+  clock: Clock,
+  onPresence: ((present: boolean) => void) | undefined,
+): PresenceWatch {
+  let watching = false;
+  let gone = false;
+  // What nebi-cockpit last said of the link, which holds when the intercom starts: it refuses to
+  // start without a robot.
+  let linked = true;
+  let cancelTimeout: () => void = () => undefined;
+  const reportGone = (): void => {
+    if (watching && !gone) {
+      gone = true;
+      onPresence?.(false);
+    }
+  };
+  /** Counts the robot as gone once no frame has come for a while. */
+  const watchTheSilence = (): void => {
+    cancelTimeout();
+    cancelTimeout = clock.after(PRESENCE_TIMEOUT_MS, reportGone);
+  };
+  return {
+    begin: () => {
+      watching = true;
+      watchTheSilence();
+    },
+    end: () => {
+      watching = false;
+      cancelTimeout();
+    },
+    hearFrame: () => {
+      if (!watching) {
+        return;
+      }
+      // A frame that comes while the cockpit says that the robot is not connected is no sign of it.
+      if (gone && linked) {
+        gone = false;
+        onPresence?.(true);
+      }
+      watchTheSilence();
+    },
+    hearLink: (connected) => {
+      linked = connected;
+      if (!connected) {
+        reportGone();
+      }
+    },
+  };
+}
+
+/**
  * The robot's microphone as Beni's ear: the frames that nebi-cockpit's intercom streams once it is
  * started, turned into the Mac's frames. A recording holds the intercom, which turns the robot's
  * microphone on, and stopping or discarding it lets the intercom go as after a talk. The frames are
@@ -32,62 +99,39 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
   return {
     start: async (onFrame, onLost) => {
       const downsampler = new MicrophoneDownsampler();
-      const capture: {
-        state: CaptureState;
-        lost: string | null;
-        gone: boolean;
-        cancelWatch: () => void;
-      } = { state: 'starting', lost: null, gone: false, cancelWatch: () => undefined };
-      /** Says once, as it records, that the robot is gone, until its microphone comes again. */
-      const reportGone = (): void => {
-        if (capture.state === 'recording' && !capture.gone) {
-          capture.gone = true;
-          options.onPresence?.(false);
-        }
+      const presence = makePresenceWatch(options.clock, options.onPresence);
+      const capture: { state: CaptureState; lost: string | null } = {
+        state: 'starting',
+        lost: null,
       };
-      /** Counts the robot as gone once no frame has come for a while, as it records. */
-      const watchPresence = (): void => {
-        capture.cancelWatch();
-        capture.cancelWatch = options.clock.after(PRESENCE_TIMEOUT_MS, reportGone);
-      };
-      const end = (state: CaptureState): void => {
-        capture.state = state;
-        capture.cancelWatch();
+      const end = (): void => {
+        capture.state = 'ended';
+        presence.end();
       };
       const firstFrame = Promise.withResolvers<RecordingStop>();
-      const listening = await options.session.listen(
-        (pcm) => {
+      const listening = await options.intercom.listen({
+        onFrame: (pcm) => {
           if (capture.state === 'ended') {
             return;
           }
           if (capture.state === 'recording') {
-            if (capture.gone) {
-              capture.gone = false;
-              options.onPresence?.(true);
-            }
-            watchPresence();
+            presence.hearFrame();
           }
           for (const frame of downsampler.push(pcm)) {
             onFrame(frame);
             firstFrame.resolve({ ok: true });
           }
         },
-        (reason) => {
+        onClosed: (reason) => {
           capture.lost = reason;
           if (capture.state === 'recording') {
-            end('ended');
+            end();
             onLost?.(reason);
           }
           firstFrame.resolve({ ok: false, error: reason });
         },
-        // nebi-cockpit says at once that the robot dropped, before its microphone has been silent
-        // for long; the robot is back once its microphone comes again.
-        (connected) => {
-          if (!connected) {
-            reportGone();
-          }
-        },
-      );
+        onRobotLink: presence.hearLink,
+      });
       if (!listening.ok) {
         return listening;
       }
@@ -101,12 +145,12 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
       const first = await firstFrame.promise;
       cancelTimeout();
       if (!first.ok) {
-        end('ended');
+        end();
         listening.stop();
         return first;
       }
       capture.state = 'recording';
-      watchPresence();
+      presence.begin();
       return {
         ok: true,
         recording: {
@@ -118,7 +162,7 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
                   : { ok: false, error: `the capture stopped: ${capture.lost}` },
               );
             }
-            end('ended');
+            end();
             for (const frame of downsampler.flush()) {
               onFrame(frame);
             }
@@ -126,7 +170,7 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
             return Promise.resolve({ ok: true });
           },
           discard: (): Promise<void> => {
-            end('ended');
+            end();
             listening.stop();
             return Promise.resolve();
           },

@@ -18,6 +18,7 @@ import {
 } from './fake-http-server.ts';
 import { FakeIntercom } from './fake-intercom.ts';
 import { makeNebiBody } from './nebi-body.ts';
+import { makeNebiIntercom } from './nebi-intercom.ts';
 import { waitUntil } from './wait-until.ts';
 
 /** The sessions of the bodies that a test made, which end with it. */
@@ -77,7 +78,12 @@ function makeBody(
     resumeCheckMs: RESUME_CHECK_MS,
     logger: makeLogger(logs),
     clock,
-    connect: new FakeIntercom({ now: () => clock.now() }).connect,
+    intercom: makeNebiIntercom({
+      url: cockpit.url,
+      signal: session.signal,
+      clock,
+      connect: new FakeIntercom({ now: () => clock.now() }).connect,
+    }),
     renderSpeech: () => Promise.resolve({ ok: false, error: 'no voice in this test' }),
   });
 }
@@ -262,12 +268,13 @@ function startVoiceTest(options: VoiceTestOptions = {}): VoiceTest {
   const session = options.session ?? new AbortController();
   sessions.push(session);
   const { wav } = options.speech ?? makeSpeech(1);
+  const url = options.url ?? COCKPIT_URL;
   const body = makeNebiBody({
-    url: options.url ?? COCKPIT_URL,
+    url,
     signal: session.signal,
     logger: makeLogger(options.logs ?? []),
     clock,
-    connect: intercom.connect,
+    intercom: makeNebiIntercom({ url, signal: session.signal, clock, connect: intercom.connect }),
     renderSpeech: options.render ?? (() => Promise.resolve({ ok: true, wav })),
   });
   return { clock, intercom, body };

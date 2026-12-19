@@ -446,8 +446,9 @@ export class Conversation {
    */
   #nextQuestionFrames: AudioFrame[] | null = null;
   /**
-   * When Beni's own voice may fill the microphone with its name, which the wake word detector must
-   * not hear, as it would take it for the wake phrase.
+   * When Beni's own voice may fill the microphone with what the wake word detector must not hear,
+   * as it would take it for the wake phrase: its name, or, when Beni listens through the robot's
+   * microphone, whatever it says.
    */
   readonly #ownName: OwnNameWindow;
   /** The question being asked, while the presenter speaks. */

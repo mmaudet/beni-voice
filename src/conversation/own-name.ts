@@ -38,10 +38,13 @@ export function isNameSaid(text: string): boolean {
  *
  * Beni's voice says utterances, each the audio of one request to a voice: the acknowledgement that
  * fills the wait while the brain reads Twake, and the answer. Beni cannot tell where in an
- * utterance's audio a word falls, so an utterance whose text names Beni covers the microphone
- * whole, from the moment its audio starts to play to NAME_MARGIN_MS after it ends, and no finer: an
- * answer of three sentences, one of which says the name, covers all three. An utterance that does
- * not name Beni covers nothing.
+ * utterance's audio a word falls, so an utterance that covers the microphone covers it whole, from
+ * the moment its audio starts to play to NAME_MARGIN_MS after it ends, and no finer: an answer of
+ * three sentences, one of which says the name, covers all three. In the Mac's microphone, an
+ * utterance covers it when its text names Beni, and one that does not covers nothing. The robot's
+ * microphone hears Beni's own voice loud enough to wake it, whatever it says (ADR 0002), so when
+ * Beni listens through it, every utterance covers the microphone, as the window is told when it is
+ * made.
  *
  * The acknowledgements are fixed, and none names Beni (the sources' tests pin it), so on the Mac
  * only the answers are given to this window. On the robot, whose body is asked to say a text
@@ -59,9 +62,7 @@ export class OwnNameWindow {
   /** The monotonic time up to which the last utterance that covered it covers the microphone. */
   #coveredUntil = Number.NEGATIVE_INFINITY;
 
-  constructor(
-    options: { readonly coversEveryUtterance: boolean } = { coversEveryUtterance: false },
-  ) {
+  constructor(options: { readonly coversEveryUtterance: boolean }) {
     this.#coversEveryUtterance = options.coversEveryUtterance;
   }
 

@@ -1,7 +1,8 @@
 import { INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import type { BodyCommandResult, BodySayResult, Clock } from '../conversation/ports.ts';
+import { makeServiceUrl } from '../http.ts';
 import { isRecord } from '../json.ts';
-import type { ConnectIntercom, IntercomSocket } from './intercom-socket.ts';
+import { type ConnectIntercom, connectWebSocket, type IntercomSocket } from './intercom-socket.ts';
 
 export interface IntercomSessionOptions {
   /** nebi-cockpit's intercom, such as ws://127.0.0.1:8000/ws/intercom. */
@@ -27,29 +28,30 @@ export interface IntercomSession {
    */
   check(): Promise<BodyCommandResult>;
   /**
-   * Starts the intercom, unless it is started, and hands each frame of the robot's microphone, 20
-   * ms of 48 kHz mono 16-bit samples, to onFrame until the listening stops, which lets the intercom
-   * go as after a talk. Resolves once the intercom is started. onClosed is told, once, when the
-   * cockpit closes the intercom while it listens, which ends the listening. onRobot, if given, is
-   * told whether the robot is connected to the cockpit, each time the cockpit says it.
+   * Starts the intercom, unless it is started, and tells the listener of the robot's microphone
+   * until the listening stops, which lets the intercom go as after a talk. Resolves once the
+   * intercom is started.
    */
-  listen(
-    onFrame: MicrophoneListener,
-    onClosed: (reason: string) => void,
-    onRobot?: RobotListener,
-  ): Promise<Listening>;
+  listen(listener: MicrophoneListener): Promise<Listening>;
 }
 
-/** Told of each frame of the robot's microphone, as nebi-cockpit streams it. */
-export type MicrophoneListener = (pcm: Uint8Array) => void;
-
 /** Told whether the robot is connected to nebi-cockpit, as the cockpit's state says. */
-export type RobotListener = (connected: boolean) => void;
+export type RobotLinkListener = (connected: boolean) => void;
 
-/** Who hears what the cockpit says of the robot on a connection: its microphone, and its link. */
+/** What listens to the robot's microphone through the intercom, and what it is told. */
+export interface MicrophoneListener {
+  /** Told of each frame of the robot's microphone: 20 ms of 48 kHz mono 16-bit samples. */
+  readonly onFrame: (pcm: Uint8Array) => void;
+  /** Told, once, when the cockpit closes the intercom while it listens, which ends the listening. */
+  readonly onClosed: (reason: string) => void;
+  /** Told whether the robot is connected to the cockpit, each time the cockpit says it. */
+  readonly onRobotLink: RobotLinkListener;
+}
+
+/** Who hears what the cockpit says on a connection: the robot's microphone, and its link. */
 interface CockpitHearers {
-  readonly microphone: MicrophoneListener;
-  readonly robot: RobotListener;
+  readonly microphone: (pcm: Uint8Array) => void;
+  readonly robotLink: RobotLinkListener;
 }
 
 /** A listening to the robot's microphone, which stop ends, or why there is none. */
@@ -108,18 +110,16 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
   /** Settles once the last talk has stopped talking, so that the next one talks after it. */
   let lastTalk: Promise<void> = Promise.resolve();
   /** Who listens to the robot's microphone now. */
-  const microphones = new Set<MicrophoneListener>();
-  /** Who is told whether the robot is connected now. */
-  const robots = new Set<RobotListener>();
+  const listeners = new Set<MicrophoneListener>();
   const hearers: CockpitHearers = {
     microphone: (pcm) => {
-      for (const hear of microphones) {
-        hear(pcm);
+      for (const listener of listeners) {
+        listener.onFrame(pcm);
       }
     },
-    robot: (connected) => {
-      for (const hear of robots) {
-        hear(connected);
+    robotLink: (connected) => {
+      for (const listener of listeners) {
+        listener.onRobotLink(connected);
       }
     },
   };
@@ -236,34 +236,28 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
       release();
       return joined.ok ? { ok: true } : joined;
     },
-    listen: async (onFrame, onClosed, onRobot) => {
+    listen: async (listener) => {
       const joined = await hold();
       if (!joined.ok) {
         release();
         return joined;
       }
-      // Functions of its own, so that each listening is told of the robot once, and ends once.
-      const hear: MicrophoneListener = (pcm) => {
-        onFrame(pcm);
-      };
-      const hearRobot: RobotListener = (connected) => {
-        onRobot?.(connected);
-      };
-      microphones.add(hear);
-      robots.add(hearRobot);
+      // An object of its own, so that a listener that is given twice listens twice, and each of its
+      // listenings ends once.
+      const listening = { ...listener };
+      listeners.add(listening);
       const { closed } = joined.connection;
       const end = (): boolean => {
         closed.removeEventListener('abort', onClose);
-        robots.delete(hearRobot);
-        const listening = microphones.delete(hear);
-        if (listening) {
+        const wasListening = listeners.delete(listening);
+        if (wasListening) {
           release();
         }
-        return listening;
+        return wasListening;
       };
       const onClose = (): void => {
         if (end()) {
-          onClosed("nebi-cockpit's intercom closed");
+          listener.onClosed("nebi-cockpit's intercom closed");
         }
       };
       closed.addEventListener('abort', onClose, { once: true });
@@ -275,6 +269,38 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
       };
     },
   };
+}
+
+/** Where nebi-cockpit is, and how to reach its intercom. */
+export interface NebiIntercomOptions {
+  /** Base URL of nebi-cockpit's HTTP API, such as http://127.0.0.1:8000. */
+  readonly url: string;
+  readonly clock: Clock;
+  /** Aborting it ends the session. */
+  readonly signal: AbortSignal;
+  /** Connects to nebi-cockpit's intercom: with Node's own WebSocket client if unset. */
+  readonly connect?: ConnectIntercom | undefined;
+}
+
+/**
+ * The intercom of the robot that the nebi-cockpit at the URL holds, which Beni's voice and the
+ * robot's microphone share: one session for the whole of beni-voice's run, so that one is made
+ * where the run begins and given to each that needs it.
+ */
+export function makeNebiIntercom(options: NebiIntercomOptions): IntercomSession {
+  return makeIntercomSession({
+    url: makeIntercomUrl(options.url),
+    connect: options.connect ?? connectWebSocket,
+    clock: options.clock,
+    signal: options.signal,
+  });
+}
+
+/** nebi-cockpit's intercom, beside its HTTP API: ws for http, wss for https. */
+function makeIntercomUrl(base: string): string {
+  const url = makeServiceUrl(base, 'ws/intercom');
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.href;
 }
 
 /** Connects to the intercom and starts it, which turns the robot's microphone on. */
@@ -334,11 +360,14 @@ class IntercomConnection {
       },
       onText: (text) => {
         const message = parseCockpitMessage(text);
-        if (message?.kind === 'state') {
-          hearers.robot(message.connected);
+        if (message === null) {
+          return;
         }
-        if (message !== null) {
-          this.#hand(message);
+        // Who waits for the cockpit's answer is handed it first, so that a listener of the robot's
+        // link that throws cannot keep it from them.
+        this.#hand(message);
+        if (message.kind === 'state') {
+          hearers.robotLink(message.connected);
         }
       },
       // The robot's microphone, which only who listens to it is told of: nobody keeps it.
