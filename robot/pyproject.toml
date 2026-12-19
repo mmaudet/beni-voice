@@ -1,0 +1,13 @@
+[project]
+name = "beni-robot"
+version = "0.1.0"
+description = "nebi-cockpit and the nebi CLI, pinned for beni-voice's robot output."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "nebi-cli==0.2.0",
+    "nebi-cockpit==0.3.0",
+    "nebi-lib[sim]==0.2.0",
+]
+
+[tool.uv]
+package = false

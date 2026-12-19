@@ -12,7 +12,8 @@
 # nebi-cockpit listens on robot.cockpitUrl, which must be on 127.0.0.1. BENI_COCKPIT_URL overrides
 # it, as it does for beni-voice.
 #
-# NEBI_COCKPIT_BIN      the nebi-cockpit command (default: nebi-cockpit, from pip install nebi-cockpit)
+# NEBI_COCKPIT_BIN      the nebi-cockpit command (default: the one of the robot/ uv project, which this
+#                       script installs first with uv sync --locked --project robot)
 # BENI_COCKPIT_SIM      "on" (default) starts the simulator; "off" starts against a real robot
 # BENI_COCKPIT_RUN_DIR  its working directory, where it keeps its log and this script's pid file
 #                       (default: .robot-cockpit)
@@ -20,7 +21,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="$ROOT/beni-voice.config.json"
-COCKPIT_BIN="${NEBI_COCKPIT_BIN:-nebi-cockpit}"
+ROBOT_PROJECT="$ROOT/robot"
+COCKPIT_BIN="${NEBI_COCKPIT_BIN:-$ROBOT_PROJECT/.venv/bin/nebi-cockpit}"
 RUN_DIR="${BENI_COCKPIT_RUN_DIR:-$ROOT/.robot-cockpit}"
 PID_FILE="$RUN_DIR/cockpit.pid"
 LOG_FILE="$RUN_DIR/cockpit.log"
@@ -98,8 +100,14 @@ start() {
   if is_port_taken; then
     die "something that this script did not start already listens on $BASE: stop it, or choose another robot.cockpitUrl"
   fi
+  if [ -z "${NEBI_COCKPIT_BIN:-}" ]; then
+    require uv
+    # Quick when the robot/ project is installed already; it pins nebi's versions.
+    uv sync --locked --project "$ROBOT_PROJECT" --quiet ||
+      die "the robot/ uv project could not be installed: run uv sync --locked --project robot"
+  fi
   command -v "$COCKPIT_BIN" >/dev/null ||
-    die "no nebi-cockpit command ($COCKPIT_BIN). Install it with: pip install nebi-cockpit"
+    die "no nebi-cockpit command ($COCKPIT_BIN). Install it with: uv sync --locked --project robot"
   mkdir -p "$RUN_DIR"
   rm -f "$PID_FILE"
   local sim_flag=()
