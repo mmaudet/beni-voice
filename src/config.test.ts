@@ -715,25 +715,17 @@ describe('the output target setting', () => {
     expect(loaded.ok && loaded.config.output).toEqual({ kind: 'mac' });
   });
 
-  it('selects the robot, with the daemon URL and the TTS endpoint port', async () => {
+  it("selects the robot, with nebi-cockpit's URL", async () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'robot',
-      robot: {
-        backend: 'nebi',
-        daemonUrl: 'http://127.0.0.1:8770',
-        ttsPort: 8771,
-        cockpitUrl: 'http://127.0.0.1:8000',
-      },
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
     });
 
     const loaded = await fetchConfig(path, {});
 
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
-      backend: 'nebi',
-      daemonUrl: 'http://127.0.0.1:8770/',
-      ttsPort: 8771,
       cockpitUrl: 'http://127.0.0.1:8000/',
     });
   });
@@ -742,33 +734,37 @@ describe('the output target setting', () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'mac',
-      robot: {
-        backend: 'nebi',
-        daemonUrl: 'http://127.0.0.1:8770',
-        ttsPort: 8771,
-        cockpitUrl: 'http://127.0.0.1:8000',
-      },
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
     });
 
     const loaded = await fetchConfig(path, {
       BENI_OUTPUT: 'robot',
-      BENI_ROBOT_BACKEND: 'daemon',
-      BENI_DAEMON_URL: 'http://127.0.0.1:18770',
-      BENI_TTS_PORT: '18771',
       BENI_COCKPIT_URL: 'http://127.0.0.1:9000',
     });
 
     expect(loaded.ok && loaded.config.output).toEqual({
       kind: 'robot',
-      backend: 'daemon',
-      daemonUrl: 'http://127.0.0.1:18770/',
-      ttsPort: 18771,
       cockpitUrl: 'http://127.0.0.1:9000/',
     });
   });
 
+  it('ignores the robot settings and the environment variables that it does not know', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { voice: 'loud', port: 9000, cockpitUrl: 'http://127.0.0.1:8000' },
+    });
+
+    const loaded = await fetchConfig(path, { BENI_ROBOT_VOICE: 'loud', BENI_ROBOT_PORT: '9000' });
+
+    expect(loaded.ok && loaded.config.output).toEqual({
+      kind: 'robot',
+      cockpitUrl: 'http://127.0.0.1:8000/',
+    });
+  });
+
   it('ignores the robot settings for the Mac', async () => {
-    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', robot: { ttsPort: 'none' } });
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', robot: { cockpitUrl: 'none' } });
 
     const loaded = await fetchConfig(path, {});
 
@@ -779,7 +775,7 @@ describe('the output target setting', () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'robot',
-      robot: { daemonUrl: 'ftp://127.0.0.1', ttsPort: 70_000 },
+      robot: { cockpitUrl: 'ftp://127.0.0.1' },
     });
 
     const unknown = await fetchConfig(path, { BENI_OUTPUT: 'speaker' });
@@ -792,10 +788,7 @@ describe('the output target setting', () => {
     expect(unusable).toEqual({
       ok: false,
       errors: [
-        '"robot.backend" in beni-voice.config.json must be "nebi" or "daemon", not undefined',
-        '"robot.daemonUrl" in beni-voice.config.json must be an http(s) URL, not "ftp://127.0.0.1"',
-        '"robot.ttsPort" in beni-voice.config.json must be a port from 1 to 65535, not 70000',
-        '"robot.cockpitUrl" in beni-voice.config.json must be an http(s) URL, not undefined',
+        '"robot.cockpitUrl" in beni-voice.config.json must be an http(s) URL, not "ftp://127.0.0.1"',
       ],
     });
   });

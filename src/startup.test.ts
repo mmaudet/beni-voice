@@ -34,24 +34,18 @@ describe('what the startup says that it checks', () => {
     );
   });
 
-  it.each([
-    { backend: 'nebi', named: 'nebi-cockpit' },
-    { backend: 'daemon', named: "the robot's daemon" },
-  ] as const)(
-    'names $named, before the microphone, for the $backend backend',
-    ({ backend, named }) => {
-      const line = describeStartupChecks(['Twake Calendar'], { kind: 'robot', backend });
+  it('names nebi-cockpit, before the microphone, for the robot', () => {
+    const line = describeStartupChecks(['Twake Calendar'], 'robot');
 
-      expect(line).toBe(
-        'Checking ffmpeg, the voices, the transcription service, the language model, ' +
-          `Twake Calendar, ${named} and the microphone…`,
-      );
-    },
-  );
+    expect(line).toBe(
+      'Checking ffmpeg, the voices, the transcription service, the language model, ' +
+        'Twake Calendar, nebi-cockpit and the microphone…',
+    );
+  });
 });
 
-/** The Mac's output, which no backend serves. */
-const MAC = { kind: 'mac' } as const;
+/** The Mac's output, which needs no robot. */
+const MAC = 'mac';
 
 /** What is wrong with a server that started: allowed tools that it lacks or may write with. */
 interface ServerFaults {

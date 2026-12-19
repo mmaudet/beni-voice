@@ -13,18 +13,18 @@
 #   - it then holds at most 3.5 GiB of memory;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
-# Checks on scripts/robot-daemon.sh, which runs the oh-my-beni daemon in mock mode:
-#   - it starts the daemon, which listens on 127.0.0.1 only;
-#   - no key of the shell reaches the daemon;
-#   - it stops the daemon.
+# Checks on scripts/robot-cockpit.sh, which runs nebi-cockpit, here with its simulator:
+#   - it starts nebi-cockpit, which listens on 127.0.0.1 only;
+#   - no key of the shell reaches nebi-cockpit;
+#   - it stops nebi-cockpit.
 # Checks on scripts/phonon.sh, which runs Phonon's server in Docker, once its setup is done:
 #   - it starts the server, which listens on 127.0.0.1 only;
 #   - no key of the shell reaches the server;
 #   - it stops the server.
 # Then the assistant's end-to-end tests (npm run e2e) run against this service, the robot ones
-# against the mock daemon: the sway guard, a French question said back through the daemon, the
-# daemon's request to beni-voice's TTS endpoint in its contract format, Gradium's audio played by
-# the daemon, and the red LEDs of the paused robot left alone. The answer ones call the language
+# against nebi-cockpit's simulator: the phases on the LEDs, a French question said back over the
+# robot's intercom, the phrase said while Beni reads the agenda, the stops with Enter and with
+# "Hé Beni", and the follow-ups. The answer ones call the language
 # model's real API: Beni's persona, a follow-up in one session, and the startup checks of the key
 # and the model. The wake word ones replay "Hé Beni", a question and silence through the trained
 # model, Silero VAD and the transcription service, and Beni answers without a key press; they are
@@ -48,13 +48,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PORT="${BENI_SELFTEST_TRANSCRIPTION_PORT:-18765}"
 URL="http://127.0.0.1:${PORT}"
-DAEMON_PORT="${BENI_SELFTEST_DAEMON_PORT:-18770}"
-DAEMON_TTS_PORT="${BENI_SELFTEST_DAEMON_TTS_PORT:-18771}"
-DAEMON_BIN="${BENI_DAEMON_BIN:-$ROOT/../oh-my-beni/target/release/beni-daemon}"
+COCKPIT_PORT="${BENI_SELFTEST_COCKPIT_PORT:-18770}"
 PHONON_PORT="${BENI_SELFTEST_PHONON_PORT:-18880}"
 PHONON_CONTAINER="beni-phonon-selftest"
 WORK="$(mktemp -d)"
-# A stand-in key, given to the daemon script and to Phonon's, that must reach neither server.
+# A stand-in key, given to the cockpit script and to Phonon's, that must reach neither server.
 KEY_CANARY="beni-voice-selftest-canary-$$"
 SERVICE_PID=""
 # The process that probes the services of the end-to-end tests, and whether it was started at all.
@@ -104,8 +102,8 @@ cleanup() {
     kill "$SERVICE_PID" 2>/dev/null || true
     wait "$SERVICE_PID" 2>/dev/null || true
   fi
-  if [ -d "$WORK/robot-daemon" ]; then
-    robot_daemon stop >/dev/null 2>&1 || true
+  if [ -d "$WORK/robot-cockpit" ]; then
+    robot_cockpit stop >/dev/null 2>&1 || true
   fi
   if [ -f "$WORK/phonon-script.log" ]; then
     phonon stop >/dev/null 2>&1 || true
@@ -121,11 +119,7 @@ require() {
       exit 1
     }
   done
-  [ -x "$DAEMON_BIN" ] || {
-    log "missing prerequisite: the oh-my-beni daemon at $DAEMON_BIN; build it in oh-my-beni with: cargo build --release -p beni-daemon"
-    exit 1
-  }
-  # The nebi robot tests start nebi-cockpit from the robot/ uv project.
+  # The cockpit checks and the robot tests start nebi-cockpit from the robot/ uv project.
   uv sync --locked --project "$ROOT/robot" --quiet || {
     log "missing prerequisite: nebi-cockpit, from the robot/ uv project; install it with: uv sync --locked --project robot"
     exit 1
@@ -319,42 +313,42 @@ check_unusable_requests_are_rejected() {
     -F "file=@$WORK/french.wav" -F response_format=srt
 }
 
-# Runs scripts/robot-daemon.sh with the self-test's ports and folder, and the stand-in key.
-robot_daemon() {
-  BENI_DAEMON_RUN_DIR="$WORK/robot-daemon" BENI_DAEMON_URL="http://127.0.0.1:$DAEMON_PORT" \
-    BENI_TTS_PORT="$DAEMON_TTS_PORT" OPENAI_API_KEY="$KEY_CANARY" \
-    "$ROOT/scripts/robot-daemon.sh" "$@"
+# Runs scripts/robot-cockpit.sh with the self-test's port and folder, the simulator, and the
+# stand-in key.
+robot_cockpit() {
+  BENI_COCKPIT_RUN_DIR="$WORK/robot-cockpit" BENI_COCKPIT_URL="http://127.0.0.1:$COCKPIT_PORT" \
+    BENI_COCKPIT_SIM=on OPENAI_API_KEY="$KEY_CANARY" "$ROOT/scripts/robot-cockpit.sh" "$@"
 }
 
-check_robot_daemon_script() {
+check_robot_cockpit_script() {
   local pid addresses environment
-  if ! robot_daemon start >"$WORK/robot-daemon-script.log" 2>&1; then
-    fail "the mock daemon did not start; the script said:"
-    cat "$WORK/robot-daemon-script.log"
+  if ! robot_cockpit start >"$WORK/robot-cockpit-script.log" 2>&1; then
+    fail "nebi-cockpit did not start; the script said:"
+    cat "$WORK/robot-cockpit-script.log"
     return
   fi
-  pid="$(cat "$WORK/robot-daemon/daemon.pid")"
-  pass "the script starts the mock daemon on 127.0.0.1:$DAEMON_PORT"
+  pid="$(cat "$WORK/robot-cockpit/cockpit.pid")"
+  pass "the script starts nebi-cockpit's simulator on 127.0.0.1:$COCKPIT_PORT"
   addresses="$(list_listening_addresses -p "$pid" -iTCP)"
   if [ -n "$addresses" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$addresses"; then
-    pass "the mock daemon listens on 127.0.0.1 only, on $(wc -l <<<"$addresses" | tr -d ' ') ports"
+    pass "nebi-cockpit listens on 127.0.0.1 only, on $(wc -l <<<"$addresses" | tr -d ' ') ports"
   else
-    fail "the mock daemon listens on: ${addresses:-nothing}"
+    fail "nebi-cockpit listens on: ${addresses:-nothing}"
   fi
-  # ps shows the environment of the daemon, as it is not a system binary: BENI_TTS_URL proves it.
+  # ps shows the environment of nebi-cockpit, as it is not a system binary: HOME proves it.
   environment="$(ps eww -p "$pid" -o command= 2>/dev/null || true)"
-  if [[ "$environment" != *BENI_TTS_URL=* ]]; then
-    fail "the environment of the mock daemon cannot be read"
+  if [[ "$environment" != *HOME=* ]]; then
+    fail "the environment of nebi-cockpit cannot be read"
   elif [[ "$environment" == *"$KEY_CANARY"* ]]; then
-    fail "a key of the shell reached the mock daemon"
+    fail "a key of the shell reached nebi-cockpit"
   else
-    pass "no key of the shell reaches the mock daemon"
+    pass "no key of the shell reaches nebi-cockpit"
   fi
-  robot_daemon stop >/dev/null 2>&1 || true
+  robot_cockpit stop >/dev/null 2>&1 || true
   if kill -0 "$pid" 2>/dev/null; then
-    fail "the script did not stop the mock daemon (pid $pid)"
+    fail "the script did not stop nebi-cockpit (pid $pid)"
   else
-    pass "the script stops the mock daemon"
+    pass "the script stops nebi-cockpit"
   fi
 }
 
@@ -463,7 +457,7 @@ main() {
   check_latency_after_idle
   check_footprint
   check_unusable_requests_are_rejected
-  check_robot_daemon_script
+  check_robot_cockpit_script
   check_phonon_script
   check_assistant_end_to_end
   check_log_has_no_transcript

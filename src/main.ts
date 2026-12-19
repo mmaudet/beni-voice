@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-import { makeDaemonBody } from './adapters/daemon-body.ts';
 import { makeFfmpegRecorder } from './adapters/ffmpeg-recorder.ts';
 import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
 import { makeGradiumVoice } from './adapters/gradium-voice.ts';
@@ -36,7 +35,6 @@ import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { makeTerminalDisplay } from './adapters/terminal-display.ts';
 import { type Key, readKeys } from './adapters/terminal-keys.ts';
 import { makeTranscriptionClient } from './adapters/transcription-client.ts';
-import { startTtsEndpoint } from './adapters/tts-endpoint.ts';
 import {
   fetchConfig,
   makeBrainSettings,
@@ -80,10 +78,10 @@ const VOICE_FIRST_SAMPLES_LIMIT_MS = 2_000;
  */
 const VOICE_PIECE_GAP_LIMIT_MS = 2_000;
 /**
- * For the robot only. Gradium renders three short sentences, Beni's longest answer, in about 6 s,
- * and Phonon in about 2 s. The voices of the chain also share one budget under the 15 s that the
- * robot's daemon waits for the whole audio of an answer, which leaves the last one the time to
- * speak (see the conversation's ROBOT_SPEECH_BUDGET_MS).
+ * For the robot only, which speaks once the whole audio of an answer is rendered. Gradium renders
+ * three short sentences, Beni's longest answer, in about 6 s, and Phonon in about 2 s. The voices
+ * of the chain also share one budget, which leaves the last one the time to speak (see the
+ * conversation's ROBOT_SPEECH_BUDGET_MS).
  */
 const VOICE_ROBOT_LIMIT_MS = 10_000;
 /** How long the exit waits for the turn under way to end as a quit. */
@@ -170,7 +168,7 @@ async function main(): Promise<number> {
   const sources = selectSources(config.sources);
   const checks = describeStartupChecks(
     sources.map(({ displayName }) => displayName),
-    config.output,
+    config.output.kind,
   );
   process.stdout.write(`${checks}\n`);
   // The model is offered the tools of each active source as its server lists them when it starts.
@@ -190,7 +188,7 @@ async function main(): Promise<number> {
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
     logger,
   });
-  // The nebi backend renders what Beni says through the conversation, which is built with the
+  // The robot's body renders what Beni says through the conversation, which is built with the
   // output, so the body asks the conversation only once Beni speaks, when it exists.
   const output = makeOutputTarget(config.output, {
     signal: session.signal,
@@ -227,23 +225,12 @@ async function main(): Promise<number> {
     makeConversationSettings(config, config.language, findActiveSources(toolServers)),
   );
 
-  // The oh-my-beni daemon fetches the audio of what Beni says from this endpoint, served by the
-  // conversation. The nebi backend sends Beni's audio to the robot itself, so it needs no endpoint.
-  const tts =
-    config.output.kind === 'robot' && config.output.backend === 'daemon'
-      ? await startTtsEndpoint({
-          port: config.output.ttsPort,
-          renderSpeech: (text) => conversation.renderSpeech(text),
-          logger,
-        })
-      : null;
-  const ttsEndpoint = tts?.ok ? tts.endpoint : null;
   const closeServers = async (): Promise<void> => {
-    await Promise.all([ttsEndpoint?.close(), ...toolServers.map((server) => server.close())]);
+    await Promise.all(toolServers.map((server) => server.close()));
   };
   // The phrases render, and the brain reads what is slow to read cold, while the checks run, so
   // that they add as little as they can to the startup.
-  const [startupProblems] = await Promise.all([
+  const [problems] = await Promise.all([
     findStartupProblems({
       config,
       recorder,
@@ -254,10 +241,6 @@ async function main(): Promise<number> {
     conversation.renderAcknowledgements(),
     conversation.keepTheBrainWarm(),
   ]);
-  const problems = [
-    ...(tts !== null && !tts.ok ? [describeTtsEndpointProblem(tts.error)] : []),
-    ...startupProblems,
-  ];
   if (problems.length > 0) {
     await closeServers();
     process.stderr.write(problems.map((problem) => `${problem}\n`).join(''));
@@ -319,7 +302,7 @@ const PHONON_FIXES: Readonly<Record<PhononProblemKind, string>> = {
     'server again with: scripts/phonon.sh stop, then scripts/phonon.sh start',
 };
 
-/** What Phonon and Gradium may take; the robot's daemon waits for the whole audio of an answer. */
+/** What Phonon and Gradium may take; the robot speaks once the whole audio of an answer is rendered. */
 function makeVoiceLimits(output: OutputSettings['kind']): SpeechLimits {
   return {
     firstSamplesLimitMs: VOICE_FIRST_SAMPLES_LIMIT_MS,
@@ -364,7 +347,7 @@ function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): V
 interface OutputDependencies {
   readonly signal: AbortSignal;
   readonly logger: Logger;
-  /** Renders what Beni says with the voice chain, for the nebi backend. */
+  /** Renders what Beni says with the voice chain, for the robot's body. */
   readonly renderSpeech: (text: string) => Promise<Synthesis>;
 }
 
@@ -375,16 +358,13 @@ function makeOutputTarget(
   if (settings.kind === 'mac') {
     return { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
   }
-  const body =
-    settings.backend === 'nebi'
-      ? makeNebiBody({
-          url: settings.cockpitUrl,
-          signal,
-          logger,
-          renderSpeech,
-          clock: SYSTEM_CLOCK,
-        })
-      : makeDaemonBody({ url: settings.daemonUrl, signal, logger });
+  const body = makeNebiBody({
+    url: settings.cockpitUrl,
+    signal,
+    logger,
+    renderSpeech,
+    clock: SYSTEM_CLOCK,
+  });
   return { kind: 'robot', body };
 }
 
@@ -400,21 +380,11 @@ function warnAboutSources(warnings: readonly StartupWarning[], logger: Logger): 
   }
 }
 
-/** The daemon was started with this port in its BENI_TTS_URL, so moving it means a restart. */
-function describeTtsEndpointProblem(error: string): string {
-  return (
-    `beni-voice cannot serve the robot's audio: ${error}. Stop what listens on that port, ` +
-    'or choose another robot.ttsPort and restart the daemon: scripts/robot-daemon.sh stop, then start'
-  );
-}
-
 function describeOutput(settings: OutputSettings): string {
   if (settings.kind === 'mac') {
     return "Beni speaks on the Mac's speaker.";
   }
-  return settings.backend === 'nebi'
-    ? `Beni speaks through the robot, driven by nebi-cockpit at ${settings.cockpitUrl}.`
-    : `Beni speaks through the robot, whose daemon is at ${settings.daemonUrl}.`;
+  return `Beni speaks through the robot, driven by nebi-cockpit at ${settings.cockpitUrl}.`;
 }
 
 /**

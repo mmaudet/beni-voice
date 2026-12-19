@@ -1,7 +1,3 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -10,14 +6,15 @@ import { makeNebiBody } from '../adapters/nebi-body.ts';
 import { makePhononVoice } from '../adapters/phonon-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { waitUntil } from '../adapters/wait-until.ts';
-import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
 import type { LogFields, RobotBody, Synthesis } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { isRecord } from '../json.ts';
-import { fetchTestConfig, findFreePort, ROOT, THREE_SENTENCES } from './support.ts';
+import { type Cockpit, countIntercomFrames, startCockpit } from './cockpit.ts';
+import { fetchTestConfig, findFreePort, THREE_SENTENCES } from './support.ts';
 
-// End-to-end tests of the nebi robot backend, against the real nebi-cockpit that
+// End-to-end tests of the robot body that drives nebi-cockpit, against the real nebi-cockpit that
 // scripts/robot-cockpit.sh starts from the robot/ uv project, in simulator mode: no real robot is
 // contacted. Beni's audio comes from the real Phonon server that the end-to-end setup starts.
 
@@ -34,62 +31,27 @@ const SIMULATED_FAULT = { code: '0x01010001', instance: 0 };
 const RESUME_SHOWN_MS = 5_000;
 
 let config: Config;
-let cockpitUrl: string;
-let runDir: string;
+let cockpit: Cockpit;
 
 beforeAll(async () => {
   config = await fetchTestConfig();
-  cockpitUrl = `http://127.0.0.1:${String(await findFreePort())}`;
-  runDir = mkdtempSync(join(tmpdir(), 'beni-voice-cockpit-'));
-  runCockpitScript('start', { url: cockpitUrl, runDir, simulator: true });
+  cockpit = await startCockpit();
 }, 120_000);
 
 afterAll(() => {
-  runCockpitScript('stop', { url: cockpitUrl, runDir, simulator: true });
-  rmSync(runDir, { recursive: true, force: true });
+  cockpit.stop();
 });
-
-/** Where the cockpit script runs nebi-cockpit, and whether with its simulator. */
-interface CockpitSettings {
-  readonly url: string;
-  readonly runDir: string;
-  readonly simulator: boolean;
-}
-
-/** Runs the cockpit script with these settings; a failure throws, failing the test. */
-function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): void {
-  const run = spawnSync(join(ROOT, 'scripts/robot-cockpit.sh'), [command], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      BENI_COCKPIT_URL: settings.url,
-      BENI_COCKPIT_RUN_DIR: settings.runDir,
-      BENI_COCKPIT_SIM: settings.simulator ? 'on' : 'off',
-    },
-    encoding: 'utf8',
-  });
-  if (run.status !== 0) {
-    throw new Error(`scripts/robot-cockpit.sh ${command} failed:\n${run.stdout}${run.stderr}`);
-  }
-}
 
 describe('the cockpit script', () => {
   // nebi-cockpit then waits for a robot to be connected from its page, and contacts none itself.
   it('starts nebi-cockpit without its simulator, for the real robot, when told to', async () => {
-    const settings = {
-      url: `http://127.0.0.1:${String(await findFreePort())}`,
-      runDir: mkdtempSync(join(tmpdir(), 'beni-voice-cockpit-')),
-      simulator: false,
-    };
+    const withoutSimulator = await startCockpit({ simulator: false });
     try {
-      runCockpitScript('start', settings);
-
-      const status: unknown = await (await fetch(`${settings.url}/api/status`)).json();
+      const status: unknown = await (await fetch(`${withoutSimulator.url}/api/status`)).json();
 
       expect(status).toMatchObject({ connected: false, connection: { flow: 'disconnected' } });
     } finally {
-      runCockpitScript('stop', settings);
-      rmSync(settings.runDir, { recursive: true, force: true });
+      withoutSimulator.stop();
     }
   });
 });
@@ -111,7 +73,7 @@ function makeBody(options: {
     logs.push({ event, fields });
   };
   return makeNebiBody({
-    url: options.url ?? cockpitUrl,
+    url: options.url ?? cockpit.url,
     signal: options.session.signal,
     logger: { info: log, warn: log, error: log },
     clock: SYSTEM_CLOCK,
@@ -135,16 +97,6 @@ async function renderWithPhonon(text: string, signal: AbortSignal): Promise<Uint
   return speech.wav;
 }
 
-/** How many frames of audio nebi-cockpit has sent to the robot so far. */
-async function fetchFramesSentToTheRobot(): Promise<number> {
-  const response = await fetch(`${cockpitUrl}/api/audio/intercom`);
-  const status: unknown = await response.json();
-  if (!isRecord(status) || typeof status.tx_frames !== 'number') {
-    throw new Error(`nebi-cockpit's intercom status has no tx_frames: ${JSON.stringify(status)}`);
-  }
-  return status.tx_frames;
-}
-
 /** A frame of the robot's microphone, and when it came. */
 interface HeardFrame {
   readonly at: number;
@@ -163,7 +115,7 @@ interface RobotListener {
 
 async function listenToTheRobot(): Promise<RobotListener> {
   const heard: HeardFrame[] = [];
-  const socket = new WebSocket(`${cockpitUrl.replace('http:', 'ws:')}/ws/intercom`);
+  const socket = new WebSocket(`${cockpit.url.replace('http:', 'ws:')}/ws/intercom`);
   socket.binaryType = 'arraybuffer';
   socket.addEventListener('message', (event) => {
     const data: unknown = event.data;
@@ -204,13 +156,12 @@ describe("Beni's voice, through nebi-cockpit's simulated robot", () => {
     const listener = await listenToTheRobot();
     try {
       const wav = await renderWithPhonon(THREE_SENTENCES, session.signal);
-      const audio = encodeIntercomFrames(wav);
-      const frameCount = audio.ok ? audio.frames.length : 0;
+      const frameCount = countIntercomFrames(wav);
       const body = makeBody({ session, render: () => Promise.resolve({ ok: true, wav }) });
       // The room, before Beni speaks, for as long as the phrase lasts.
       const roomFrom = Date.now();
       await sleep(frameCount * INTERCOM_FRAME_MS);
-      const sentBefore = await fetchFramesSentToTheRobot();
+      const sentBefore = await cockpit.fetchFramesSent();
 
       const startedAt = Date.now();
       const said = await body.say(THREE_SENTENCES);
@@ -218,7 +169,7 @@ describe("Beni's voice, through nebi-cockpit's simulated robot", () => {
       await sleep(ECHO_DELAY_MS + 500);
 
       expect(said).toEqual({ ok: true, completed: true });
-      expect((await fetchFramesSentToTheRobot()) - sentBefore).toBe(frameCount);
+      expect((await cockpit.fetchFramesSent()) - sentBefore).toBe(frameCount);
       // The phrase took as long to send as it lasts, as it was paced as it plays.
       expect(endedAt - startedAt).toBeGreaterThanOrEqual(frameCount * INTERCOM_FRAME_MS - 100);
       const room = listener.loudShareBetween(roomFrom, startedAt);
@@ -235,17 +186,16 @@ describe("Beni's voice, through nebi-cockpit's simulated robot", () => {
     const session = new AbortController();
     try {
       const wav = await renderWithPhonon(THREE_SENTENCES, session.signal);
-      const audio = encodeIntercomFrames(wav);
-      const frameCount = audio.ok ? audio.frames.length : 0;
+      const frameCount = countIntercomFrames(wav);
       const body = makeBody({ session, render: () => Promise.resolve({ ok: true, wav }) });
-      const sentBefore = await fetchFramesSentToTheRobot();
+      const sentBefore = await cockpit.fetchFramesSent();
 
       const said = body.say(THREE_SENTENCES);
       await sleep(1_000);
       expect(await body.cancelSpeech()).toEqual({ ok: true });
 
       expect(await said).toEqual({ ok: true, completed: false });
-      const sent = (await fetchFramesSentToTheRobot()) - sentBefore;
+      const sent = (await cockpit.fetchFramesSent()) - sentBefore;
       expect(sent).toBeGreaterThan(0);
       expect(sent).toBeLessThan(frameCount);
     } finally {
@@ -278,15 +228,15 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
       const body = makeBody({ session });
 
       expect(await body.lightLeds('soft-white')).toEqual({ ok: true });
-      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [64, 43, 17, 45] });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [64, 43, 17, 45] });
       expect(await body.lightLeds('blue')).toEqual({ ok: true });
-      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
       expect(await body.lightLeds('amber')).toEqual({ ok: true });
-      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [255, 110, 0, 0] });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [255, 110, 0, 0] });
       expect(await body.turnLedsOff()).toEqual({ ok: true });
-      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
       expect(await body.releaseLeds()).toEqual({ ok: true });
-      expect(await fetchEyes()).toMatchObject({ mode: 'firmware' });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
     } finally {
       session.abort();
     }
@@ -307,13 +257,13 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
         event: 'leds_skipped',
         fields: { leds: 'amber', mode: 'FAULT' },
       });
-      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
 
       await postToTheCockpit('/api/system/hms/clear', SIMULATED_FAULT);
 
       const restored = (): boolean => logs.some(({ event }) => event === 'leds_restored');
       expect(await waitUntil(restored, RESUME_SHOWN_MS, 100)).toBe(true);
-      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [255, 110, 0, 0] });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [255, 110, 0, 0] });
     } finally {
       session.abort();
       // The cockpit refuses to clear a fault that is cleared already.
@@ -325,7 +275,7 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
 });
 
 async function postToTheCockpit(path: string, payload: object): Promise<void> {
-  const response = await fetch(`${cockpitUrl}${path}`, {
+  const response = await fetch(`${cockpit.url}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -339,16 +289,9 @@ async function postToTheCockpit(path: string, payload: object): Promise<void> {
 
 /** How many faults the simulated robot reports. */
 async function fetchActiveFaults(): Promise<number> {
-  const response = await fetch(`${cockpitUrl}/api/status`);
+  const response = await fetch(`${cockpit.url}/api/status`);
   const status: unknown = await response.json();
   const telemetry = isRecord(status) ? status.telemetry : null;
   const faults = isRecord(telemetry) ? telemetry.hms_alerts : null;
   return Array.isArray(faults) ? faults.length : 0;
-}
-
-/** What the simulated robot's eyes show, as nebi-cockpit reports it. */
-async function fetchEyes(): Promise<unknown> {
-  const response = await fetch(`${cockpitUrl}/api/eyes`);
-  const eyes: unknown = await response.json();
-  return isRecord(eyes) ? eyes.status : null;
 }

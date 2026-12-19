@@ -147,15 +147,6 @@ describe('the robot body, through nebi-cockpit', () => {
     expect(findLedRequests(cockpit)).toEqual([request]);
   });
 
-  it('reports the speech sway as off without a request, as nebi does not sway the body', async () => {
-    const cockpit = await startFakeHttpServer(cockpitWith(READY));
-    const body = makeBody(cockpit);
-
-    expect(await body.fetchSpeechSway()).toEqual({ ok: true, enabled: false });
-    expect(await body.disableSpeechSway()).toEqual({ ok: true });
-    expect(cockpit.requests).toEqual([]);
-  });
-
   it.each([
     { mode: 'PAUSED', telemetry: PAUSED },
     { mode: 'FAULT', telemetry: FAULT },

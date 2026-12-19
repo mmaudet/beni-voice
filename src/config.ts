@@ -21,23 +21,12 @@ type OutputKind = OutputTarget['kind'];
 
 const OUTPUT_KINDS = ['mac', 'robot'] as const satisfies readonly OutputKind[];
 
-const ROBOT_BACKENDS = ['nebi', 'daemon'] as const;
-
-/** Which backend drives the robot: nebi-cockpit, or the oh-my-beni daemon. */
-export type RobotBackend = (typeof ROBOT_BACKENDS)[number];
-
 /** Where Beni speaks, with what the robot needs. */
 export type OutputSettings =
   | { readonly kind: 'mac' }
   | {
       readonly kind: 'robot';
-      /** Which robot backend drives the robot: nebi-cockpit, or the oh-my-beni daemon. */
-      readonly backend: RobotBackend;
-      /** Base URL of the oh-my-beni daemon's HTTP API, for the daemon backend. */
-      readonly daemonUrl: string;
-      /** The port, on 127.0.0.1, of beni-voice's TTS endpoint, where the daemon fetches audio. */
-      readonly ttsPort: number;
-      /** Base URL of nebi-cockpit's HTTP API, for the nebi backend. */
+      /** Base URL of nebi-cockpit's HTTP API, which drives the robot. */
       readonly cockpitUrl: string;
     };
 
@@ -143,7 +132,7 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_QUESTION_SILENCE_MS,
  * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_HANDS_FREE, BENI_FOLLOW_UPS,
- * BENI_OUTPUT, BENI_DAEMON_URL, BENI_TTS_PORT and BENI_LOG_LEVEL.
+ * BENI_OUTPUT, BENI_COCKPIT_URL and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -462,36 +451,13 @@ function parseOutput(
     return { ok: true, value: { kind: 'mac' } };
   }
   const robot = isRecord(file.robot) ? file.robot : {};
-  const backend = parseChoice(
-    setting('BENI_ROBOT_BACKEND', 'robot.backend', robot.backend),
-    ROBOT_BACKENDS,
-  );
-  const daemonUrl = parseHttpUrl(setting('BENI_DAEMON_URL', 'robot.daemonUrl', robot.daemonUrl));
-  const ttsPort = parsePort(setting('BENI_TTS_PORT', 'robot.ttsPort', robot.ttsPort));
   const cockpitUrl = parseHttpUrl(
     setting('BENI_COCKPIT_URL', 'robot.cockpitUrl', robot.cockpitUrl),
   );
-  if (!backend.ok || !daemonUrl.ok || !ttsPort.ok || !cockpitUrl.ok) {
-    return {
-      ok: false,
-      errors: [
-        ...listRejection(backend),
-        ...listRejection(daemonUrl),
-        ...listRejection(ttsPort),
-        ...listRejection(cockpitUrl),
-      ],
-    };
+  if (!cockpitUrl.ok) {
+    return { ok: false, errors: [cockpitUrl.error] };
   }
-  return {
-    ok: true,
-    value: {
-      kind: 'robot',
-      backend: backend.value,
-      daemonUrl: daemonUrl.value,
-      ttsPort: ttsPort.value,
-      cockpitUrl: cockpitUrl.value,
-    },
-  };
+  return { ok: true, value: { kind: 'robot', cockpitUrl: cockpitUrl.value } };
 }
 
 /** A setting that is on or off, as the file and the environment both write it: "on" or "off". */
@@ -512,10 +478,6 @@ function parseChoice<Choice extends string>(
     return makeRejection(setting, choices.map((each) => JSON.stringify(each)).join(' or '));
   }
   return { ok: true, value: choice };
-}
-
-function parsePort(setting: Setting): Parsed<number> {
-  return parseWholeNumber(setting, { min: 1, max: 65_535, expected: 'a port from 1 to 65535' });
 }
 
 /** A whole number in a range: a number in the config file, or digits in the environment. */

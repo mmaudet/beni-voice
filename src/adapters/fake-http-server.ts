@@ -6,11 +6,11 @@ import {
 } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
+import { WAV_HEADER_BYTES } from '../audio/wav.ts';
 
 /** A request the fake server received. */
 export interface RecordedRequest {
-  /** The method and path, such as "POST /api/safety". */
+  /** The method and path, such as "POST /api/eyes/color". */
   readonly route: string;
   /** The JSON body, or null when the request has none, or another kind, such as a form. */
   readonly body: unknown;
@@ -53,7 +53,7 @@ export type FakeServerAnswer = FakeAnswer | FakeRoutes;
 
 const NOT_FOUND: FakeAnswer = { status: 404, body: { error: { message: 'not found' } } };
 
-/** An HTTP server for the adapter tests, in place of a daemon, a service or an API. */
+/** An HTTP server for the adapter tests, in place of nebi-cockpit, a service or an API. */
 export interface FakeHttpServer {
   readonly url: string;
   readonly requests: readonly RecordedRequest[];
@@ -184,18 +184,6 @@ async function sendAnswer(
   }
   response.writeHead(answer.status, { 'Content-Type': 'application/json', ...answer.headers });
   response.end(JSON.stringify(answer.body));
-}
-
-/**
- * A 16-bit mono WAV as a voice's server streams it: its header leaves the RIFF and data sizes
- * open, as they are not known yet.
- */
-export function makeStreamedWav(pcm: Uint8Array, sampleRate: number): Uint8Array {
-  const wav = encodeWav(pcm, sampleRate);
-  const header = new DataView(wav.buffer);
-  header.setUint32(4, 0xff_ff_ff_ff, true);
-  header.setUint32(40, 0xff_ff_ff_ff, true);
-  return wav;
 }
 
 /** A WAV answered as a steady stream: its header at once, then a sample every pieceMs. */
