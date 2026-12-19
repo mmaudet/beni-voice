@@ -6,7 +6,6 @@ import type {
   LedColor,
   Logger,
   RobotBody,
-  SpeechSwayReading,
   Synthesis,
 } from '../conversation/ports.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
@@ -18,10 +17,10 @@ import { makeIntercomSession } from './nebi-intercom.ts';
 // nebi-cockpit answers a command at once, from the robot link it holds.
 const COMMAND_TIMEOUT_MS = 2_000;
 
-// nebi's LED ring takes red, green, blue and white; these are beni-voice's colors, as daemon-body.ts
-// packs them for oh-my-beni. The cockpit's POST /api/eyes/color holds a color until
-// POST /api/eyes/release, with hold_sec null, as beni-voice locks the LEDs against the robot's own
-// animations. The real colors on the ring are checked next to the robot in #77.
+// nebi's LED ring takes red, green, blue and white; these are beni-voice's colors. The cockpit's
+// POST /api/eyes/color holds a color until POST /api/eyes/release, with hold_sec null, as
+// beni-voice locks the LEDs against the robot's own animations. The real colors on the ring are
+// checked next to the robot in #77.
 const LED_RGBW: Readonly<
   Record<
     LedColor,
@@ -69,10 +68,10 @@ const WHAT_TO_DO =
   'with: uv run --locked --project robot nebi setup-wifi (see Robot output in the README).';
 
 /**
- * The robot's body through nebi-cockpit, an alternative to the oh-my-beni daemon. Its LEDs go
- * through /api/eyes/color and /api/eyes/release, the robot's mode comes from /api/status, and Beni's
- * voice goes over /ws/intercom: beni-voice renders it, and nebi-cockpit's own text-to-speech is
- * never used. It never calls a route that moves the robot.
+ * The robot's body through nebi-cockpit. Its LEDs go through /api/eyes/color and
+ * /api/eyes/release, the robot's mode comes from /api/status, and Beni's voice goes over
+ * /ws/intercom: beni-voice renders it, and nebi-cockpit's own text-to-speech is never used. It
+ * never calls a route that moves the robot.
  */
 export function makeNebiBody(options: NebiBodyOptions): RobotBody {
   const fetchAnswer = (
@@ -140,11 +139,6 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     );
 
   return {
-    // nebi does not sway the robot's body while it speaks, so there is nothing to turn off, and the
-    // setting always reads off. That the body stays still while speaking is checked in #77.
-    disableSpeechSway: () => Promise.resolve({ ok: true }),
-    fetchSpeechSway: (): Promise<SpeechSwayReading> =>
-      Promise.resolve({ ok: true, enabled: false }),
     lightLeds: (color: LedColor) =>
       ledGate.change(color, () =>
         command('api/eyes/color', { ...LED_RGBW[color], hold_sec: null }),

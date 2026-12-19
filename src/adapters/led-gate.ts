@@ -32,8 +32,8 @@ export interface LedGateOptions {
 /**
  * Makes a robot's LED changes in order, skipping each while the robot is paused or faulted so that
  * the operator keeps seeing its stopped light, and making the newest skipped change once the robot
- * is resumed, never after a newer one. Shared by the oh-my-beni and nebi robot backends: each gives
- * how it reads the body's mode and how it applies one change.
+ * is resumed, never after a newer one. The robot's body gives how it reads the body's mode and how
+ * it applies one change.
  */
 export interface LedGate {
   /** Makes the change unless the robot is stopped, else holds it for the resume. */

@@ -53,7 +53,7 @@ export type FakeServerAnswer = FakeAnswer | FakeRoutes;
 
 const NOT_FOUND: FakeAnswer = { status: 404, body: { error: { message: 'not found' } } };
 
-/** An HTTP server for the adapter tests, in place of a daemon, a service or an API. */
+/** An HTTP server for the adapter tests, in place of nebi-cockpit, a service or an API. */
 export interface FakeHttpServer {
   readonly url: string;
   readonly requests: readonly RecordedRequest[];

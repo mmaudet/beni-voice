@@ -25,7 +25,6 @@ import type {
   RecordingStop,
   Speaker,
   SpeechPiece,
-  SpeechSwayReading,
   ToolCall,
   ToolDescription,
   ToolResult,
@@ -204,7 +203,7 @@ interface Script {
   readonly playbackError?: string;
   /** What each playback on the Mac's speaker does, in turn; past them, one just plays. */
   readonly playbacks?: readonly FakePlayback[];
-  /** Where Beni speaks; on the robot, its body is a fake of the daemon. */
+  /** Where Beni speaks; on the robot, its body is a fake of nebi's. */
   readonly output?: 'mac' | 'robot';
   readonly robot?: RobotScript;
   /** How long each fake takes, in clock milliseconds. */
@@ -475,19 +474,28 @@ type SpeakerEvent =
   | 'finished'
   | { readonly stoppedAtMs: number };
 
+/** How nebi-cockpit says that the robot refused to open its intercom, so that Beni cannot speak. */
+const ROBOT_REFUSES_THE_INTERCOM = 'Robot refused intercom (ret_code=3)';
+
+/** What the terminal says when the robot's voice was cut before its end. */
+const SPEECH_CUT_ON_THE_ROBOT =
+  "the robot's voice was cut before its end, as a newer speech, a cancel or the end of " +
+  "nebi-cockpit's intercom does";
+
+/** What the terminal says when the robot's body spoke without rendering the audio with Beni's voices. */
+const ROBOT_WITHOUT_BENI_VOICES =
+  "the robot spoke without Beni's voices, so it may have said something else";
+
 interface RobotScript {
-  /** What the daemon reads back once asked to keep the body still; 'unreadable' fails the read. */
-  readonly swayReadBack?: boolean | 'unreadable';
-  readonly swayRequestError?: string;
   readonly ledError?: string;
   /** Each LED command waits for the promise this returns, and throws when it rejects. */
   readonly ledsGate?: () => Promise<void>;
   readonly sayError?: string;
-  /** false for a daemon that speaks without fetching the audio from beni-voice. */
-  readonly fetchesAudio?: boolean;
+  /** false for a body that speaks without rendering the audio with Beni's voices. */
+  readonly rendersAudio?: boolean;
   /**
-   * The daemon cuts the speech of this text before its end, as a newer speech, a cancel or the
-   * robot's disconnection does: it answers the request to speak that the speech did not complete.
+   * The body cuts the speech of this text before its end, as a newer speech, a cancel or the end
+   * of the intercom does: it answers the request to speak that the speech did not complete.
    */
   readonly cutsTheSpeechOf?: string;
   /**
@@ -497,23 +505,23 @@ interface RobotScript {
   readonly quitWhileSaying?: string;
   /**
    * The presenter presses the talk key while the robot says this text, whose request to speak
-   * the daemon then never answers, unless answersTheCancelledSpeech says it does.
+   * the body then never answers, unless answersTheCancelledSpeech says it does.
    */
   readonly stopWhileSaying?: string;
   /**
-   * With stopWhileSaying, the daemon answers the request to speak once it has cancelled the speech,
-   * as the real one does: the speech did not complete.
+   * With stopWhileSaying, the body answers the request to speak once it has cancelled the speech,
+   * as nebi's does: the speech did not complete.
    */
   readonly answersTheCancelledSpeech?: boolean;
   /**
    * The presenter says "Hé Beni" while the robot says this text: the microphone hands out the end
-   * of the wake phrase as the daemon plays it. The daemon goes on, unless it is asked to cancel the
+   * of the wake phrase as the robot plays it. The body goes on, unless it is asked to cancel the
    * speech, and then never answers the request to speak.
    */
   readonly hearsTheWakePhraseWhileSaying?: string;
-  /** The same, as the daemon is asked to say this text, before it has fetched its audio. */
+  /** The same, as the body is asked to say this text, before it has rendered its audio. */
   readonly hearsTheWakePhraseBeforeTheAudio?: string;
-  /** The daemon answers a request to cancel the speech once this promise settles. */
+  /** The body answers a request to cancel the speech once this promise settles. */
   readonly cancelGate?: Promise<unknown>;
 }
 
@@ -689,11 +697,11 @@ function setUp(script: Script = {}): Beni {
     },
   };
   const robot = script.robot ?? {};
-  /** How many times the daemon was asked to cancel the speech. */
+  /** How many times the body was asked to cancel the speech. */
   let speechCancels = 0;
   /**
    * The presenter says "Hé Beni": the microphone hands out the end of the wake phrase, and Beni
-   * goes on as far as it can. Tells whether it asked the daemon to cancel the speech.
+   * goes on as far as it can. Tells whether it asked the body to cancel the speech.
    */
   const hearTheWakePhrase = async (): Promise<'stopped' | 'went on'> => {
     const cancelsBefore = speechCancels;
@@ -701,30 +709,16 @@ function setUp(script: Script = {}): Beni {
     await settle();
     return speechCancels > cancelsBefore ? 'stopped' : 'went on';
   };
-  const command = (name: string, error?: string): Promise<BodyCommandResult> => {
-    beni.timeline.push(name);
-    return Promise.resolve(error === undefined ? { ok: true } : { ok: false, error });
-  };
   const ledCommand = async (name: string): Promise<BodyCommandResult> => {
     beni.timeline.push(name);
     await robot.ledsGate?.();
     return robot.ledError === undefined ? { ok: true } : { ok: false, error: robot.ledError };
   };
   const body = {
-    disableSpeechSway: () => command('disableSpeechSway', robot.swayRequestError),
-    fetchSpeechSway: (): Promise<SpeechSwayReading> => {
-      beni.timeline.push('fetchSpeechSway');
-      const readBack = robot.swayReadBack ?? false;
-      return Promise.resolve(
-        readBack === 'unreadable'
-          ? { ok: false, error: 'HTTP 500' }
-          : { ok: true, enabled: readBack },
-      );
-    },
     lightLeds: (color: string) => ledCommand(`lightLeds ${color}`),
     releaseLeds: () => ledCommand('releaseLeds'),
     turnLedsOff: () => ledCommand('turnLedsOff'),
-    // Like the daemon, which answers once the speech has stopped.
+    // Answers once the speech has stopped.
     cancelSpeech: async (): Promise<BodyCommandResult> => {
       beni.timeline.push('cancelSpeech');
       speechCancels += 1;
@@ -735,7 +729,7 @@ function setUp(script: Script = {}): Beni {
     },
     // Only the startup readies the body, which the conversation does not.
     prepare: (): Promise<BodyCommandResult> => Promise.resolve({ ok: true }),
-    // Like the daemon, refuses a paused robot at once, or else fetches the audio and plays it.
+    // Like nebi's, renders the audio and has the robot play it, unless the robot refuses at once.
     say: async (text: string): Promise<BodySayResult> => {
       beni.timeline.push('say');
       beni.said.push(text);
@@ -751,12 +745,12 @@ function setUp(script: Script = {}): Beni {
         if (robot.answersTheCancelledSpeech !== true) {
           return new Promise(() => undefined);
         }
-        // The daemon answers once the speech has stopped, which it did not complete.
+        // The body answers once the speech has stopped, which it did not complete.
         await settle();
         beni.timeline.push('say answered');
         return { ok: true, completed: false };
       }
-      if (robot.fetchesAudio === false) {
+      if (robot.rendersAudio === false) {
         return { ok: true, completed: robot.cutsTheSpeechOf !== text };
       }
       if (
@@ -767,7 +761,7 @@ function setUp(script: Script = {}): Beni {
       }
       const audio = await conversation.renderSpeech(text);
       if (!audio.ok) {
-        return { ok: false, error: 'HTTP status server error (500 Internal Server Error)' };
+        return audio;
       }
       beni.played.push(hearText(audio.wav));
       if (
@@ -2232,7 +2226,7 @@ describe('what Beni says of a long answer', () => {
     expect(beni.played).toEqual([said]);
   });
 
-  it('is the same through the robot, whose daemon fetches what Beni says', async () => {
+  it('is the same through the robot, whose body renders what Beni says', async () => {
     const beni = setUp({
       output: 'robot',
       chatReplies: [
@@ -3258,14 +3252,10 @@ describe('what Beni says while it reads Twake', () => {
 
     expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
       'phase thinking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'lightLeds amber',
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase idle',
@@ -3290,22 +3280,14 @@ describe('what Beni says while it reads Twake', () => {
 
   it.each([
     {
-      robot: { sayError: 'Robot is PAUSED; resume required before speaking' },
-      reason: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
-      answerProblem: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
+      robot: { sayError: ROBOT_REFUSES_THE_INTERCOM },
+      reason: `the robot did not speak: ${ROBOT_REFUSES_THE_INTERCOM}`,
+      answerProblem: `the robot did not speak: ${ROBOT_REFUSES_THE_INTERCOM}`,
     },
     {
-      robot: { swayReadBack: true },
-      reason: 'the robot still sways its body when it speaks',
-      answerProblem: 'Beni stays silent, as the robot still sways its body when it speaks',
-    },
-    {
-      robot: { fetchesAudio: false },
-      reason: 'the daemon did not fetch the audio from beni-voice',
-      answerProblem:
-        'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
-        'something else. Start the daemon with scripts/robot-daemon.sh, which points its TTS ' +
-        'at beni-voice.',
+      robot: { rendersAudio: false },
+      reason: "the robot spoke without Beni's voices",
+      answerProblem: ROBOT_WITHOUT_BENI_VOICES,
     },
   ] as const)(
     "is logged when the robot cannot say it, showing only the answer's problem: $reason",
@@ -3349,8 +3331,6 @@ describe('what Beni says while it reads Twake', () => {
 
     expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
       'phase thinking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'turnLedsOff',
@@ -4020,7 +4000,7 @@ describe('stopping a turn with the talk key', () => {
     });
   });
 
-  it("cancels the robot's speech, then turns its LEDs off, without waiting for the daemon's answer", async () => {
+  it("cancels the robot's speech, then turns its LEDs off, without waiting for the body's answer", async () => {
     const beni = setUp({
       output: 'robot',
       questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
@@ -4037,8 +4017,6 @@ describe('stopping a turn with the talk key', () => {
 
     expect(stoppedTurn).toEqual([
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'cancelSpeech',
@@ -4084,8 +4062,6 @@ describe('stopping a turn with the talk key', () => {
 
     expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
       'phase thinking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'cancelSpeech',
@@ -4369,13 +4345,8 @@ describe("keeping Twake Chat's mentions warm", () => {
   });
 });
 
-/** What the terminal says when the daemon reports that it cut the robot's speech before its end. */
-const SPEECH_CUT_BY_THE_DAEMON =
-  "the daemon reports that the robot's voice was cut before its end, as a newer speech, a cancel " +
-  "or the robot's disconnection does";
-
 describe('the robot output target', () => {
-  it('speaks once the daemon reads back that the body will not sway, with LEDs for each phase', async () => {
+  it('speaks through the robot, with LEDs for each phase', async () => {
     const beni = setUp({
       output: 'robot',
       transcription: { ok: true, text: 'Quelle heure est-il ?' },
@@ -4391,8 +4362,6 @@ describe('the robot output target', () => {
       'lightLeds amber',
       'phase thinking',
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase idle',
@@ -4404,50 +4373,8 @@ describe('the robot output target', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 
-  it.each([
-    { swayReadBack: true, why: 'the robot still sways its body when it speaks' },
-    { swayReadBack: 'unreadable', why: 'the speech sway could not be read back: HTTP 500' },
-  ] as const)(
-    'stays silent when the read-back is $swayReadBack, turns the LEDs off and says why',
-    async ({ swayReadBack, why }) => {
-      const beni = setUp({ output: 'robot', robot: { swayReadBack } });
-
-      await askAQuestion(beni);
-
-      expect(speakingTimelineOf(beni)).toEqual([
-        'phase speaking',
-        'disableSpeechSway',
-        'fetchSpeechSway',
-        'phase idle',
-        'turnLedsOff',
-      ]);
-      expect(beni.said).toEqual([]);
-      expect(problemsOf(beni)).toEqual([
-        { type: 'problem', stage: 'robot', message: `Beni stays silent, as ${why}` },
-      ]);
-    },
-  );
-
-  it('speaks when the request to keep the body still fails but the read-back is false', async () => {
-    const swayRequestError = 'Only `debug` role may change T2/T3/companion locks';
-    const beni = setUp({ output: 'robot', robot: { swayRequestError } });
-
-    await askAQuestion(beni);
-
-    expect(beni.played).toEqual(['Bonjour Beni']);
-    expect(problemsOf(beni)).toEqual([]);
-    expect(beni.logs).toContainEqual({
-      level: 'warn',
-      event: 'speech_sway_request_failed',
-      fields: { message: swayRequestError },
-    });
-  });
-
-  it('reports in the terminal that a paused robot did not speak', async () => {
-    const beni = setUp({
-      output: 'robot',
-      robot: { sayError: 'Robot is PAUSED; resume required before speaking' },
-    });
+  it('reports in the terminal that a robot that refused the intercom did not speak', async () => {
+    const beni = setUp({ output: 'robot', robot: { sayError: ROBOT_REFUSES_THE_INTERCOM } });
 
     await askAQuestion(beni);
 
@@ -4456,52 +4383,38 @@ describe('the robot output target', () => {
       {
         type: 'problem',
         stage: 'robot',
-        message: 'the robot did not speak: Robot is PAUSED; resume required before speaking',
+        message: `the robot did not speak: ${ROBOT_REFUSES_THE_INTERCOM}`,
       },
     ]);
     expect(beni.timeline.slice(-3)).toEqual(['say', 'phase idle', 'turnLedsOff']);
   });
 
-  it('reports a daemon that speaks without fetching the audio from beni-voice', async () => {
-    const beni = setUp({ output: 'robot', robot: { fetchesAudio: false } });
+  it("reports a robot that speaks without Beni's voices", async () => {
+    const beni = setUp({ output: 'robot', robot: { rendersAudio: false } });
 
     await askAQuestion(beni);
 
     expect(problemsOf(beni)).toEqual([
-      {
-        type: 'problem',
-        stage: 'robot',
-        message:
-          'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
-          'something else. Start the daemon with scripts/robot-daemon.sh, which points its TTS ' +
-          'at beni-voice.',
-      },
+      { type: 'problem', stage: 'robot', message: ROBOT_WITHOUT_BENI_VOICES },
     ]);
   });
 
-  it('reports only that the daemon did not fetch the audio, when it also answers that the speech was cut', async () => {
-    // The real daemon cannot say so: it fetches the audio first, and only playing it can be cut.
+  it("reports only that the robot spoke without Beni's voices, when its body also answers that the speech was cut", async () => {
+    // nebi's body cannot say so: it renders the audio first, and only playing it can be cut.
     const beni = setUp({
       output: 'robot',
       transcription: { ok: true, text: 'Quelle heure est-il ?' },
-      robot: { fetchesAudio: false, cutsTheSpeechOf: 'Quelle heure est-il ?' },
+      robot: { rendersAudio: false, cutsTheSpeechOf: 'Quelle heure est-il ?' },
     });
 
     await askAQuestion(beni);
 
     expect(problemsOf(beni)).toEqual([
-      {
-        type: 'problem',
-        stage: 'robot',
-        message:
-          'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
-          'something else. Start the daemon with scripts/robot-daemon.sh, which points its TTS ' +
-          'at beni-voice.',
-      },
+      { type: 'problem', stage: 'robot', message: ROBOT_WITHOUT_BENI_VOICES },
     ]);
   });
 
-  it('reports in the terminal a speech that the daemon cut before its end, and keeps the time of its first audio, which is when the audio was handed to the daemon', async () => {
+  it("reports in the terminal a speech cut on the robot before its end, and keeps the time of its first audio, which is when the audio was handed to the robot's body", async () => {
     const beni = setUp({
       output: 'robot',
       transcription: { ok: true, text: 'Quelle heure est-il ?' },
@@ -4514,14 +4427,14 @@ describe('the robot output target', () => {
     await beni.conversation.pushToTalk();
 
     expect(problemsOf(beni)).toEqual([
-      { type: 'problem', stage: 'robot', message: SPEECH_CUT_BY_THE_DAEMON },
+      { type: 'problem', stage: 'robot', message: SPEECH_CUT_ON_THE_ROBOT },
     ]);
     expect(beni.logs).toContainEqual({
       level: 'warn',
       event: 'problem',
-      fields: { stage: 'robot', message: SPEECH_CUT_BY_THE_DAEMON },
+      fields: { stage: 'robot', message: SPEECH_CUT_ON_THE_ROBOT },
     });
-    // The first audio is counted as the daemon fetches the audio, not as the robot plays it.
+    // The first audio is counted as the body gets the audio, not as the robot plays it.
     expect(timingsOf(beni)).toMatchObject({
       synthesis: [{ voice: 'fake voice', durationMs: 310, outcome: 'spoke' }],
       firstAudioMs: 1420,
@@ -4533,7 +4446,7 @@ describe('the robot output target', () => {
     expect(beni.timeline.slice(-3)).toEqual(['say', 'phase idle', 'turnLedsOff']);
   });
 
-  it('times the synthesis the daemon fetches, and the first audio from the end of the question', async () => {
+  it('times the synthesis the body renders, and the first audio from the end of the question', async () => {
     const beni = setUp({
       output: 'robot',
       durations: { stop: 40, transcription: 420, thinking: 650, synthesis: 310, playback: 1800 },
@@ -4587,7 +4500,7 @@ describe('the robot output target', () => {
     });
   });
 
-  it('transcribes without waiting for the LEDs, then gives the daemon the turn in order', async () => {
+  it('transcribes without waiting for the LEDs, then gives the robot the turn in order', async () => {
     let openLeds = (): void => undefined;
     const leds = new Promise<void>((resolve) => {
       openLeds = resolve;
@@ -4610,8 +4523,6 @@ describe('the robot output target', () => {
       'phase thinking',
       'phase speaking',
       'lightLeds amber',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase idle',
@@ -4644,7 +4555,7 @@ function makeSlowSteps(pieces: number): FakeStep[] {
 /** Why a voice before the last of the chain is cut, once the robot's first 10 s are over. */
 const SHARE_TAKEN = 'took more than the 10 s that the robot gives the voices before the last';
 
-describe("the robot's voices, within the daemon's 15 s", () => {
+describe("the robot's voices, within their 14 s budget", () => {
   it('cut a first voice that takes more than its share, skip the next, and leave the last one the time to speak', async () => {
     const beni = setUp({
       output: 'robot',
@@ -4698,7 +4609,7 @@ describe("the robot's voices, within the daemon's 15 s", () => {
     ]);
   });
 
-  it("hand the daemon the last voice's audio within 14 s, even after the voice before overran its share", async () => {
+  it("hand the body the last voice's audio within 14 s, even after the voice before overran its share", async () => {
     const beni = setUp({
       output: 'robot',
       voices: [
@@ -4734,7 +4645,7 @@ describe("the robot's voices, within the daemon's 15 s", () => {
     ]);
   });
 
-  it('cut the last voice too at the end of the budget, as the daemon would give up', async () => {
+  it('cut the last voice too at the end of the budget, as Beni gives up', async () => {
     const beni = setUp({
       output: 'robot',
       voices: [{ name: 'phonon', steps: makeSlowSteps(9) }],
@@ -5011,7 +4922,7 @@ describe('the voice chain', () => {
     });
   });
 
-  it("gives the robot's daemon say's audio when Gradium fails after its first samples", async () => {
+  it("gives the robot's body say's audio when Gradium fails after its first samples", async () => {
     const beni = setUp({
       output: 'robot',
       voices: [
@@ -5084,7 +4995,7 @@ describe('the voice chain', () => {
     expect(phasesOf(beni).at(-1)).toBe('idle');
   });
 
-  it("gives the robot's daemon the audio of the next voice when one fails", async () => {
+  it("gives the robot's body the audio of the next voice when one fails", async () => {
     const beni = setUp({
       output: 'robot',
       voices: [
@@ -6123,7 +6034,7 @@ describe('interrupting Beni with the wake word', () => {
     expect(phasesOf(beni).at(-1)).toBe('idle');
   });
 
-  it("cancels the robot's speech through the daemon, and then listens, with its LEDs blue", async () => {
+  it("cancels the robot's speech through its body, and then listens, with its LEDs blue", async () => {
     const beni = setUp({
       output: 'robot',
       wakeWord: {},
@@ -6137,8 +6048,6 @@ describe('interrupting Beni with the wake word', () => {
 
     expect(speakingTimelineOf(beni)).toEqual([
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'cancelSpeech',
@@ -6168,8 +6077,6 @@ describe('interrupting Beni with the wake word', () => {
 
     expect(beni.timeline.slice(beni.timeline.indexOf('phase thinking'))).toEqual([
       'phase thinking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'cancelSpeech',
@@ -6183,7 +6090,7 @@ describe('interrupting Beni with the wake word', () => {
     expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('thinking')]);
   });
 
-  it("keeps what the presenter says while the daemon cancels the robot's speech, for the next question", async () => {
+  it("keeps what the presenter says while the body cancels the robot's speech, for the next question", async () => {
     const cancelling = Promise.withResolvers<undefined>();
     const beni = setUp({
       output: 'robot',
@@ -6204,13 +6111,13 @@ describe('interrupting Beni with the wake word', () => {
 
     beni.hear(makeFrame(81), ...END_OF_QUESTION);
     await settle();
-    const whileTheDaemonCancels = phasesOf(beni).at(-1);
+    const whileTheBodyCancels = phasesOf(beni).at(-1);
     cancelling.resolve(undefined);
     await beni.conversation.waitUntilTheTurnEnds();
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
-    expect(whileTheDaemonCancels).toBe('speaking');
+    expect(whileTheBodyCancels).toBe('speaking');
     expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
       [1000, ...END_OF_QUESTION_SAMPLES],
       [81, ...END_OF_QUESTION_SAMPLES],
@@ -6381,7 +6288,7 @@ describe("Beni's own voice saying its name", () => {
     expect(phasesOf(beni).at(-1)).toBe('listening');
   });
 
-  it("begins to cover the microphone when the daemon is handed the audio, not when it is asked to speak: the wake phrase before then stops the robot's speech", async () => {
+  it("begins to cover the microphone when the body is handed the audio, not when it is asked to speak: the wake phrase before then stops the robot's speech", async () => {
     const beni = setUp({
       output: 'robot',
       wakeWord: {},
@@ -6579,8 +6486,6 @@ describe('the robot LEDs in hands-free listening', () => {
       'lightLeds amber',
       'phase thinking',
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase waiting',
@@ -7817,8 +7722,6 @@ describe('follow-ups through the robot', () => {
 
     expect(speakingTimelineOf(beni)).toEqual([
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase following-up',
@@ -7843,7 +7746,7 @@ describe('follow-ups through the robot', () => {
     expect(logsOf(beni, 'wake_word')).toHaveLength(1);
   });
 
-  it("counts the margin from the daemon's answer to the request to speak, not from the start of a speech that outlasts it", async () => {
+  it("counts the margin from the body's answer to the request to speak, not from the start of a speech that outlasts it", async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
@@ -7862,7 +7765,7 @@ describe('follow-ups through the robot', () => {
     expect(phasesOf(beni).at(-1)).toBe('following-up');
   });
 
-  it('leaves the LEDs to the daemon from the speech through the margin: none is lit until the window opens', async () => {
+  it('leaves the LEDs to the robot from the speech through the margin: none is lit until the window opens', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
@@ -7876,13 +7779,7 @@ describe('follow-ups through the robot', () => {
     beni.clock.advance(1);
     await settle();
 
-    expect(duringTheMargin).toEqual([
-      'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
-      'releaseLeds',
-      'say',
-    ]);
+    expect(duringTheMargin).toEqual(['phase speaking', 'releaseLeds', 'say']);
     expect(speakingTimelineOf(beni).slice(duringTheMargin.length)).toEqual([
       'phase following-up',
       'lightLeds blue',
@@ -7908,8 +7805,6 @@ describe('follow-ups through the robot', () => {
       'lightLeds amber',
       'phase thinking',
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase following-up',
@@ -7972,7 +7867,7 @@ describe('follow-ups through the robot', () => {
     ]);
   });
 
-  it('opens the window all the same when the daemon refuses the LED changes, which are only logged', async () => {
+  it('opens the window all the same when the robot refuses the LED changes, which are only logged', async () => {
     const beni = setUp({ ...ROBOT_LISTENING_FOR_FOLLOW_UPS, robot: { ledError: 'HTTP 500' } });
 
     await openAWindow(beni);
@@ -7988,7 +7883,7 @@ describe('follow-ups through the robot', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 
-  it('opens none after a turn that Enter stopped as the robot said its answer: the daemon cancels the speech, and the LEDs turn soft white at once', async () => {
+  it('opens none after a turn that Enter stopped as the robot said its answer: the body cancels the speech, and the LEDs turn soft white at once', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
@@ -8000,8 +7895,6 @@ describe('follow-ups through the robot', () => {
 
     expect(speakingTimelineOf(beni)).toEqual([
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'cancelSpeech',
@@ -8014,7 +7907,7 @@ describe('follow-ups through the robot', () => {
     expect(beni.clock.callsToCome).toBe(0);
   });
 
-  it("shows no problem when the daemon answers the speech that Enter cancelled that it did not complete, as it does: the stop is the presenter's doing, and its answer goes unheeded", async () => {
+  it("shows no problem when the body answers the speech that Enter cancelled that it did not complete, as nebi's does: the stop is the presenter's doing, and its answer goes unheeded", async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
@@ -8027,8 +7920,6 @@ describe('follow-ups through the robot', () => {
 
     expect(speakingTimelineOf(beni)).toEqual([
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'cancelSpeech',
@@ -8079,7 +7970,7 @@ describe('follow-ups through the robot', () => {
     expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
   });
 
-  it('opens none when the wake phrase stops the turn in the margin, where the daemon has answered the request to speak: nothing is cancelled, and the LEDs turn blue as Beni listens', async () => {
+  it('opens none when the wake phrase stops the turn in the margin, where the body has answered the request to speak: nothing is cancelled, and the LEDs turn blue as Beni listens', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
@@ -8093,8 +7984,6 @@ describe('follow-ups through the robot', () => {
 
     expect(speakingTimelineOf(beni)).toEqual([
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase listening',
@@ -8105,7 +7994,7 @@ describe('follow-ups through the robot', () => {
     expect(phasesOf(beni).at(-1)).toBe('listening');
   });
 
-  it('begins a question when Enter is pressed in the margin, where the daemon has answered the request to speak: nothing is cancelled, no window opens for that answer, and the LEDs turn blue as Beni listens', async () => {
+  it('begins a question when Enter is pressed in the margin, where the body has answered the request to speak: nothing is cancelled, no window opens for that answer, and the LEDs turn blue as Beni listens', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?', 'Et demain ?'],
@@ -8123,8 +8012,6 @@ describe('follow-ups through the robot', () => {
 
     expect(afterEnter).toEqual([
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase listening',
@@ -8142,8 +8029,6 @@ describe('follow-ups through the robot', () => {
       'lightLeds amber',
       'phase thinking',
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase following-up',
@@ -8155,23 +8040,16 @@ describe('follow-ups through the robot', () => {
 
   it.each([
     [
-      'the daemon refuses to speak, as it does for a paused robot',
-      { robot: { sayError: 'Robot is PAUSED; resume required before speaking' } },
+      'the robot refuses to speak, as when it refuses the intercom',
+      { robot: { sayError: ROBOT_REFUSES_THE_INTERCOM } },
     ],
+    ["the robot speaks without Beni's voices", { robot: { rendersAudio: false } }],
     [
-      'the daemon does not read back that the body stays still, so that Beni stays silent',
-      { robot: { swayReadBack: true } },
-    ],
-    [
-      'the daemon speaks without fetching the audio from beni-voice',
-      { robot: { fetchesAudio: false } },
-    ],
-    [
-      'no voice of the chain can render the audio that the daemon fetches',
+      'no voice of the chain can render the audio',
       { voices: [{ name: 'gradium', error: 'Gradium is down' }] },
     ],
     [
-      'the daemon cuts the speech before its end, as a newer speech or a cancel does',
+      'the speech is cut on the robot before its end, as a newer speech or a cancel does',
       { robot: { cutsTheSpeechOf: 'Quelle heure est-il ?' } },
     ],
   ] as const)(
@@ -8196,7 +8074,7 @@ describe('follow-ups through the robot', () => {
     },
   );
 
-  it('shows the problem and opens no window when the daemon cuts the speech, turns the LEDs soft white as Beni waits for "Hé Beni" at once, and keeps the time of the first audio', async () => {
+  it('shows the problem and opens no window when the speech is cut on the robot, turns the LEDs soft white as Beni waits for "Hé Beni" at once, and keeps the time of the first audio', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
@@ -8210,12 +8088,10 @@ describe('follow-ups through the robot', () => {
     await passTheMargin(beni);
 
     expect(problemsOf(beni)).toEqual([
-      { type: 'problem', stage: 'robot', message: SPEECH_CUT_BY_THE_DAEMON },
+      { type: 'problem', stage: 'robot', message: SPEECH_CUT_ON_THE_ROBOT },
     ]);
     expect(speakingTimelineOf(beni)).toEqual([
       'phase speaking',
-      'disableSpeechSway',
-      'fetchSpeechSway',
       'releaseLeds',
       'say',
       'phase waiting',
@@ -8226,7 +8102,7 @@ describe('follow-ups through the robot', () => {
     expect(beni.clock.callsToCome).toBe(0);
   });
 
-  it('waits for "Hé Beni" after a speech that the daemon cut, and listens to what follows the phrase', async () => {
+  it('waits for "Hé Beni" after a speech cut on the robot, and listens to what follows the phrase', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?', 'Et demain ?'],
@@ -8253,7 +8129,7 @@ describe('follow-ups through the robot', () => {
     expect(logsOf(beni, 'wake_word')).toHaveLength(2);
   });
 
-  it('opens a window after an answer that the daemon said to its end, though it cut the phrase that Beni said as it read Twake', async () => {
+  it('opens a window after an answer that the robot said to its end, though the phrase that Beni said as it read Twake was cut', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ["Qu'est-ce que j'ai à l'agenda ?"],

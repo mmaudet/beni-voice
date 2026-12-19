@@ -238,33 +238,34 @@ interface Spoken {
   readonly attempts: readonly SynthesisAttempt[];
   readonly firstAudioAt: number | null;
   /**
-   * Whether the robot's daemon cut Beni's voice before its end, which its answer to the request to
-   * speak tells. It is a field of its own, not an attempt cut or a missing first audio: the voice
-   * gave all of its audio, so none of its attempts is cut, and the first audio times when the
-   * audio was handed to the daemon, as for any robot speech, not when the robot played it, which
-   * a cut can come before. Always false on the Mac, where the attempts tell if a voice was cut.
+   * Whether Beni's voice was cut on the robot before its end, which the body's answer to the
+   * request to speak tells. It is a field of its own, not an attempt cut or a missing first audio:
+   * the voice gave all of its audio, so none of its attempts is cut, and the first audio times when
+   * the audio was handed to the robot's body, as for any robot speech, not when the robot played
+   * it, which a cut can come before. Always false on the Mac, where the attempts tell if a voice
+   * was cut.
    */
-  readonly cutByTheDaemon: boolean;
+  readonly cutOnTheRobot: boolean;
 }
 
 /**
- * What Beni spoke, whose speech the robot's daemon has not cut: only its answer to the request to
- * speak can tell that it has.
+ * What Beni spoke, whose speech was not cut on the robot: only the body's answer to the request to
+ * speak can tell that it was.
  */
 function makeSpoken(attempts: readonly SynthesisAttempt[], firstAudioAt: number | null): Spoken {
-  return { attempts, firstAudioAt, cutByTheDaemon: false };
+  return { attempts, firstAudioAt, cutOnTheRobot: false };
 }
 
 const NOTHING_SPOKEN: Spoken = makeSpoken([], null);
 
 /**
  * Whether Beni said its answer to its end: its voice played, and none was cut as it spoke, nor was
- * the robot's by its daemon. A voice that failed before Beni spoke with it does not count, as the
- * next one said the answer.
+ * the robot's. A voice that failed before Beni spoke with it does not count, as the next one said
+ * the answer.
  */
-function isSaidToItsEnd({ attempts, firstAudioAt, cutByTheDaemon }: Spoken): boolean {
+function isSaidToItsEnd({ attempts, firstAudioAt, cutOnTheRobot }: Spoken): boolean {
   return (
-    firstAudioAt !== null && !cutByTheDaemon && attempts.every(({ outcome }) => outcome !== 'cut')
+    firstAudioAt !== null && !cutOnTheRobot && attempts.every(({ outcome }) => outcome !== 'cut')
   );
 }
 
@@ -275,9 +276,9 @@ function isSaidToItsEnd({ attempts, firstAudioAt, cutByTheDaemon }: Spoken): boo
 const PLAYBACK_START_MS = 250;
 
 /**
- * How long the voices have to give the robot's daemon the audio of what it says. The daemon waits
- * 15 s in all, then says nothing (oh-my-beni audio.rs, synthesize_http_tts); the second left is
- * for its request and the WAV to travel between them.
+ * How long the voices have, together, to render what the robot says. The robot speaks only once
+ * the whole audio is rendered, so the presenter waits in silence until then: past the budget, Beni
+ * gives up rather than keep them waiting.
  */
 const ROBOT_SPEECH_BUDGET_MS = 14_000;
 
@@ -328,8 +329,8 @@ function isHeard(attempt: SynthesisAttempt): boolean {
 /**
  * The robot's LEDs in each phase: a soft white while Beni waits for its wake word, blue while it
  * listens, whether after its wake word or for a follow-up, amber from the end of the question
- * until Beni speaks, off at idle. While Beni speaks they are released to the daemon, once the sway
- * guard lets Beni speak; null leaves them as they are.
+ * until Beni speaks, off at idle. While Beni speaks they are released to the robot's own
+ * animations; null leaves them as they are.
  */
 const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   idle: 'off',
@@ -342,14 +343,14 @@ const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   speaking: null,
 };
 
-/** An utterance the robot is saying; renderSpeech times the audio the daemon fetches for it. */
+/** An utterance the robot is saying; renderSpeech times the audio the body renders for it. */
 interface RobotUtterance {
   /** What the robot is asked to say, which may name Beni. */
   readonly text: string;
   rendered: Spoken | null;
 }
 
-/** How the robot said a text, with what renderSpeech timed of the audio the daemon fetched. */
+/** How the robot said a text, with what renderSpeech timed of the audio the body rendered. */
 interface RobotSaying {
   readonly said: BodySayResult;
   readonly rendered: Spoken | null;
@@ -379,7 +380,7 @@ interface Turn {
   /** What the Mac's speaker plays for the turn, which a stop silences at once. */
   playing: PlayingAudio | null;
   /**
-   * The robot's speech that a stop cancelled, which the turn's end waits for, so that the daemon
+   * The robot's speech that a stop cancelled, which the turn's end waits for, so that the robot
    * gets the LEDs off after it.
    */
   speechCancel: Promise<void> | null;
@@ -675,9 +676,9 @@ export class Conversation {
   }
 
   /**
-   * Renders text to WAV with the voice chain, for the robot's daemon: beni-voice's TTS endpoint
-   * passes the daemon's requests here. A phrase rendered at startup comes from memory. The first
-   * request during an utterance times its audio, and is where what the robot says begins.
+   * Renders text to WAV with the voice chain, for the robot's body, which sends the audio to the
+   * robot. A phrase rendered at startup comes from memory. The first request during an utterance
+   * times its audio, and is where what the robot says begins.
    */
   async renderSpeech(text: string): Promise<Synthesis> {
     const kept = this.#acknowledgementAudio.get(text);
@@ -686,7 +687,7 @@ export class Conversation {
     const utterance = this.#robotUtterance;
     if (utterance !== null && utterance.rendered === null) {
       utterance.rendered = makeSpoken(attempts, wav === null ? null : this.#ports.clock.now());
-      // The daemon plays the audio that it is handed, so what it says begins here.
+      // The body sends the robot the audio that it is handed, so what the robot says begins here.
       if (wav !== null) {
         this.#ownName.beginUtterance(utterance.text);
       }
@@ -1633,7 +1634,7 @@ export class Conversation {
 
   /**
    * Has the robot say the phrase as it says an answer, then shows on its LEDs that Beni still
-   * thinks. The daemon fetches the audio rendered at startup through renderSpeech.
+   * thinks. The body gets the audio rendered at startup through renderSpeech.
    */
   async #acknowledgeThroughTheRobot(text: string, body: RobotBody): Promise<Acknowledged> {
     const ready = await this.#readyTheRobotToSpeak(body);
@@ -1650,7 +1651,7 @@ export class Conversation {
     }
     const startedAt = rendered?.firstAudioAt ?? null;
     return startedAt === null
-      ? { ok: false, error: 'the daemon did not fetch the audio from beni-voice' }
+      ? { ok: false, error: "the robot spoke without Beni's voices" }
       : { ok: true, startedAt };
   }
 
@@ -1814,10 +1815,9 @@ export class Conversation {
   }
 
   /**
-   * Has the robot say the answer, only once the daemon reads back that the body will not sway.
-   * The daemon fetches the audio through renderSpeech, which times it. A speech that the daemon
-   * cut before its end is shown as a problem, and was not said to its end; its timings stay, as
-   * they time the hand-over of the audio to the daemon, not what the robot played.
+   * Has the robot say the answer. The body gets the audio through renderSpeech, which times it. A
+   * speech cut on the robot before its end is shown as a problem, and was not said to its end; its
+   * timings stay, as they time the hand-over of the audio to the body, not what the robot played.
    */
   async #speakThroughTheRobot(text: string, body: RobotBody): Promise<Spoken> {
     const ready = await this.#readyTheRobotToSpeak(body);
@@ -1833,39 +1833,29 @@ export class Conversation {
     if (rendered === null) {
       this.#reportProblem(
         'robot',
-        'the daemon did not fetch the audio from beni-voice, so the robot may have said ' +
-          'something else. Start the daemon with scripts/robot-daemon.sh, which points its TTS ' +
-          'at beni-voice.',
+        "the robot spoke without Beni's voices, so it may have said something else",
       );
       return NOTHING_SPOKEN;
     }
     if (!said.completed) {
       this.#reportProblem(
         'robot',
-        "the daemon reports that the robot's voice was cut before its end, as a newer speech, a " +
-          "cancel or the robot's disconnection does",
+        "the robot's voice was cut before its end, as a newer speech, a cancel or the end of " +
+          "nebi-cockpit's intercom does",
       );
-      return { ...rendered, cutByTheDaemon: true };
+      return { ...rendered, cutOnTheRobot: true };
     }
     return rendered;
   }
 
   /**
-   * Readies the robot to speak: the LED changes still in flight go first, so the daemon gets the
-   * turn's requests in order; then the daemon must read back that the body will not sway, and the
-   * LEDs are released to its animation while the robot speaks. Returns why the robot may not
-   * speak. After a quit or a stop, the robot gets no request but the LEDs off of the exit or of
-   * idle.
+   * Readies the robot to speak: the LED changes still in flight go first, so the robot gets the
+   * turn's requests in order; then the LEDs are released to the robot's own animations while it
+   * speaks. Returns why the robot may not speak. After a quit or a stop, the robot gets no request
+   * but the LEDs off of the exit or of idle.
    */
   async #readyTheRobotToSpeak(body: RobotBody): Promise<BodyCommandResult> {
     await this.#ledChanges;
-    if (this.#isCutShort()) {
-      return CUT_SHORT;
-    }
-    const still = await this.#ensureBodyStill(body);
-    if (!still.ok) {
-      return still;
-    }
     if (this.#isCutShort()) {
       return CUT_SHORT;
     }
@@ -1875,8 +1865,8 @@ export class Conversation {
   }
 
   /**
-   * Has the robot say the text, while renderSpeech times the audio that the daemon fetches. A
-   * stop cancels the speech: the daemon's answer to the request to speak then goes unheeded.
+   * Has the robot say the text, while renderSpeech times the audio that the body renders. A stop
+   * cancels the speech: the body's answer to the request to speak then goes unheeded.
    */
   async #haveTheRobotSay(text: string, body: RobotBody): Promise<RobotSaying> {
     const utterance: RobotUtterance = { text, rendered: null };
@@ -1888,28 +1878,6 @@ export class Conversation {
       this.#robotUtterance = null;
       this.#ownName.endUtterance(this.#ports.clock.now());
     }
-  }
-
-  /**
-   * Asks the daemon to keep the body still while Beni speaks, then reads the setting back. Only a
-   * read-back of false lets Beni speak, whatever the daemon answered to the request; otherwise,
-   * returns why the body may sway.
-   */
-  async #ensureBodyStill(body: RobotBody): Promise<BodyCommandResult> {
-    const request = await body.disableSpeechSway();
-    if (!request.ok) {
-      this.#ports.logger.warn('speech_sway_request_failed', { message: request.error });
-    }
-    const sway = await body.fetchSpeechSway();
-    if (sway.ok && !sway.enabled) {
-      return { ok: true };
-    }
-    return {
-      ok: false,
-      error: sway.ok
-        ? 'the robot still sways its body when it speaks'
-        : `the speech sway could not be read back: ${sway.error}`,
-    };
   }
 
   /**
