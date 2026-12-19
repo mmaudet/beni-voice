@@ -3,7 +3,7 @@
  * nothing. The detector wakes as a phrase ends, at most 3 frames of 32 ms after its sound, the limit
  * that its tests set, so a name that ends the audio wakes it a tenth of a second after the audio
  * ends. On top of that come the delays of the speaker and the microphone, and on the robot the time
- * its speaker may trail the daemon's report that the speech is done. Nobody measured those, so 1 s
+ * its speaker may trail the body's report that the speech is done. Nobody measured those, so 1 s
  * is a guess with room, ten times what the detector alone needs.
  *
  * It costs a presenter who says "Hé Beni" within a second of the end of an answer that named Beni
@@ -44,8 +44,8 @@ export function isNameSaid(text: string): boolean {
  * not name Beni covers nothing.
  *
  * The acknowledgements are fixed, and none names Beni (the sources' tests pin it), so on the Mac
- * only the answers are given to this window. On the robot, which asks the daemon to say a text
- * whichever it is, the window is given what the daemon is asked to say.
+ * only the answers are given to this window. On the robot, whose body is asked to say a text
+ * whichever it is, the window is given what the body is asked to say.
  */
 export class OwnNameWindow {
   /** Whether Beni's voice is saying an utterance that names it. */

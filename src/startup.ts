@@ -13,7 +13,7 @@ import {
 import { fetchTranscriptionHealth } from './adapters/transcription-client.ts';
 import { fetchInboxId, LIST_MAILBOXES_TOOL } from './adapters/twake-mail-inbox.ts';
 import { type AudioFrame, isDigitalSilence } from './audio/frames.ts';
-import type { Config, RobotBackend } from './config.ts';
+import type { Config } from './config.ts';
 import {
   findUnavailableTools,
   isOffered,
@@ -49,7 +49,7 @@ const AUDIO_TOOLS: Readonly<
  */
 export function describeStartupChecks(
   displayNames: readonly string[],
-  output: StartupOutput,
+  outputKind: OutputTarget['kind'],
 ): string {
   const checks = [
     'ffmpeg',
@@ -57,21 +57,11 @@ export function describeStartupChecks(
     'the transcription service',
     'the language model',
     ...displayNames,
-    ...(output.kind === 'robot' ? [ROBOT_BACKEND_NAMES[output.backend]] : []),
+    ...(outputKind === 'robot' ? ['nebi-cockpit'] : []),
     'the microphone',
   ];
   return `Checking ${joinInEnglish(checks)}…`;
 }
-
-/** Where Beni speaks, as far as the startup's checks go: the robot's backend, if any. */
-export type StartupOutput =
-  { readonly kind: 'mac' } | { readonly kind: 'robot'; readonly backend: RobotBackend };
-
-/** What the startup calls each robot backend that it checks. */
-const ROBOT_BACKEND_NAMES: Readonly<Record<RobotBackend, string>> = {
-  nebi: 'nebi-cockpit',
-  daemon: "the robot's daemon",
-};
 
 /**
  * What the startup warns the presenter of before Beni is ready: a plain line for stderr, and the
@@ -232,7 +222,7 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
     problems.push(languageModelProblem);
   }
 
-  // The body says why it is not ready, and what to do, as only it knows its backend.
+  // The body says why it is not ready, and what to do.
   if (output.kind === 'robot') {
     const ready = await output.body.prepare();
     if (!ready.ok) {

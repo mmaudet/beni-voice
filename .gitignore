@@ -5,9 +5,6 @@ node_modules/
 # `npm run wake-word-model` trains
 models/
 
-# The mock robot daemon's working directory: its settings, log and socket
-.robot-daemon/
-
 # nebi-cockpit's working directory: its log and pid file
 .robot-cockpit/
 
