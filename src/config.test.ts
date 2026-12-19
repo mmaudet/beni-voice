@@ -11,7 +11,7 @@ const SHIPPED_CONFIG = fileURLToPath(new URL('../beni-voice.config.json', import
 const BASE_FILE = {
   language: 'fr',
   place: 'Paris',
-  transcription: { url: 'http://127.0.0.1:8765' },
+  transcription: { url: 'http://127.0.0.1:8775' },
   llm: { baseUrl: 'https://ai-api.linagora.com/v1', model: 'qwen3.8-scaleway' },
   voices: {
     order: ['gradium', 'say'],
@@ -43,6 +43,14 @@ function writeConfigFile(content: object): string {
   writeFileSync(path, JSON.stringify(content));
   return path;
 }
+
+describe('the transcription setting', () => {
+  it("is the service on 127.0.0.1:8775 in the shipped config, off the 8765 of nebi's CLI daemon and the 8790 of mcp-twake-ai's gateway", async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.transcriptionUrl).toBe('http://127.0.0.1:8775/');
+  });
+});
 
 describe('the language model settings', () => {
   it('are Qwen on Scaleway, through ai-api.linagora.com, in the shipped config', async () => {

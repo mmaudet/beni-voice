@@ -2,7 +2,7 @@
   "language": "fr",
   "place": "Paris",
   "transcription": {
-    "url": "http://127.0.0.1:8765"
+    "url": "http://127.0.0.1:8775"
   },
   "llm": {
     "baseUrl": "https://ai-api.linagora.com/v1",
