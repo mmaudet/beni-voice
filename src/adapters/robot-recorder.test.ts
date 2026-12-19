@@ -136,6 +136,36 @@ describe("the robot's recorder, through nebi-cockpit's intercom", () => {
     expect(losses).toEqual([]);
   });
 
+  it('says that the robot is gone as soon as nebi-cockpit says that it dropped, and back once its microphone comes again', async () => {
+    const { clock, cockpit, frames } = setUp();
+    const presence: string[] = [];
+    const recorder = makeRobotRecorder({
+      session: makeIntercomSession({
+        url: 'ws://127.0.0.1:8000/ws/intercom',
+        connect: cockpit.connect,
+        clock,
+        signal: new AbortController().signal,
+      }),
+      clock,
+      startTimeoutMs: 3_000,
+      onPresence: (present) => presence.push(present ? 'back' : 'gone'),
+    });
+    const starting = recorder.start((frame) => frames.push(frame));
+    await waitUntil(() => cockpit.story.includes('start'), WAIT_MS);
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    await starting;
+
+    cockpit.setRobotConnected(false);
+    await waitUntil(() => presence.length > 0, WAIT_MS);
+    const whileDropped = [...presence];
+    cockpit.setRobotConnected(true);
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+
+    expect(whileDropped).toEqual(['gone']);
+    expect(presence).toEqual(['gone', 'back']);
+  });
+
   it('fails to start when the robot gives no audio within the start timeout, and lets the intercom go', async () => {
     const { clock, cockpit, recorder } = setUp();
     const starting = recorder.start(() => undefined);

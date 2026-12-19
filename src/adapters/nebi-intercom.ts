@@ -30,13 +30,27 @@ export interface IntercomSession {
    * Starts the intercom, unless it is started, and hands each frame of the robot's microphone, 20
    * ms of 48 kHz mono 16-bit samples, to onFrame until the listening stops, which lets the intercom
    * go as after a talk. Resolves once the intercom is started. onClosed is told, once, when the
-   * cockpit closes the intercom while it listens, which ends the listening.
+   * cockpit closes the intercom while it listens, which ends the listening. onRobot, if given, is
+   * told whether the robot is connected to the cockpit, each time the cockpit says it.
    */
-  listen(onFrame: MicrophoneListener, onClosed: (reason: string) => void): Promise<Listening>;
+  listen(
+    onFrame: MicrophoneListener,
+    onClosed: (reason: string) => void,
+    onRobot?: RobotListener,
+  ): Promise<Listening>;
 }
 
 /** Told of each frame of the robot's microphone, as nebi-cockpit streams it. */
 export type MicrophoneListener = (pcm: Uint8Array) => void;
+
+/** Told whether the robot is connected to nebi-cockpit, as the cockpit's state says. */
+export type RobotListener = (connected: boolean) => void;
+
+/** Who hears what the cockpit says of the robot on a connection: its microphone, and its link. */
+interface CockpitHearers {
+  readonly microphone: MicrophoneListener;
+  readonly robot: RobotListener;
+}
 
 /** A listening to the robot's microphone, which stop ends, or why there is none. */
 export type Listening =
@@ -63,7 +77,13 @@ const LINGER_MS = 3_000;
 
 /** What nebi-cockpit says on the intercom that matters to beni-voice. */
 type CockpitMessage =
-  | { readonly kind: 'state'; readonly joined: boolean; readonly talking: boolean }
+  | {
+      readonly kind: 'state';
+      /** Whether the robot is connected to the cockpit, which it says in each state. */
+      readonly connected: boolean;
+      readonly joined: boolean;
+      readonly talking: boolean;
+    }
   | { readonly kind: 'error'; readonly message: string }
   | { readonly kind: 'closed'; readonly reason: string };
 
@@ -89,10 +109,19 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
   let lastTalk: Promise<void> = Promise.resolve();
   /** Who listens to the robot's microphone now. */
   const microphones = new Set<MicrophoneListener>();
-  const hearMicrophone = (pcm: Uint8Array): void => {
-    for (const hear of microphones) {
-      hear(pcm);
-    }
+  /** Who is told whether the robot is connected now. */
+  const robots = new Set<RobotListener>();
+  const hearers: CockpitHearers = {
+    microphone: (pcm) => {
+      for (const hear of microphones) {
+        hear(pcm);
+      }
+    },
+    robot: (connected) => {
+      for (const hear of robots) {
+        hear(connected);
+      }
+    },
   };
 
   /** Starts the intercom, unless it is started, and holds it until the need is released. */
@@ -102,7 +131,7 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
     cancelLeave = null;
     // At most twice: once more when the cockpit has closed the intercom since it started.
     for (let attempts = 1; ; attempts += 1) {
-      const attempt = (joining ??= join(options, hearMicrophone));
+      const attempt = (joining ??= join(options, hearers));
       const joined = await attempt;
       const closedSince = joined.ok && joined.connection.closed.aborted;
       if (joined.ok && !closedSince) {
@@ -207,20 +236,25 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
       release();
       return joined.ok ? { ok: true } : joined;
     },
-    listen: async (onFrame, onClosed) => {
+    listen: async (onFrame, onClosed, onRobot) => {
       const joined = await hold();
       if (!joined.ok) {
         release();
         return joined;
       }
-      // Its own function, so that each listening is told of the robot's frames once, and ends once.
+      // Functions of its own, so that each listening is told of the robot once, and ends once.
       const hear: MicrophoneListener = (pcm) => {
         onFrame(pcm);
       };
+      const hearRobot: RobotListener = (connected) => {
+        onRobot?.(connected);
+      };
       microphones.add(hear);
+      robots.add(hearRobot);
       const { closed } = joined.connection;
       const end = (): boolean => {
         closed.removeEventListener('abort', onClose);
+        robots.delete(hearRobot);
         const listening = microphones.delete(hear);
         if (listening) {
           release();
@@ -244,11 +278,8 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
 }
 
 /** Connects to the intercom and starts it, which turns the robot's microphone on. */
-async function join(
-  options: IntercomSessionOptions,
-  onMicrophone: MicrophoneListener,
-): Promise<Joined> {
-  const opened = await IntercomConnection.open(options, onMicrophone);
+async function join(options: IntercomSessionOptions, hearers: CockpitHearers): Promise<Joined> {
+  const opened = await IntercomConnection.open(options, hearers);
   if (!opened.ok) {
     return opened;
   }
@@ -293,7 +324,7 @@ class IntercomConnection {
 
   private constructor(
     options: IntercomSessionOptions,
-    onMicrophone: MicrophoneListener,
+    hearers: CockpitHearers,
     onOpen: (outcome: BodyCommandResult) => void,
   ) {
     this.#clock = options.clock;
@@ -303,13 +334,16 @@ class IntercomConnection {
       },
       onText: (text) => {
         const message = parseCockpitMessage(text);
+        if (message?.kind === 'state') {
+          hearers.robot(message.connected);
+        }
         if (message !== null) {
           this.#hand(message);
         }
       },
       // The robot's microphone, which only who listens to it is told of: nobody keeps it.
       onBinary: (bytes) => {
-        onMicrophone(bytes);
+        hearers.microphone(bytes);
       },
       onClose: (reason) => {
         this.#closing.abort();
@@ -325,15 +359,11 @@ class IntercomConnection {
   }
 
   /** Opens a connection, and resolves once it is open, or with why it could not open. */
-  static open(options: IntercomSessionOptions, onMicrophone: MicrophoneListener): Promise<Joined> {
+  static open(options: IntercomSessionOptions, hearers: CockpitHearers): Promise<Joined> {
     return new Promise((resolve) => {
-      const connection: IntercomConnection = new IntercomConnection(
-        options,
-        onMicrophone,
-        (outcome) => {
-          resolve(outcome.ok ? { ok: true, connection } : outcome);
-        },
-      );
+      const connection: IntercomConnection = new IntercomConnection(options, hearers, (outcome) => {
+        resolve(outcome.ok ? { ok: true, connection } : outcome);
+      });
     });
   }
 
@@ -403,7 +433,12 @@ function parseCockpitMessage(text: string): CockpitMessage | null {
     return null;
   }
   if (message.type === 'state') {
-    return { kind: 'state', joined: message.joined === true, talking: message.talking === true };
+    return {
+      kind: 'state',
+      connected: message.connected !== false,
+      joined: message.joined === true,
+      talking: message.talking === true,
+    };
   }
   if (message.type === 'error') {
     return { kind: 'error', message: String(message.message) };

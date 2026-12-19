@@ -38,15 +38,17 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
         gone: boolean;
         cancelWatch: () => void;
       } = { state: 'starting', lost: null, gone: false, cancelWatch: () => undefined };
+      /** Says once, as it records, that the robot is gone, until its microphone comes again. */
+      const reportGone = (): void => {
+        if (capture.state === 'recording' && !capture.gone) {
+          capture.gone = true;
+          options.onPresence?.(false);
+        }
+      };
       /** Counts the robot as gone once no frame has come for a while, as it records. */
       const watchPresence = (): void => {
         capture.cancelWatch();
-        capture.cancelWatch = options.clock.after(PRESENCE_TIMEOUT_MS, () => {
-          if (capture.state === 'recording') {
-            capture.gone = true;
-            options.onPresence?.(false);
-          }
-        });
+        capture.cancelWatch = options.clock.after(PRESENCE_TIMEOUT_MS, reportGone);
       };
       const end = (state: CaptureState): void => {
         capture.state = state;
@@ -77,6 +79,13 @@ export function makeRobotRecorder(options: RobotRecorderOptions): Recorder {
             onLost?.(reason);
           }
           firstFrame.resolve({ ok: false, error: reason });
+        },
+        // nebi-cockpit says at once that the robot dropped, before its microphone has been silent
+        // for long; the robot is back once its microphone comes again.
+        (connected) => {
+          if (!connected) {
+            reportGone();
+          }
         },
       );
       if (!listening.ok) {

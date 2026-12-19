@@ -107,6 +107,17 @@ export class FakeIntercom {
     }
   }
 
+  /**
+   * The robot drops from the cockpit, or comes back: the cockpit tells each open connection in its
+   * state, as it does after each command.
+   */
+  setRobotConnected(connected: boolean): void {
+    this.robotConnected = connected;
+    for (const connection of this.#connections) {
+      this.#sendState(connection);
+    }
+  }
+
   /** Closes each open connection from the cockpit's side, as when nebi-cockpit stops. */
   closeConnections(): void {
     for (const connection of this.#connections) {
