@@ -14,7 +14,9 @@ from beni_transcription.engine import (
 )
 from beni_transcription.server import HOST, serve
 
-DEFAULT_PORT = 8765
+# Off the 8765 that nebi's CLI daemon takes by default, which `nebi up`, `nebi say` and
+# `nebi eyes` start, and off the 8790 of mcp-twake-ai's gateway, through which Beni reads Twake.
+DEFAULT_PORT = 8775
 
 logger = logging.getLogger(__name__)
 
