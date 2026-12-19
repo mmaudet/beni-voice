@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+
+import type { AudioFrame } from '../audio/frames.ts';
+import { INTERCOM_FRAME_BYTES } from '../audio/intercom-frames.ts';
+import { FakeClock } from './fake-clock.ts';
+import { FakeIntercom } from './fake-intercom.ts';
+import { makeIntercomSession } from './nebi-intercom.ts';
+import { makeRobotRecorder } from './robot-recorder.ts';
+import { waitUntil } from './wait-until.ts';
+
+/** How long a test waits for what the fake cockpit and the recorder do on their own. */
+const WAIT_MS = 1_000;
+
+/** The recorder on a session with the fake cockpit, with the frames that it hands out. */
+function setUp(): {
+  readonly clock: FakeClock;
+  readonly cockpit: FakeIntercom;
+  readonly recorder: ReturnType<typeof makeRobotRecorder>;
+  readonly frames: AudioFrame[];
+} {
+  const clock = new FakeClock();
+  const cockpit = new FakeIntercom({ now: () => clock.now() });
+  const session = makeIntercomSession({
+    url: 'ws://127.0.0.1:8000/ws/intercom',
+    connect: cockpit.connect,
+    clock,
+    signal: new AbortController().signal,
+  });
+  const recorder = makeRobotRecorder({ session, clock, startTimeoutMs: 3_000 });
+  return { clock, cockpit, recorder, frames: [] };
+}
+
+/** 20 ms of the robot's microphone, every sample the same. */
+function makeMicrophoneFrame(sample: number): Uint8Array {
+  const frame = new Uint8Array(INTERCOM_FRAME_BYTES);
+  const view = new DataView(frame.buffer);
+  for (let offset = 0; offset < frame.length; offset += 2) {
+    view.setInt16(offset, sample, true);
+  }
+  return frame;
+}
+
+describe("the robot's recorder, through nebi-cockpit's intercom", () => {
+  it("starts the intercom, and hands out the robot's microphone as frames of 512 samples at 16 kHz", async () => {
+    const { cockpit, recorder, frames } = setUp();
+
+    const starting = recorder.start((frame) => frames.push(frame));
+    expect(await waitUntil(() => cockpit.story.includes('start'), WAIT_MS)).toBe(true);
+    // 40 ms of the robot's audio are 640 samples at 16 kHz: one whole frame, and part of another.
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    const started = await starting;
+
+    expect(started.ok).toBe(true);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toHaveLength(512);
+    expect(cockpit.story).toEqual(['start']);
+  });
+
+  it('hands out the rest of the audio padded as it stops, and lets the intercom go 3 s later', async () => {
+    const { clock, cockpit, recorder, frames } = setUp();
+    const starting = recorder.start((frame) => frames.push(frame));
+    await waitUntil(() => cockpit.story.includes('start'), WAIT_MS);
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    const started = await starting;
+
+    const stopped = started.ok ? await started.recording.stop() : null;
+    await clock.advance(2_999);
+    const storyBeforeTheLinger = [...cockpit.story];
+    await clock.advance(1);
+
+    expect(stopped).toEqual({ ok: true });
+    // The 128 samples that did not make a whole frame, then zeros.
+    expect(frames).toHaveLength(2);
+    expect([...(frames[1] ?? [])].slice(128).every((sample) => sample === 0)).toBe(true);
+    expect(storyBeforeTheLinger).toEqual(['start']);
+    expect(cockpit.story).toEqual(['start', 'stop']);
+  });
+
+  it('tells the loss listener when nebi-cockpit closes the intercom as it records, and its stop then fails', async () => {
+    const { cockpit, recorder, frames } = setUp();
+    const losses: string[] = [];
+    const starting = recorder.start(
+      (frame) => frames.push(frame),
+      (reason) => losses.push(reason),
+    );
+    await waitUntil(() => cockpit.story.includes('start'), WAIT_MS);
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    cockpit.sendMicrophoneFrame(makeMicrophoneFrame(1_000));
+    const started = await starting;
+
+    cockpit.closeConnections();
+    const stopped = started.ok ? await started.recording.stop() : null;
+
+    expect(losses).toEqual(["nebi-cockpit's intercom closed"]);
+    expect(stopped).toEqual({
+      ok: false,
+      error: "the capture stopped: nebi-cockpit's intercom closed",
+    });
+  });
+
+  it('fails to start when the robot gives no audio within the start timeout, and lets the intercom go', async () => {
+    const { clock, cockpit, recorder } = setUp();
+    const starting = recorder.start(() => undefined);
+    await waitUntil(() => cockpit.story.includes('start'), WAIT_MS);
+
+    await clock.advance(3_000);
+    const started = await starting;
+    await clock.advance(3_000);
+
+    expect(started).toEqual({
+      ok: false,
+      error: "the robot's microphone gave no audio within 3 s",
+    });
+    expect(cockpit.story).toEqual(['start', 'stop']);
+  });
+});
