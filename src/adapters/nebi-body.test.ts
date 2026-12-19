@@ -416,6 +416,17 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect(intercom.story).toEqual(refusal.story);
   });
 
+  it('fails, and stops the intercom, when the robot refuses to start it', async () => {
+    const { clock, intercom, body } = startVoiceTest();
+    intercom.robotRefusesIntercomWith = 3;
+
+    const said = body.say('Bonjour.');
+    await clock.advance(20);
+
+    expect(await said).toEqual({ ok: false, error: 'Robot refused intercom (ret_code=3)' });
+    expect(intercom.story).toEqual(['start', 'stop']);
+  });
+
   it('connects again for the next phrase when the cockpit could not be reached', async () => {
     const { clock, intercom, body } = startVoiceTest();
     intercom.refusesConnections = true;
@@ -500,7 +511,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect(intercom.openConnections).toBe(0);
   });
 
-  it('fails when nebi-cockpit does not answer the start of the intercom within 2 s', async () => {
+  it('fails when nebi-cockpit does not answer the start of the intercom within 5 s', async () => {
     const { clock, intercom, body } = startVoiceTest();
     intercom.answersCommands = false;
     let said: BodySayResult | null = null;
@@ -508,13 +519,14 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
       said = result;
     });
 
-    await clock.advance(1_999);
+    // nebi-cockpit itself waits up to 2 s for the robot to start the intercom.
+    await clock.advance(4_999);
     expect(said).toBeNull();
     await clock.advance(1);
 
     expect(said).toEqual({
       ok: false,
-      error: "nebi-cockpit's intercom did not answer within 2 s",
+      error: "nebi-cockpit's intercom did not answer within 5 s",
     });
     expect(intercom.story).toEqual(['start', 'stop']);
   });

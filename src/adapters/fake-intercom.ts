@@ -34,6 +34,8 @@ export class FakeIntercom {
   refusesConnections = false;
   /** Whether the cockpit answers the commands it hears, as one that hangs does not. */
   answersCommands = true;
+  /** The robot's code when it refuses to start its intercom (START_RECORD), or null when it starts. */
+  robotRefusesIntercomWith: number | null = null;
   readonly heard: HeardMessage[] = [];
   readonly urls: string[] = [];
   readonly #connections: FakeConnection[] = [];
@@ -135,7 +137,16 @@ export class FakeIntercom {
     if (command === 'start' && !this.robotConnected) {
       this.#send(connection, { type: 'error', message: 'Robot not connected' });
     } else if (command === 'start') {
+      // The cockpit counts the client in, then reports the robot's refusal, before its state.
       connection.joined = true;
+      const refusal = this.robotRefusesIntercomWith;
+      if (refusal !== null) {
+        const code = String(refusal);
+        this.#send(connection, {
+          type: 'error',
+          message: `Robot refused intercom (ret_code=${code})`,
+        });
+      }
     } else if (command === 'stop') {
       connection.joined = false;
       connection.talking = false;

@@ -28,8 +28,12 @@ export interface IntercomSession {
   check(): Promise<BodyCommandResult>;
 }
 
-/** nebi-cockpit answers a command on the intercom at once, from the robot link it holds. */
-const REPLY_TIMEOUT_MS = 2_000;
+/**
+ * How long nebi-cockpit may take to answer a command on the intercom. It answers `talk` at once,
+ * but `start` only once the robot has, which it waits up to 2 s for (nebi's intercom.py, start):
+ * beni-voice waits longer, so as to hear the cockpit's own reason when the robot is slow.
+ */
+const REPLY_TIMEOUT_MS = 5_000;
 
 /**
  * How long before it plays a frame is sent: the robot buffers 100 to 300 ms of audio, and nebi's
@@ -193,6 +197,9 @@ async function join(options: IntercomSessionOptions): Promise<Joined> {
   }
   const { connection } = opened;
   connection.send({ type: 'start' });
+  // When the robot refuses to start its intercom, with a ret_code other than 0, nebi-cockpit says
+  // so in an error before the state that counts the client in (its intercom_ws.py, _command), so
+  // the error comes first, and is what the start resolves with.
   const started = await connection.awaitState((state) => state.joined);
   if (!started.ok) {
     connection.leave();
