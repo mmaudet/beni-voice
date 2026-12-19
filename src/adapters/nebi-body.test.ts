@@ -244,40 +244,46 @@ function makeSpeech(frameCount: number): Speech {
   return { wav: encodeWav(pcm, 48_000), frames };
 }
 
-interface VoiceBodyOptions {
+/** A test of Beni's voice: a fake clock, a fake cockpit's intercom, and the body that uses them. */
+interface VoiceTest {
   readonly clock: FakeClock;
+  /** The fake cockpit, which the body connects to at its first need of the intercom. */
   readonly intercom: FakeIntercom;
-  /** What the voice chain renders for any text. */
-  readonly render: () => Promise<Synthesis>;
+  readonly body: RobotBody;
+}
+
+interface VoiceTestOptions {
+  /** What the voice chain renders for any text; 20 ms of audio if unset. */
+  readonly speech?: Speech;
+  /** How the voice chain renders a text, in place of speech. */
+  readonly render?: () => Promise<Synthesis>;
   readonly logs?: LogRecord[];
   /** beni-voice's session, which ends with the test unless it ends first. */
   readonly session?: AbortController;
 }
 
-/** The body, which speaks through the fake intercom, for a session that ends with the test. */
-function makeVoiceBody(options: VoiceBodyOptions): RobotBody {
+/** The body, which speaks through a fake intercom on a fake clock, for a session of the test. */
+function startVoiceTest(options: VoiceTestOptions = {}): VoiceTest {
+  const clock = new FakeClock();
+  const intercom = new FakeIntercom({ now: () => clock.now() });
   const session = options.session ?? new AbortController();
   sessions.push(session);
-  return makeNebiBody({
+  const { wav } = options.speech ?? makeSpeech(1);
+  const body = makeNebiBody({
     url: COCKPIT_URL,
     signal: session.signal,
     logger: makeLogger(options.logs ?? []),
-    clock: options.clock,
-    connect: options.intercom.connect,
-    renderSpeech: options.render,
+    clock,
+    connect: intercom.connect,
+    renderSpeech: options.render ?? (() => Promise.resolve({ ok: true, wav })),
   });
+  return { clock, intercom, body };
 }
 
 describe("Beni's voice, through nebi-cockpit's intercom", () => {
   it('starts the intercom, talks, sends the audio and stops talking, then reports it all said', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
     const speech = makeSpeech(1);
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: speech.wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest({ speech });
 
     const said = body.say('Bonjour.');
     await clock.advance(100);
@@ -289,14 +295,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('sends each frame 80 ms before it plays, and reports once the last one has played', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
-    const speech = makeSpeech(10);
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: speech.wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest({ speech: makeSpeech(10) });
     let said: BodySayResult | null = null;
     void body.say('Bonjour.').then((result) => {
       said = result;
@@ -313,14 +312,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('stops the intercom and closes the connection 3 s after Beni has spoken', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
-    const speech = makeSpeech(1);
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: speech.wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest();
 
     const said = body.say('Bonjour.');
     await clock.advance(20);
@@ -334,14 +326,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('keeps the intercom started for a phrase that comes within 3 s of the last', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
-    const speech = makeSpeech(1);
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: speech.wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest();
 
     const first = body.say('Je regarde ton agenda.');
     await clock.advance(20);
@@ -364,14 +349,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('stops sending at a cancel, stops talking at once, and reports the speech cut', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
-    const speech = makeSpeech(10);
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: speech.wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest({ speech: makeSpeech(10) });
 
     const said = body.say('Bonjour.');
     await clock.advance(40);
@@ -386,14 +364,10 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('cuts the speech under way for a newer one, which talks once the cut one has stopped', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
     const long = makeSpeech(10);
     const short = makeSpeech(1);
     const speeches = [long, short];
-    const body = makeVoiceBody({
-      clock,
-      intercom,
+    const { clock, intercom, body } = startVoiceTest({
       render: () => Promise.resolve({ ok: true, wav: speeches.shift()?.wav ?? short.wav }),
     });
 
@@ -432,14 +406,8 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
       story: ['start', 'stop'],
     },
   ])("fails with nebi-cockpit's reason, sending no audio, when $what", async (refusal) => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
+    const { clock, intercom, body } = startVoiceTest();
     refusal.refuse(intercom);
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: makeSpeech(1).wav }),
-    });
 
     const said = body.say('Bonjour.');
     await clock.advance(20);
@@ -449,14 +417,8 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('connects again for the next phrase when the cockpit could not be reached', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
+    const { clock, intercom, body } = startVoiceTest();
     intercom.refusesConnections = true;
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: makeSpeech(1).wav }),
-    });
 
     expect(await body.say('Bonjour.')).toEqual({ ok: false, error: 'connection refused' });
     intercom.refusesConnections = false;
@@ -468,13 +430,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('reports the speech cut when the cockpit closes the intercom, and connects again after', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: makeSpeech(10).wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest({ speech: makeSpeech(10) });
 
     const cut = body.say('Bonjour.');
     await clock.advance(40);
@@ -491,13 +447,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('checks the voice by starting the intercom, which it lets go 3 s later', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: makeSpeech(1).wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest();
 
     const checked = body.checkVoice();
     await clock.advance(0);
@@ -524,14 +474,8 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
       reason: 'connection refused',
     },
   ])('says why the voice cannot play, and what to do, when $what', async (refusal) => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
+    const { intercom, body } = startVoiceTest();
     refusal.refuse(intercom);
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: makeSpeech(1).wav }),
-    });
 
     expect(await body.checkVoice()).toEqual({
       ok: false,
@@ -543,15 +487,8 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('stops the intercom at once when beni-voice closes', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
     const session = new AbortController();
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      session,
-      render: () => Promise.resolve({ ok: true, wav: makeSpeech(1).wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest({ session });
     const said = body.say('Bonjour.');
     await clock.advance(20);
     await said;
@@ -564,14 +501,8 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it('fails when nebi-cockpit does not answer the start of the intercom within 2 s', async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
+    const { clock, intercom, body } = startVoiceTest();
     intercom.answersCommands = false;
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      render: () => Promise.resolve({ ok: true, wav: makeSpeech(1).wav }),
-    });
     let said: BodySayResult | null = null;
     void body.say('Bonjour.').then((result) => {
       said = result;
@@ -589,15 +520,8 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
   });
 
   it("drops the robot's microphone, which changes nothing and is never logged", async () => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
     const logs: LogRecord[] = [];
-    const body = makeVoiceBody({
-      clock,
-      intercom,
-      logs,
-      render: () => Promise.resolve({ ok: true, wav: makeSpeech(3).wav }),
-    });
+    const { clock, intercom, body } = startVoiceTest({ speech: makeSpeech(3), logs });
 
     const said = body.say('Bonjour.');
     await clock.advance(0);
@@ -623,10 +547,9 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
       error: 'the audio is no 16-bit mono WAV',
     },
   ])('fails, without starting the intercom, when $what', async ({ render, error }) => {
-    const clock = new FakeClock();
-    const intercom = new FakeIntercom({ now: () => clock.now() });
+    const { intercom, body } = startVoiceTest({ render });
 
-    const said = await makeVoiceBody({ clock, intercom, render }).say('Bonjour.');
+    const said = await body.say('Bonjour.');
 
     expect(said).toEqual({ ok: false, error });
     expect(intercom.urls).toEqual([]);
