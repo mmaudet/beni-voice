@@ -1,17 +1,14 @@
-import { setTimeout as sleep } from 'node:timers/promises';
-
 import type {
   BodyCommandResult,
   BodySayResult,
   LedColor,
-  LedState,
   Logger,
   RobotBody,
   SpeechSwayReading,
 } from '../conversation/ports.ts';
-import { describeError } from '../errors.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 import { isRecord } from '../json.ts';
+import { makeLedGate, type ModeReading } from './led-gate.ts';
 
 // The daemon answers these at once, from its own state.
 const COMMAND_TIMEOUT_MS = 2_000;
@@ -36,10 +33,6 @@ const LED_PIXELS: Readonly<Record<LedColor, number>> = {
 // http_api.rs). It reports the mode as soon as it pauses, while the digest's is_paused only
 // follows the robot's telemetry.
 const STOPPED_MODES: readonly string[] = ['PAUSED', 'FAULT'];
-// Once resumed, the daemon relights the LEDs that beni-voice locked on the last red frame of the
-// pause (oh-my-beni core.rs, resume), so an LED change skipped meanwhile is made as soon as the
-// body's mode, read this often, shows the robot resumed.
-const RESUME_CHECK_MS = 500;
 
 export interface DaemonBodyOptions {
   /** Base URL of the oh-my-beni daemon's HTTP API. */
@@ -50,13 +43,6 @@ export interface DaemonBodyOptions {
   readonly logger: Logger;
   /** How often the body's mode is read while an LED change waits for the resume; 500 ms if unset. */
   readonly resumeCheckMs?: number;
-}
-
-/** An LED change, and the daemon request that makes it. */
-interface LedChange {
-  readonly leds: LedState;
-  readonly path: string;
-  readonly payload: object;
 }
 
 /** The daemon's state, or why it could not be read. */
@@ -70,10 +56,6 @@ type CommandAnswer =
 /** A request to the daemon: a GET, or a POST of a JSON payload, or of nothing when it is null. */
 type DaemonRequest =
   { readonly method: 'GET' } | { readonly method: 'POST'; readonly payload: object | null };
-
-/** The body's mode as the daemon names it, such as READY or PAUSED, or why it could not be read. */
-type ModeReading =
-  { readonly ok: true; readonly mode: string } | { readonly ok: false; readonly error: string };
 
 /**
  * The robot's body through the oh-my-beni daemon's HTTP API. It calls only /api/safety,
@@ -149,93 +131,13 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     return { ok: true, mode };
   };
 
-  /** The newest LED change skipped while the robot is stopped, made once it is resumed. */
-  let skippedChange: LedChange | null = null;
-  let isWatching = false;
-  let ledChanges: Promise<unknown> = Promise.resolve();
-
-  /** Runs an LED change after the others, so that a skipped one is never made after a newer one. */
-  const queueLedChange = (change: () => Promise<BodyCommandResult>): Promise<BodyCommandResult> => {
-    const done = ledChanges.then(change);
-    // The caller sees a failure; the changes queued after it still run.
-    ledChanges = done.catch(() => null);
-    return done;
-  };
-
-  /**
-   * The operator must keep seeing the red of a stopped robot, so an LED change is then skipped,
-   * logged, and made once the robot is resumed. When the body's mode cannot be read, the LEDs are
-   * left alone too, and the change fails.
-   */
-  const changeLedsUnlessStopped = (change: LedChange): Promise<BodyCommandResult> =>
-    queueLedChange(async () => {
-      const reading = await fetchBodyMode();
-      if (!reading.ok) {
-        // The change that waits would show an older state than this one.
-        if (skippedChange !== null) {
-          skippedChange = change;
-        }
-        return { ok: false, error: `the body mode could not be read: ${reading.error}` };
-      }
-      if (isStoppedMode(reading.mode)) {
-        options.logger.info('leds_skipped', { leds: change.leds, mode: reading.mode });
-        skippedChange = change;
-        watchForResumeAndForget();
-        return { ok: true };
-      }
-      skippedChange = null;
-      return command(change.path, change.payload);
-    });
-
-  /** Makes the skipped change once the robot is neither paused nor faulted. */
-  const restoreSkippedChangeIfResumed = async (): Promise<BodyCommandResult> => {
-    const change = skippedChange;
-    if (change === null) {
-      return { ok: true };
-    }
-    const reading = await fetchBodyMode();
-    if (!reading.ok || isStoppedMode(reading.mode)) {
-      return { ok: true };
-    }
-    skippedChange = null;
-    const done = await command(change.path, change.payload);
-    if (done.ok) {
-      options.logger.info('leds_restored', { leds: change.leds, mode: reading.mode });
-    } else {
-      options.logger.warn('leds_failed', { leds: change.leds, message: done.error });
-    }
-    return done;
-  };
-
-  /** Reads the body's mode while a skipped change waits, until the session ends. */
-  const watchForResume = async (): Promise<void> => {
-    try {
-      while (skippedChange !== null) {
-        // Unreferenced, so that the wait never holds beni-voice open on exit.
-        await sleep(options.resumeCheckMs ?? RESUME_CHECK_MS, undefined, { ref: false });
-        if (options.signal.aborted) {
-          return;
-        }
-        await queueLedChange(restoreSkippedChangeIfResumed);
-      }
-    } finally {
-      isWatching = false;
-    }
-  };
-
-  /**
-   * Starts reading the body's mode unless it is read already. The reading outlives the LED change
-   * that started it, so a failure is only logged.
-   */
-  const watchForResumeAndForget = (): void => {
-    if (isWatching) {
-      return;
-    }
-    isWatching = true;
-    watchForResume().catch((error: unknown) => {
-      options.logger.warn('leds_failed', { message: describeError(error) });
-    });
-  };
+  const ledGate = makeLedGate({
+    logger: options.logger,
+    signal: options.signal,
+    readMode: fetchBodyMode,
+    isStopped: isStoppedMode,
+    resumeCheckMs: options.resumeCheckMs,
+  });
 
   return {
     disableSpeechSway: () => command('api/safety', { speech_body_sway: false }),
@@ -252,21 +154,16 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
       return { ok: true, enabled };
     },
     lightLeds: (color: LedColor) =>
-      changeLedsUnlessStopped({
-        leds: color,
-        path: 'api/led/pixels',
-        payload: { pixels: Array.from({ length: LED_COUNT }, () => LED_PIXELS[color]) },
-      }),
+      ledGate.change(color, () =>
+        command('api/led/pixels', {
+          pixels: Array.from({ length: LED_COUNT }, () => LED_PIXELS[color]),
+        }),
+      ),
     // "auto" hands the LEDs back to the daemon's voice animations; "off" locks them off
     // (oh-my-beni core.rs, set_led_preset).
     releaseLeds: () =>
-      changeLedsUnlessStopped({
-        leds: 'released',
-        path: 'api/led/preset',
-        payload: { preset: 'auto' },
-      }),
-    turnLedsOff: () =>
-      changeLedsUnlessStopped({ leds: 'off', path: 'api/led/preset', payload: { preset: 'off' } }),
+      ledGate.change('released', () => command('api/led/preset', { preset: 'auto' })),
+    turnLedsOff: () => ledGate.change('off', () => command('api/led/preset', { preset: 'off' })),
     // An explicit provider: without one, the daemon would fall back to its own cloud voices.
     say: async (text: string): Promise<BodySayResult> => {
       const answer = await post('api/voice/say', { text, provider: 'http' }, SAY_TIMEOUT_MS);
