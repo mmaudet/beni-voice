@@ -129,18 +129,27 @@ const READING_TURN_REQUESTS: readonly ExpectedRequest[] = [
   ...ledChanges(LED_REQUESTS.amber, LED_REQUESTS.released, LED_REQUESTS.off, LED_REQUESTS.off),
 ];
 
-/** What beni-voice does to the robot as it starts: the LEDs off, and a check of the intercom. */
-const STARTUP_REQUESTS: readonly ExpectedRequest[] = [
-  ...ledChanges(LED_REQUESTS.off),
-  INTERCOM_UPGRADE,
-  { route: 'POST /api/audio/voice_wakeup', body: { enabled: false } },
-];
+/** The robot's own voice wake-up, paused once the startup checks pass. */
+const WAKE_UP_PAUSED: ExpectedRequest = {
+  route: 'POST /api/audio/voice_wakeup',
+  body: { enabled: false },
+};
 
 /** The robot's own voice wake-up, resumed as the command exits. */
 const WAKE_UP_RESUMED: ExpectedRequest = {
   route: 'POST /api/audio/voice_wakeup',
   body: { enabled: true },
 };
+
+/**
+ * What beni-voice does to the robot as it starts: the LEDs off, a check of the intercom, and the
+ * pause of the robot's own voice wake-up.
+ */
+const STARTUP_REQUESTS: readonly ExpectedRequest[] = [
+  ...ledChanges(LED_REQUESTS.off),
+  INTERCOM_UPGRADE,
+  WAKE_UP_PAUSED,
+];
 
 /** How long the robot may take to start to talk once its turn is under way. */
 const TALK_STARTED_MS = 10_000;
@@ -425,7 +434,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
     expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
   });
 
-  it('runs as a command that turns the LEDs off at startup and on exit, and checks the intercom', async () => {
+  it("runs as a command that turns the LEDs off at startup and on exit, checks the intercom, and pauses the robot's own voice wake-up until it exits", async () => {
     clearRecordedRequests();
     const beniVoice = startBeniVoiceOnTheRobot(cockpitProxy.url);
 
