@@ -598,7 +598,7 @@ nebi-cockpit is nebi's robot daemon: it pairs with the robot by itself over Blue
 - nebi has no speech sway, so there is nothing to turn off before an answer.
 - At startup, beni-voice turns the LEDs off, then starts the intercom, which turns the robot's microphone on for 3 s. It refuses to start when either fails, and says how to start nebi-cockpit, for its simulator or for the real robot, and how to put the robot back on the Wi-Fi.
 
-**Prerequisites:** uv, and the robot on the home Wi-Fi, which nebi sets up over Bluetooth and which the robot forgets each time it is switched off. Run `uv run --locked --project robot nebi setup-wifi`, which takes the home Wi-Fi from `~/.config/pynebi/wifi.json`, or asks for it, and asks to hold the robot's power button for 3 to 5 s; `uv run --locked --project robot nebi discover` then finds the robot's address on the LAN. The cockpit script installs the `robot/` project itself, with `uv sync --locked --project robot`.
+**Prerequisites:** uv, and the robot on the home Wi-Fi, which nebi sets up over Bluetooth and which the robot forgets each time it is switched off. Run `uv run --locked --project robot nebi setup-wifi`, which takes the home Wi-Fi from `~/.config/pynebi/wifi.json`, or asks for it, and asks to hold the robot's power button for 3 to 5 s; `uv run --locked --project robot nebi discover` then finds the robot's address on the LAN. The cockpit script installs the `robot/` project itself, with `uv sync --locked --project robot`. nebi's own robot commands, such as `nebi up`, `nebi say` or `nebi eyes`, start a daemon of nebi's on port 8765, where the transcription service listens: run them with `NEBI_PORT` set to another port, such as 8766.
 
 **Run:**
 
