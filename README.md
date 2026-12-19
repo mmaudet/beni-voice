@@ -9,11 +9,11 @@ The specs are GitHub issues: [#1](https://github.com/mmaudet/beni-voice/issues/1
 A question goes through these steps. The recording, the transcription, Phonon and the playback run on the Mac; the language model, Gradium and the Twake services are online.
 
 1. The presenter says "Hé Beni", or presses Enter, and speaks. ffmpeg records the Mac's microphone, in frames of 32 ms: the question stays in memory, and what comes before the wake word is dropped (see [Hands-free listening](#hands-free-listening)).
-2. The transcription service transcribes the question with parakeet-mlx. The audio never leaves the Mac and is never written to disk.
+2. The transcription service transcribes the question with parakeet-mlx. The question's audio never leaves the Mac and is never written to disk.
 3. The language model, Qwen through LINAGORA's OpenAI-compatible API, answers, and reads the active sources through their tools when the question is about them. Twake Calendar, Mail and Chat are read through their MCP servers, which mcp-twake-ai starts, and the weather and the web through an MCP server of beni-voice's own each, in each case only with the tools that beni-voice allows, each of which its server marks as read-only.
 4. beni-voice keeps what Beni can say: whole sentences, at most three and 200 characters.
 5. The first voice that can renders the answer: Phonon, a local speech server, then Gradium's API, then macOS `say`.
-6. Beni says it on the Mac's speaker, or on the robot, whose daemon fetches the audio from beni-voice. The presenter can stop Beni with Enter, or by saying "Hé Beni" again (see [Interrupting Beni](#interrupting-beni)).
+6. Beni says it on the Mac's speaker, or on the robot: beni-voice sends the audio to nebi-cockpit, which plays it on the robot's speaker, or the oh-my-beni daemon fetches it from beni-voice. Through nebi-cockpit, the robot's microphone is on while Beni speaks, as the robot plays audio only then: its audio reaches the Mac over the home Wi-Fi, which nebi does not encrypt, and beni-voice drops it as it comes (see [Robot output](#robot-output)). The presenter can stop Beni with Enter, or by saying "Hé Beni" again (see [Interrupting Beni](#interrupting-beni)).
 
 ```mermaid
 flowchart LR
@@ -26,31 +26,38 @@ flowchart LR
 
 ## Beni and beni-voice
 
-beni-voice drives the robot through the [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) daemon's local HTTP API, and uses only the robot's voice and LEDs: it never moves the robot. It calls six routes:
+beni-voice drives the robot through the local API of [nebi](https://github.com/lukaville/nebi)'s nebi-cockpit, the default backend, or through the [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) daemon's, the other one until [#148](https://github.com/mmaudet/beni-voice/issues/148) removes it. It uses only the robot's voice and LEDs: it never moves the robot.
+
+nebi-cockpit pairs with the robot by itself, so it needs no access to Mondo's SDK. Through it, beni-voice uses:
+
+- `/ws/intercom`, a WebSocket, for Beni's voice. beni-voice starts the intercom, which turns the robot's microphone on, as the robot plays audio only then, holds the speaker with `talk` around each phrase, and sends the phrase's audio as 48 kHz PCM, paced as the robot plays it. It drops the robot's microphone as it comes.
+- `POST /api/eyes/color` and `POST /api/eyes/release` for the LEDs, and `GET /api/status`, whose telemetry tells whether the robot is paused or faulted, when beni-voice leaves its LEDs alone.
+
+Through the oh-my-beni daemon, beni-voice calls six routes:
 
 - `POST /api/voice/say`, with the daemon's `http` TTS provider: the daemon fetches the answer's WAV from beni-voice's TTS endpoint and plays it on the robot's speaker.
 - `POST /api/voice/cancel`, when the presenter stops Beni while it speaks, with Enter or with "Hé Beni".
 - `POST /api/led/pixels`, a soft white while Beni waits for "Hé Beni", blue while it listens and amber while it thinks, and `POST /api/led/preset`, `auto` while Beni speaks, which hands the LEDs to the daemon's voice animations, and `off` at idle and while hands-free listening is muted.
 - `POST /api/safety`, which turns off the speech body sway before each answer, and `GET /api/state`, which reads that setting back and the body's mode: while the robot is paused or faulted, beni-voice leaves its LEDs alone.
 
-So far, beni-voice has run against the daemon's mock robot only (see [Robot output](#robot-output)).
+So far, beni-voice has run against nebi-cockpit's simulator and the daemon's mock robot only. nebi alone has spoken and lit the LEDs on the real robot (see [Robot output](#robot-output)).
 
 ## What beni-voice needs from the robot
 
 To run on the real Beni, and to listen hands-free next to it, beni-voice needs:
 
-- Test access to the SDK, with the matching test builds of the Mondo app and of the firmware, to run beni-voice on the real robot ([#77](https://github.com/mmaudet/beni-voice/issues/77)), and to try interrupting Beni there with "Hé Beni": it is built with no echo cancellation, and nobody has said the phrase over the real robot's voice yet (see [Interrupting Beni](#interrupting-beni)). The same goes for a follow-up there: the margin of a second after the daemon's answer to the request to speak, and the window of 4 s, are choices that nobody has tried next to the robot (see [Follow-ups](#follow-ups)).
-- A stream of the robot's microphone. Beni listens with the Mac's microphone today, so the presenter has to stay near the Mac.
+- The checks next to the real robot ([#77](https://github.com/mmaudet/beni-voice/issues/77)), through nebi-cockpit, which needs no test access to Mondo's SDK, only the robot on the home Wi-Fi, which `nebi setup-wifi` sets up again each time the robot has been switched off. There, the presenter tries interrupting Beni with "Hé Beni": it is built with no echo cancellation on the Mac, and nobody has said the phrase over the real robot's voice yet (see [Interrupting Beni](#interrupting-beni)). The same goes for a follow-up there: the margin of a second after the answer to the request to speak, and the window of 4 s, are choices that nobody has tried next to the robot (see [Follow-ups](#follow-ups)).
+- The robot's microphone as Beni's ear ([#149](https://github.com/mmaudet/beni-voice/issues/149)): nebi-cockpit streams it, after the robot's own echo cancellation and denoising. Beni listens with the Mac's microphone today, so the presenter has to stay near the Mac.
 - A look, next to the robot, at the soft white that Beni shows while it waits for "Hé Beni", which has not been seen on real LEDs: it is a quarter of the daemon's `warm_white` preset, set as pixels. The same look settles the order of the channels in a pixel, red first as the daemon's `pack_rgbw` has it, where the documentation of its ROS 2 bridge says white first (see [Robot output](#robot-output), [#77](https://github.com/mmaudet/beni-voice/issues/77) and [#92](https://github.com/mmaudet/beni-voice/issues/92)).
 
 ## Status
 
-As of 2026-12-18:
+As of 2026-12-19:
 
 - The whole turn works on the Mac, in French and in English: the transcription, the answers, the three voices, and the read-only Twake Calendar, Mail and Chat, which the config turns on and off one by one (v1, [#1](https://github.com/mmaudet/beni-voice/issues/1)).
 - Beni presents itself as a voice assistant, and knows the weekday, the date, the time and the default city ([#85](https://github.com/mmaudet/beni-voice/issues/85)). It starts without a source whose server does not start, and says that it cannot consult it ([#84](https://github.com/mmaudet/beni-voice/issues/84)).
 - Beni can answer the weather from MET Norway, with the places of GeoNames ([#86](https://github.com/mmaudet/beni-voice/issues/86)), and search the web with Staan ([#87](https://github.com/mmaudet/beni-voice/issues/87)), each through a small MCP server of beni-voice's own that only reads. The weather needs no key, and was checked against the real MET Norway on 2026-12-17 (see [Weather](#weather)). The web is off until Staan's key is in the Keychain, where the presenter put it on 2026-12-17, and it was checked against the real Staan that day: its end-to-end test passes, and a search answered with five results and their excerpts in 0.9 s. Each result gives the model at most 500 characters of excerpts ([#118](https://github.com/mmaudet/beni-voice/issues/118)). What a search with excerpts is billed, and the status that Staan answers once the credits run out, are not checked yet (see [Web](#web) and [Staan key](#staan-key)).
-- The robot output works against the daemon's mock robot. The real robot waits for the SDK's test access ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
+- The robot output works against nebi-cockpit's simulator, through the nebi backend, the default, which gives Beni its own voice over the robot's intercom and lights its LEDs ([#145](https://github.com/mmaudet/beni-voice/issues/145)), and against the daemon's mock robot, the other backend until [#148](https://github.com/mmaudet/beni-voice/issues/148) removes it. nebi itself has paired with the presenter's robot, spoken and lit its LEDs over the home Wi-Fi; beni-voice's checks next to the real robot are in [#77](https://github.com/mmaudet/beni-voice/issues/77).
 - For hands-free listening, Enter starts the question and Silero VAD ends it after 0.8 s of silence, so one press is enough ([#89](https://github.com/mmaudet/beni-voice/issues/89)). The terminal reads keys one by one, and the wake word engine is chosen: livekit-wakeword, run in Node, trained on synthetic voices only ([#90](https://github.com/mmaudet/beni-voice/issues/90)).
 - The recipe that trains the "Hé Beni" model on the Mac is in the repo: `npm run wake-word-model` (see [Wake word model](#wake-word-model), [#102](https://github.com/mmaudet/beni-voice/issues/102)). Its first full run, on 2026-12-16, gave a model that wakes on 89 % of the test phrases, said by synthetic voices that it never heard, with no false wake-up in 3.9 h of sentences.
 - beni-voice loads that model as it starts: Beni waits for "Hé Beni", listens to the question that follows without a key press, and the M key mutes that (see [Hands-free listening](#hands-free-listening), [#92](https://github.com/mmaudet/beni-voice/issues/92)). Only synthetic voices have said the phrase to it so far: no person, no room and not the robot's microphone.
@@ -65,7 +72,8 @@ Each item is a GitHub issue, and its spec says why and how.
 - **General assistant ([#81](https://github.com/mmaudet/beni-voice/issues/81)):** what is left of the web ([#87](https://github.com/mmaudet/beni-voice/issues/87)) is two checks against Staan: whether a search with excerpts is billed as Web Search for AI, which is two credits, and the status that Staan answers once the credits run out (see [Web](#web)). The presenter signs up for Staan's free credits without writing to Staan, accepts its US fallback, and reads its terms, which must allow reading results aloud in public demos (see [Staan key](#staan-key)).
 - **Hands-free listening ([#82](https://github.com/mmaudet/beni-voice/issues/82)):** Beni starts listening on "Hé Beni", with a model that each Mac trains from the repo's recipe ([#102](https://github.com/mmaudet/beni-voice/issues/102), see [Wake word model](#wake-word-model)), the M key mutes that ([#92](https://github.com/mmaudet/beni-voice/issues/92)), and "Hé Beni" interrupts Beni ([#93](https://github.com/mmaudet/beni-voice/issues/93)). What is left is to try it with a real voice, in a room, and next to the real robot. Enter keeps working throughout. Everything runs on the Mac, and the audio heard before the wake word, or while Beni answers, is neither kept nor sent.
 - **Follow-ups ([#125](https://github.com/mmaudet/beni-voice/issues/125)):** Beni listens for a follow-up after each answer, without "Hé Beni", on the Mac ([#126](https://github.com/mmaudet/beni-voice/issues/126), see [Follow-ups](#follow-ups)) and on the robot, whose LEDs show the window ([#127](https://github.com/mmaudet/beni-voice/issues/127), see [Robot output](#robot-output)). What is left is to try the window with a real voice, in a room, and next to the real robot.
-- **Closing v1 ([#1](https://github.com/mmaudet/beni-voice/issues/1)):** the presenter's acceptance run on the Mac, with the real Twake account ([#9](https://github.com/mmaudet/beni-voice/issues/9)), and the check of the robot output next to the real robot, once the SDK's test access is granted ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
+- **The robot through nebi:** Beni's voice and LEDs through nebi-cockpit ([#145](https://github.com/mmaudet/beni-voice/issues/145)), then the oh-my-beni backend removed ([#148](https://github.com/mmaudet/beni-voice/issues/148)), then the robot's microphone as Beni's ear, for "Hé Beni", the question and the follow-ups ([#149](https://github.com/mmaudet/beni-voice/issues/149)), then Beni's voice streamed to the robot as it renders, which is still to design ([#150](https://github.com/mmaudet/beni-voice/issues/150)).
+- **Closing v1 ([#1](https://github.com/mmaudet/beni-voice/issues/1)):** the presenter's acceptance run on the Mac, with the real Twake account ([#9](https://github.com/mmaudet/beni-voice/issues/9)), and the check of the robot output next to the real robot, through nebi ([#77](https://github.com/mmaudet/beni-voice/issues/77)).
 - **Later:** Apple's echo cancellation on the Mac, if false wake-ups stay too frequent; the twake-harness assistant over Matrix, as v2.
 
 beni-voice only reads: sending, replying, creating or deleting stays out of scope, and so does moving the robot.
@@ -572,7 +580,35 @@ On an M4 Pro, `say` takes 1.2 to 1.7 s to synthesize a 2 s sentence.
 
 ## Robot output
 
-With `"output": "robot"`, Beni speaks through the [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) daemon, which drives the robot. beni-voice uses the robot's voice and LEDs only: it never calls a motion, posture, mode, gesture, tracking, joystick or topic route. So far it has run against the daemon's mock robot only.
+With `"output": "robot"`, Beni speaks and lights its LEDs through the robot, driven by [nebi](https://github.com/lukaville/nebi)'s nebi-cockpit, the `nebi` backend and the default, or by the [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) daemon, the `daemon` backend, until [#148](https://github.com/mmaudet/beni-voice/issues/148) removes it (`robot.backend`, or `BENI_ROBOT_BACKEND`). beni-voice uses the robot's voice and LEDs only: it never calls a motion, posture, mode, gesture, tracking, joystick or topic route. So far it has run against nebi-cockpit's simulator and the daemon's mock robot only. The checks next to the real robot are in [#77](https://github.com/mmaudet/beni-voice/issues/77).
+
+### Through nebi-cockpit
+
+nebi-cockpit is nebi's robot daemon: it pairs with the robot by itself over Bluetooth, so it needs no access to Mondo's SDK, and holds the robot's connection over the LAN. beni-voice runs it from the `robot/` uv project, which pins nebi-cockpit 0.3.0, nebi-lib 0.2.0 and nebi-cli 0.2.0.
+
+- Beni keeps its own voice. beni-voice renders each phrase with the voice chain, as for the daemon, then sends it to the robot over nebi-cockpit's `/ws/intercom`: it starts the intercom with `{"type": "start"}`, takes the speaker with `{"type": "talk", "on": true}`, sends the audio as 48 kHz mono 16-bit PCM in frames of 20 ms, resampled from the voice's own rate, each sent 80 ms before it plays, as nebi's own speech does, and lets the speaker go with `talk` off once the last frame has played. It never uses nebi's own text-to-speech.
+- The robot plays audio only while its intercom is started, which turns its microphone on (nebi's `speaker.py`), and nebi-cockpit then streams that microphone to beni-voice. beni-voice drops each of its frames as it comes, and never writes or logs robot audio. The robot sends that audio to the Mac as Opus over the home Wi-Fi, which nebi does not encrypt: per nebi's code, the robot's microphone comes as raw Opus on UCP's channel 2, on UDP port 9007, and nebi's encryption, MD-TS, covers only its Zenoh messages. A capture on the network checks it in [#77](https://github.com/mmaudet/beni-voice/issues/77). See [ADR 0001](docs/adr/0001-robot-microphone-on-while-beni-speaks.md).
+- One intercom session serves every phrase: it starts for the first, and stops 3 s after the last, as nebi keeps its own, so that the phrase that Beni says while it reads Twake and the answer share it when they come close together. It stops at once when beni-voice exits.
+- The request to speak resolves once the robot has played the phrase, its last frames included, and tells whether it played all of it: it did not when a stop with Enter or "Hé Beni", a newer phrase, or a closed intercom cut it. A stop silences the robot once it has played what it holds, about 0.1 to 0.3 s. When another client of nebi-cockpit holds the speaker, as its page does while someone talks on its intercom, Beni stays silent for that phrase, and the terminal says why. A cockpit that does not answer within 2 s fails the phrase the same way.
+- The LEDs show the same phases as through the daemon. beni-voice sets them with `POST /api/eyes/color`, in red, green, blue and white, held until the next change, and hands them back to nebi's own animations with `POST /api/eyes/release` while Beni speaks. While the robot is paused or faulted, which nebi-cockpit's `GET /api/status` tells by its telemetry, `is_locked` or an HMS alert, beni-voice leaves them alone, as it does through the daemon, and makes the newest change it left undone once the robot runs again.
+- nebi has no speech sway, so there is nothing to turn off before an answer.
+- At startup, beni-voice turns the LEDs off, then starts the intercom, and refuses to start, saying what to do, when either fails.
+
+**Prerequisites:** uv, and the robot on the home Wi-Fi, which nebi sets up over Bluetooth and which the robot forgets each time it is switched off. Run `uv run --project robot nebi setup-wifi`, which takes the home Wi-Fi from `~/.config/pynebi/wifi.json`, or asks for it, and asks to hold the robot's power button for 3 to 5 s; `uv run --project robot nebi discover` then finds the robot's address on the LAN. The cockpit script installs the `robot/` project itself, with `uv sync --locked --project robot`.
+
+**Run:**
+
+```sh
+scripts/robot-cockpit.sh start
+BENI_OUTPUT=robot npm start
+scripts/robot-cockpit.sh stop
+```
+
+`scripts/robot-cockpit.sh start` starts nebi-cockpit on 127.0.0.1 and the port of `robot.cockpitUrl`, in simulator mode, so no robot is contacted. With `BENI_COCKPIT_SIM=off`, it starts without a robot: connect the real robot from nebi-cockpit's page, at `robot.cockpitUrl`, before starting beni-voice. `status` tells whether it runs, and `stop` stops it. Its working folder is `.robot-cockpit/`, or `BENI_COCKPIT_RUN_DIR`, with its log; `NEBI_COCKPIT_BIN` points at another nebi-cockpit. The script only ever stops the nebi-cockpit it started, and refuses to start when something else listens on its port.
+
+### Through the oh-my-beni daemon
+
+The `daemon` backend needs the pairing JSON of Mondo's SDK, whose test access is paused. The LEDs' phases, the follow-ups and the stops below work the same through nebi-cockpit, apart from what the section above says.
 
 - The LEDs are a soft white while Beni waits for "Hé Beni", blue while it listens, in the window of a follow-up too, and amber while it thinks. They are left to the daemon while Beni speaks, and through the margin that follows an answer when follow-ups are on, and off at idle, while hands-free listening is muted, and on exit. The soft white is a quarter of the brightness of the daemon's `warm_white` preset, whose RGBW value, 255, 170, 68 and 180, is in `render_led_preset` in `crates/beni-daemon/src/core.rs` of oh-my-beni: beni-voice sets it as pixels, 64, 43, 17 and 45, as it does the blue and the amber, with `POST /api/led/pixels`, which takes any color. It has not been seen on the real LEDs: a quarter may be too faint, or still too bright. Nor has any other color, nor the order of the channels in a pixel: beni-voice follows the daemon's `pack_rgbw`, red, green, blue and white from the top byte down, where the documentation of the daemon's ROS 2 bridge gives `0xWWRRGGBB` for its `led/pixels` topic, so the robot has still to show which is right ([#77](https://github.com/mmaudet/beni-voice/issues/77)). The turn never waits for an LED change, and each change waits for the previous ones. Only the robot's speech waits for them all, so the daemon gets a turn's requests in order. A failure is logged as `leds_failed`.
 - With `followUps` on, Beni listens for a follow-up once the robot has said an answer to its end (see [Follow-ups](#follow-ups)). The daemon answers the request to speak once it has sent the robot the last of the audio, paced as the robot plays it, and the margin of a second counts from that answer, not from the start of the speech. beni-voice sends no LED request through the margin, so the LEDs stay with the daemon, as they do while Beni speaks. The window then opens and the LEDs turn blue, as they do whenever Beni listens, and blue again when a first word makes it a question. When nobody speaks in the window, or what is said holds no word, they turn to the soft white of waiting for "Hé Beni". The daemon's answer ends the speech for beni-voice, and the robot's own speaker may sound a little after it, which the margin is for, and which nobody has measured next to the robot.
@@ -587,7 +623,7 @@ With `"output": "robot"`, Beni speaks through the [oh-my-beni](https://github.co
 
 On the real robot, the red light of a pause, and what the LEDs show once it is resumed, have not been checked yet: that check is for the operator, next to the robot.
 
-### Prerequisites
+#### Prerequisites
 
 - The [oh-my-beni](https://github.com/NJU-SOARLAB/oh-my-beni) repository next to this one, with its daemon built once. With Homebrew's openssl@3 and opus:
 
@@ -600,7 +636,7 @@ PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix opus)/
 
 - jq and curl, for the daemon script.
 
-### Run
+#### Run
 
 ```sh
 scripts/robot-daemon.sh start
@@ -616,9 +652,9 @@ scripts/robot-daemon.sh stop
 - `BENI_DAEMON_BIN` points at another daemon binary.
 - The script only ever stops the daemon it started. It refuses to start when something else listens on the daemon's port.
 
-### TTS endpoint
+#### TTS endpoint
 
-In robot mode, beni-voice serves the daemon's HTTP TTS contract on `http://127.0.0.1:<robot.ttsPort>/v1/audio/speech`:
+With the daemon, beni-voice serves the daemon's HTTP TTS contract on `http://127.0.0.1:<robot.ttsPort>/v1/audio/speech`:
 
 - It takes a `POST` of JSON with `model`, `voice`, `input` and `response_format` set to `wav`, maybe with a bearer token. The audio comes from beni-voice's voices, so `model`, `voice` and the token are not used.
 - It answers WAV, as `audio/wav`.

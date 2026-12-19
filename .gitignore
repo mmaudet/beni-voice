@@ -8,6 +8,9 @@ models/
 # The mock robot daemon's working directory: its settings, log and socket
 .robot-daemon/
 
+# nebi-cockpit's working directory: its log and pid file
+.robot-cockpit/
+
 # Python
 .venv/
 __pycache__/
