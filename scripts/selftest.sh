@@ -125,6 +125,11 @@ require() {
     log "missing prerequisite: the oh-my-beni daemon at $DAEMON_BIN; build it in oh-my-beni with: cargo build --release -p beni-daemon"
     exit 1
   }
+  # The nebi robot tests start nebi-cockpit from the robot/ uv project.
+  uv sync --locked --project "$ROOT/robot" --quiet || {
+    log "missing prerequisite: nebi-cockpit, from the robot/ uv project; install it with: uv sync --locked --project robot"
+    exit 1
+  }
 }
 
 make_question_audio() {

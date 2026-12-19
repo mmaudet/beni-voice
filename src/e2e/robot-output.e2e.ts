@@ -13,6 +13,7 @@ import type { SpeechLimits } from '../adapters/speech-stream.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { startTtsEndpoint } from '../adapters/tts-endpoint.ts';
+import { waitUntil } from '../adapters/wait-until.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation, type ConversationPorts } from '../conversation/conversation.ts';
 import { NAME_MARGIN_MS } from '../conversation/own-name.ts';
@@ -1227,10 +1228,14 @@ function getAnsweredAt(request: RecordedRequest | undefined): number {
   return answeredAt;
 }
 
-/** beni-voice as a command, speaking through the robot whose daemon it reaches at url. */
+/**
+ * beni-voice as a command, speaking through the robot whose daemon it reaches at url: the daemon
+ * backend, as nebi is the default one.
+ */
 function startBeniVoiceOnTheRobot(url: string): BeniVoiceProcess {
   return new BeniVoiceProcess({
     BENI_OUTPUT: 'robot',
+    BENI_ROBOT_BACKEND: 'daemon',
     BENI_DAEMON_URL: url,
     BENI_TTS_PORT: String(ttsPort),
   });
@@ -1367,21 +1372,6 @@ async function postToDaemon(path: string, body: object): Promise<void> {
 /** The routes, without the reads of the daemon's state. */
 function withoutStateReads(routes: readonly string[]): string[] {
   return routes.filter((route) => route !== 'GET /api/state');
-}
-
-/** Waits until the condition holds, for at most this long, and says whether it held. */
-async function waitUntil(
-  condition: () => boolean | Promise<boolean>,
-  timeoutMs: number,
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await condition())) {
-    if (Date.now() >= deadline) {
-      return false;
-    }
-    await sleep(100);
-  }
-  return true;
 }
 
 function describeRequest(request: RecordedRequest): string {

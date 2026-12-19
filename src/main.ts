@@ -19,6 +19,7 @@ import {
   startLivekitWakeWordDetector,
   WAKE_WORD_MODEL_PATH,
 } from './adapters/livekit-wake-word.ts';
+import { makeNebiBody } from './adapters/nebi-body.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
 import {
   fetchPhononProblem,
@@ -50,6 +51,7 @@ import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type {
   Logger,
   OutputTarget,
+  Synthesis,
   VoiceProvider,
   WakeWordDetector,
 } from './conversation/ports.ts';
@@ -168,7 +170,7 @@ async function main(): Promise<number> {
   const sources = selectSources(config.sources);
   const checks = describeStartupChecks(
     sources.map(({ displayName }) => displayName),
-    config.output.kind,
+    config.output,
   );
   process.stdout.write(`${checks}\n`);
   // The model is offered the tools of each active source as its server lists them when it starts.
@@ -188,7 +190,13 @@ async function main(): Promise<number> {
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
     logger,
   });
-  const output = makeOutputTarget(config.output, session.signal, logger);
+  // The nebi backend renders what Beni says through the conversation, which is built with the
+  // output, so the body asks the conversation only once Beni speaks, when it exists.
+  const output = makeOutputTarget(config.output, {
+    signal: session.signal,
+    logger,
+    renderSpeech: (text) => conversation.renderSpeech(text),
+  });
   const display = makeTerminalDisplay(process.stdout);
   const conversation = new Conversation(
     {
@@ -219,9 +227,10 @@ async function main(): Promise<number> {
     makeConversationSettings(config, config.language, findActiveSources(toolServers)),
   );
 
-  // The daemon fetches the audio of what Beni says from this endpoint, served by the conversation.
+  // The oh-my-beni daemon fetches the audio of what Beni says from this endpoint, served by the
+  // conversation. The nebi backend sends Beni's audio to the robot itself, so it needs no endpoint.
   const tts =
-    config.output.kind === 'robot'
+    config.output.kind === 'robot' && config.output.backend === 'daemon'
       ? await startTtsEndpoint({
           port: config.output.ttsPort,
           renderSpeech: (text) => conversation.renderSpeech(text),
@@ -352,14 +361,31 @@ function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): V
   });
 }
 
+interface OutputDependencies {
+  readonly signal: AbortSignal;
+  readonly logger: Logger;
+  /** Renders what Beni says with the voice chain, for the nebi backend. */
+  readonly renderSpeech: (text: string) => Promise<Synthesis>;
+}
+
 function makeOutputTarget(
   settings: OutputSettings,
-  signal: AbortSignal,
-  logger: Logger,
+  { signal, logger, renderSpeech }: OutputDependencies,
 ): OutputTarget {
-  return settings.kind === 'robot'
-    ? { kind: 'robot', body: makeDaemonBody({ url: settings.daemonUrl, signal, logger }) }
-    : { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
+  if (settings.kind === 'mac') {
+    return { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
+  }
+  const body =
+    settings.backend === 'nebi'
+      ? makeNebiBody({
+          url: settings.cockpitUrl,
+          signal,
+          logger,
+          renderSpeech,
+          clock: SYSTEM_CLOCK,
+        })
+      : makeDaemonBody({ url: settings.daemonUrl, signal, logger });
+  return { kind: 'robot', body };
 }
 
 /**
@@ -383,9 +409,12 @@ function describeTtsEndpointProblem(error: string): string {
 }
 
 function describeOutput(settings: OutputSettings): string {
-  return settings.kind === 'robot'
-    ? `Beni speaks through the robot, whose daemon is at ${settings.daemonUrl}.`
-    : "Beni speaks on the Mac's speaker.";
+  if (settings.kind === 'mac') {
+    return "Beni speaks on the Mac's speaker.";
+  }
+  return settings.backend === 'nebi'
+    ? `Beni speaks through the robot, driven by nebi-cockpit at ${settings.cockpitUrl}.`
+    : `Beni speaks through the robot, whose daemon is at ${settings.daemonUrl}.`;
 }
 
 /**

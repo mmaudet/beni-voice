@@ -41,8 +41,10 @@
   "followUps": "on",
   "output": "mac",
   "robot": {
+    "backend": "nebi",
     "daemonUrl": "http://127.0.0.1:8770",
-    "ttsPort": 8771
+    "ttsPort": 8771,
+    "cockpitUrl": "http://127.0.0.1:8000"
   },
   "logLevel": "warn"
 }

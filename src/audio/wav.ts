@@ -45,18 +45,34 @@ export function computeWavAudioMs(bytes: Uint8Array): number {
  * no WAV.
  */
 export function findWavPcm(bytes: Uint8Array, sampleRate: number): Uint8Array | null {
+  const found = findMonoWavPcm(bytes);
+  return found?.sampleRate === sampleRate ? found.pcm : null;
+}
+
+/** The samples of a WAV of 16-bit mono PCM, and the rate they were sampled at. */
+export interface MonoWavPcm {
+  readonly pcm: Uint8Array;
+  /** In hertz. */
+  readonly sampleRate: number;
+}
+
+/**
+ * The samples of a WAV in the format that encodeWav writes, 16-bit mono PCM, at whatever sample
+ * rate, whatever chunks come before them; null for a WAV in another format, and for bytes that are
+ * no WAV.
+ */
+export function findMonoWavPcm(bytes: Uint8Array): MonoWavPcm | null {
   const data = findWavData(bytes);
   const format = data?.format ?? null;
   if (
     data === null ||
     format?.code !== PCM_FORMAT ||
     format.channels !== CHANNELS ||
-    format.sampleRate !== sampleRate ||
     format.bitsPerSample !== BITS_PER_SAMPLE
   ) {
     return null;
   }
-  return data.samples;
+  return { pcm: data.samples, sampleRate: format.sampleRate };
 }
 
 /** What a WAV's format chunk says. */

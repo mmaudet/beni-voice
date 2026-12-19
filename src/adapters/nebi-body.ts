@@ -1,0 +1,220 @@
+import { encodeIntercomFrames } from '../audio/intercom-frames.ts';
+import type {
+  BodyCommandResult,
+  BodySayResult,
+  Clock,
+  LedColor,
+  Logger,
+  RobotBody,
+  SpeechSwayReading,
+  Synthesis,
+} from '../conversation/ports.ts';
+import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
+import { isRecord } from '../json.ts';
+import { makeLedGate, type ModeReading } from './led-gate.ts';
+import { type ConnectIntercom, connectWebSocket } from './intercom-socket.ts';
+import { makeIntercomSession } from './nebi-intercom.ts';
+
+// nebi-cockpit answers a command at once, from the robot link it holds.
+const COMMAND_TIMEOUT_MS = 2_000;
+
+// nebi's LED ring takes red, green, blue and white; these are beni-voice's colors, as daemon-body.ts
+// packs them for oh-my-beni. The cockpit's POST /api/eyes/color holds a color until
+// POST /api/eyes/release, with hold_sec null, as beni-voice locks the LEDs against the robot's own
+// animations. The real colors on the ring are checked next to the robot in #77.
+const LED_RGBW: Readonly<
+  Record<
+    LedColor,
+    { readonly r: number; readonly g: number; readonly b: number; readonly w: number }
+  >
+> = {
+  blue: { r: 0, g: 60, b: 255, w: 0 },
+  amber: { r: 255, g: 110, b: 0, w: 0 },
+  'soft-white': { r: 64, g: 43, b: 17, w: 45 },
+};
+
+// The robot is stopped, its LEDs left alone, when it is faulted (an HMS alert) or paused (locked).
+// The exact telemetry fields are checked against the real robot in #77.
+const FAULT_MODE = 'FAULT';
+const PAUSED_MODE = 'PAUSED';
+const READY_MODE = 'READY';
+const STOPPED_MODES: readonly string[] = [FAULT_MODE, PAUSED_MODE];
+
+export interface NebiBodyOptions {
+  /** Base URL of nebi-cockpit's HTTP API, such as http://127.0.0.1:8000. */
+  readonly url: string;
+  /** Aborting it cancels any request, and stops waiting for the robot to be resumed. */
+  readonly signal: AbortSignal;
+  /** Logs each LED change left undone while the robot is paused or faulted, then made. */
+  readonly logger: Logger;
+  /** How often the body's mode is read while an LED change waits for the resume; 500 ms if unset. */
+  readonly resumeCheckMs?: number | undefined;
+  /** Renders what Beni says with its voice chain, as Conversation.renderSpeech does. */
+  readonly renderSpeech: (text: string) => Promise<Synthesis>;
+  /** Paces Beni's audio to the robot, and times how long the intercom stays open. */
+  readonly clock: Clock;
+  /** Connects to nebi-cockpit's intercom: with Node's own WebSocket client if unset. */
+  readonly connect?: ConnectIntercom | undefined;
+}
+
+/** A request to nebi-cockpit: a GET, or a POST of a JSON payload. */
+type CockpitRequest =
+  { readonly method: 'GET' } | { readonly method: 'POST'; readonly payload: object };
+
+/** What the presenter does when nebi-cockpit, or the robot behind it, is not ready. */
+const WHAT_TO_DO =
+  'Start nebi-cockpit with: scripts/robot-cockpit.sh start, which runs its simulator, or ' +
+  'BENI_COCKPIT_SIM=off scripts/robot-cockpit.sh start for the real robot, which you then ' +
+  "connect from the cockpit's page. After the robot was switched off, put it back on the Wi-Fi " +
+  'with: uv run --locked --project robot nebi setup-wifi (see Robot output in the README).';
+
+/**
+ * The robot's body through nebi-cockpit, an alternative to the oh-my-beni daemon. Its LEDs go
+ * through /api/eyes/color and /api/eyes/release, the robot's mode comes from /api/status, and Beni's
+ * voice goes over /ws/intercom: beni-voice renders it, and nebi-cockpit's own text-to-speech is
+ * never used. It never calls a route that moves the robot.
+ */
+export function makeNebiBody(options: NebiBodyOptions): RobotBody {
+  const fetchAnswer = (
+    path: string,
+    request: CockpitRequest,
+    timeoutMs: number,
+  ): Promise<ServiceAnswer> =>
+    fetchServiceAnswer(
+      makeServiceUrl(options.url, path),
+      request.method === 'GET'
+        ? { method: 'GET' }
+        : {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(request.payload),
+          },
+      { signal: options.signal, timeoutMs, service: `nebi-cockpit at ${options.url}` },
+    );
+
+  /** Posts the payload for a command, successful when nebi-cockpit answers with a 2xx. */
+  const command = async (path: string, payload: object): Promise<BodyCommandResult> => {
+    const answer = await fetchAnswer(path, { method: 'POST', payload }, COMMAND_TIMEOUT_MS);
+    if (!answer.ok) {
+      return answer;
+    }
+    if (!isSuccess(answer.status)) {
+      return { ok: false, error: describeRefusal(answer.status, answer.body) };
+    }
+    return { ok: true };
+  };
+
+  const fetchBodyMode = async (): Promise<ModeReading> => {
+    const answer = await fetchAnswer('api/status', { method: 'GET' }, COMMAND_TIMEOUT_MS);
+    if (!answer.ok) {
+      return answer;
+    }
+    if (!isSuccess(answer.status)) {
+      return { ok: false, error: describeRefusal(answer.status, answer.body) };
+    }
+    const telemetry = isRecord(answer.body) ? answer.body.telemetry : null;
+    if (!isRecord(telemetry)) {
+      return { ok: false, error: 'nebi-cockpit reports no robot telemetry' };
+    }
+    return { ok: true, mode: bodyMode(telemetry) };
+  };
+
+  const ledGate = makeLedGate({
+    logger: options.logger,
+    signal: options.signal,
+    readMode: fetchBodyMode,
+    isStopped: isStoppedMode,
+    resumeCheckMs: options.resumeCheckMs,
+  });
+
+  const intercom = makeIntercomSession({
+    url: makeIntercomUrl(options.url),
+    connect: options.connect ?? connectWebSocket,
+    clock: options.clock,
+    signal: options.signal,
+  });
+
+  const turnLedsOff = (): Promise<BodyCommandResult> =>
+    ledGate.change('off', () =>
+      command('api/eyes/color', { r: 0, g: 0, b: 0, w: 0, hold_sec: null }),
+    );
+
+  return {
+    // nebi does not sway the robot's body while it speaks, so there is nothing to turn off, and the
+    // setting always reads off. That the body stays still while speaking is checked in #77.
+    disableSpeechSway: () => Promise.resolve({ ok: true }),
+    fetchSpeechSway: (): Promise<SpeechSwayReading> =>
+      Promise.resolve({ ok: true, enabled: false }),
+    lightLeds: (color: LedColor) =>
+      ledGate.change(color, () =>
+        command('api/eyes/color', { ...LED_RGBW[color], hold_sec: null }),
+      ),
+    releaseLeds: () => ledGate.change('released', () => command('api/eyes/release', {})),
+    turnLedsOff,
+    say: async (text: string): Promise<BodySayResult> => {
+      const speech = await options.renderSpeech(text);
+      if (!speech.ok) {
+        return speech;
+      }
+      const audio = encodeIntercomFrames(speech.wav);
+      return audio.ok ? intercom.talk(audio.frames) : audio;
+    },
+    // The robot then plays what it holds in its buffer, about 0.1 to 0.3 s, and falls silent.
+    cancelSpeech: () => {
+      intercom.stopTalking();
+      return Promise.resolve({ ok: true });
+    },
+    prepare: async (): Promise<BodyCommandResult> => {
+      const lights = await turnLedsOff();
+      if (!lights.ok) {
+        return {
+          ok: false,
+          error: `The robot is not ready, as its LEDs could not be turned off: ${lights.error}. ${WHAT_TO_DO}`,
+        };
+      }
+      const voice = await intercom.check();
+      if (!voice.ok) {
+        return {
+          ok: false,
+          error: `The robot cannot speak, as nebi-cockpit's intercom did not start: ${voice.error}. ${WHAT_TO_DO}`,
+        };
+      }
+      return { ok: true };
+    },
+  };
+}
+
+/** nebi-cockpit's intercom, beside its HTTP API: ws for http, wss for https. */
+function makeIntercomUrl(base: string): string {
+  const url = makeServiceUrl(base, 'ws/intercom');
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.href;
+}
+
+/** The body's mode from nebi's telemetry: faulted when it has an alert, paused when it is locked. */
+function bodyMode(telemetry: Readonly<Record<string, unknown>>): string {
+  const faults = telemetry.hms_alerts;
+  if (Array.isArray(faults) && faults.length > 0) {
+    return FAULT_MODE;
+  }
+  if (telemetry.is_locked === true) {
+    return PAUSED_MODE;
+  }
+  return READY_MODE;
+}
+
+/** Whether the robot is stopped in this mode, paused or faulted, which its LEDs show. */
+function isStoppedMode(mode: string): boolean {
+  return STOPPED_MODES.includes(mode);
+}
+
+/** Why nebi-cockpit refused a request: the detail it gave, or else the status. */
+function describeRefusal(status: number, body: unknown): string {
+  if (isRecord(body)) {
+    const detail = body.detail ?? body.error;
+    if (typeof detail === 'string' && detail !== '') {
+      return detail;
+    }
+  }
+  return `HTTP ${String(status)}`;
+}
