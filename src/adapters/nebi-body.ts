@@ -1,14 +1,18 @@
+import { encodeIntercomFrames } from '../audio/intercom-frames.ts';
 import type {
   BodyCommandResult,
   BodySayResult,
+  Clock,
   LedColor,
   Logger,
   RobotBody,
   SpeechSwayReading,
+  Synthesis,
 } from '../conversation/ports.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 import { isRecord } from '../json.ts';
 import { makeLedGate, type ModeReading } from './led-gate.ts';
+import { type ConnectIntercom, connectWebSocket, makeIntercomSession } from './nebi-intercom.ts';
 
 // nebi-cockpit answers a command at once, from the robot link it holds.
 const COMMAND_TIMEOUT_MS = 2_000;
@@ -44,6 +48,12 @@ export interface NebiBodyOptions {
   readonly logger: Logger;
   /** How often the body's mode is read while an LED change waits for the resume; 500 ms if unset. */
   readonly resumeCheckMs?: number | undefined;
+  /** Renders what Beni says with its voice chain, as Conversation.renderSpeech does. */
+  readonly renderSpeech: (text: string) => Promise<Synthesis>;
+  /** Paces Beni's audio to the robot, and times how long the intercom stays open. */
+  readonly clock: Clock;
+  /** Connects to nebi-cockpit's intercom: with Node's own WebSocket client if unset. */
+  readonly connect?: ConnectIntercom | undefined;
 }
 
 /** A request to nebi-cockpit: a GET, or a POST of a JSON payload. */
@@ -109,6 +119,13 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     resumeCheckMs: options.resumeCheckMs,
   });
 
+  const intercom = makeIntercomSession({
+    url: makeIntercomUrl(options.url),
+    connect: options.connect ?? connectWebSocket,
+    clock: options.clock,
+    signal: options.signal,
+  });
+
   return {
     // nebi does not sway the robot's body while it speaks, so there is nothing to turn off, and the
     // setting always reads off. That the body stays still while speaking is checked in #77.
@@ -124,14 +141,40 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
       ledGate.change('off', () =>
         command('api/eyes/color', { r: 0, g: 0, b: 0, w: 0, hold_sec: null }),
       ),
-    // TODO(#145): render Beni's Phonon audio and send it to the robot's speaker over
-    // nebi-cockpit's /ws/intercom downlink, output only, so the mic is never turned on.
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- say is built in a later increment
-    say: (text: string): Promise<BodySayResult> =>
-      Promise.resolve({ ok: false, error: 'the nebi backend does not speak yet (see #145)' }),
-    // TODO(#145): cancel the /ws/intercom speech session once say is built; nothing plays yet.
-    cancelSpeech: () => Promise.resolve({ ok: true }),
+    say: async (text: string): Promise<BodySayResult> => {
+      const speech = await options.renderSpeech(text);
+      if (!speech.ok) {
+        return speech;
+      }
+      const audio = encodeIntercomFrames(speech.wav);
+      return audio.ok ? intercom.talk(audio.frames) : audio;
+    },
+    // The robot then plays what it holds in its buffer, about 0.1 to 0.3 s, and falls silent.
+    cancelSpeech: () => {
+      intercom.stopTalking();
+      return Promise.resolve({ ok: true });
+    },
+    checkVoice: async (): Promise<BodyCommandResult> => {
+      const checked = await intercom.check();
+      return checked.ok
+        ? checked
+        : {
+            ok: false,
+            error:
+              `nebi-cockpit's intercom at ${options.url} did not start (${checked.error}). ` +
+              'Start nebi-cockpit with scripts/robot-cockpit.sh start, connect the robot from ' +
+              "the cockpit's page, and after the robot was switched off, put it back on the " +
+              'Wi-Fi with nebi setup-wifi',
+          };
+    },
   };
+}
+
+/** nebi-cockpit's intercom, beside its HTTP API: ws for http, wss for https. */
+function makeIntercomUrl(base: string): string {
+  const url = makeServiceUrl(base, 'ws/intercom');
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.href;
 }
 
 /** The body's mode from nebi's telemetry: faulted when it has an alert, paused when it is locked. */

@@ -172,6 +172,8 @@ export function makeDaemonBody(options: DaemonBodyOptions): RobotBody {
     // The daemon then answers the request to speak that it cut short (oh-my-beni http_api.rs,
     // post_voice_cancel), shows its barge-in cue and its idle_breath preset.
     cancelSpeech: () => command('api/voice/cancel', null),
+    // The daemon fetches Beni's audio itself, from the TTS endpoint, whose start the startup checks.
+    checkVoice: () => Promise.resolve({ ok: true }),
   };
 }
 

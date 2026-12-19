@@ -240,6 +240,12 @@ export async function findStartupProblems(dependencies: StartupDependencies): Pr
         `The robot is not ready, as its LEDs could not be turned off: ${lights.error}. ` +
           ROBOT_BACKEND_STARTS[backend],
       );
+    } else {
+      // A backend whose LEDs answer may still be unable to play Beni's voice.
+      const voice = await output.body.checkVoice();
+      if (!voice.ok) {
+        problems.push(`The robot cannot speak: ${voice.error} (see Robot output in the README).`);
+      }
     }
   }
 

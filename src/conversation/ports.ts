@@ -458,6 +458,11 @@ export interface RobotBody {
   say(text: string): Promise<BodySayResult>;
   /** Silences Beni at once, whatever the robot is saying. */
   cancelSpeech(): Promise<BodyCommandResult>;
+  /**
+   * Checks, at the startup, that the robot can play Beni's voice, and when it cannot, says why and
+   * what to do about it.
+   */
+  checkVoice(): Promise<BodyCommandResult>;
 }
 
 /** Where Beni speaks: on the Mac's speaker, or through the robot's body. */

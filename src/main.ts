@@ -51,6 +51,7 @@ import { LANGUAGE_NAMES } from './conversation/language.ts';
 import type {
   Logger,
   OutputTarget,
+  Synthesis,
   VoiceProvider,
   WakeWordDetector,
 } from './conversation/ports.ts';
@@ -189,7 +190,13 @@ async function main(): Promise<number> {
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
     logger,
   });
-  const output = makeOutputTarget(config.output, session.signal, logger);
+  // The nebi backend renders what Beni says through the conversation, which is built with the
+  // output, so the body asks the conversation only once Beni speaks, when it exists.
+  const output = makeOutputTarget(config.output, {
+    signal: session.signal,
+    logger,
+    renderSpeech: (text) => conversation.renderSpeech(text),
+  });
   const display = makeTerminalDisplay(process.stdout);
   const conversation = new Conversation(
     {
@@ -354,17 +361,29 @@ function makeVoices(settings: VoiceSettings, dependencies: VoiceDependencies): V
   });
 }
 
+interface OutputDependencies {
+  readonly signal: AbortSignal;
+  readonly logger: Logger;
+  /** Renders what Beni says with the voice chain, for the nebi backend. */
+  readonly renderSpeech: (text: string) => Promise<Synthesis>;
+}
+
 function makeOutputTarget(
   settings: OutputSettings,
-  signal: AbortSignal,
-  logger: Logger,
+  { signal, logger, renderSpeech }: OutputDependencies,
 ): OutputTarget {
   if (settings.kind === 'mac') {
     return { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
   }
   const body =
     settings.backend === 'nebi'
-      ? makeNebiBody({ url: settings.cockpitUrl, signal, logger })
+      ? makeNebiBody({
+          url: settings.cockpitUrl,
+          signal,
+          logger,
+          renderSpeech,
+          clock: SYSTEM_CLOCK,
+        })
       : makeDaemonBody({ url: settings.daemonUrl, signal, logger });
   return { kind: 'robot', body };
 }
