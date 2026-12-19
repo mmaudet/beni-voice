@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeNebiBody } from '../adapters/nebi-body.ts';
 import { makePhononVoice } from '../adapters/phonon-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
+import { waitUntil } from '../adapters/wait-until.ts';
 import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
 import type { LogFields, RobotBody, Synthesis } from '../conversation/ports.ts';
@@ -241,7 +242,27 @@ describe("Beni's voice, through nebi-cockpit's simulated robot", () => {
 });
 
 describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
-  it('lights them, leaves them alone while the robot is faulted, then shows the last change', async () => {
+  it("shows each of Beni's colors and off, then hands the LEDs back to the robot", async () => {
+    const session = new AbortController();
+    try {
+      const body = makeBody({ session });
+
+      expect(await body.lightLeds('soft-white')).toEqual({ ok: true });
+      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [64, 43, 17, 45] });
+      expect(await body.lightLeds('blue')).toEqual({ ok: true });
+      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
+      expect(await body.lightLeds('amber')).toEqual({ ok: true });
+      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [255, 110, 0, 0] });
+      expect(await body.turnLedsOff()).toEqual({ ok: true });
+      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
+      expect(await body.releaseLeds()).toEqual({ ok: true });
+      expect(await fetchEyes()).toMatchObject({ mode: 'firmware' });
+    } finally {
+      session.abort();
+    }
+  });
+
+  it('leaves them alone while the robot is faulted, then shows the last change', async () => {
     const session = new AbortController();
     const logs: LogRecord[] = [];
     try {
@@ -249,17 +270,20 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
       expect(await body.lightLeds('blue')).toEqual({ ok: true });
 
       await postToTheCockpit('/api/system/hms/inject_sim_fault', SIMULATED_FAULT);
-      expect(await waitUntil(async () => (await fetchActiveFaults()) > 0, 5_000)).toBe(true);
+      const isFaulted = async (): Promise<boolean> => (await fetchActiveFaults()) > 0;
+      expect(await waitUntil(isFaulted, 5_000, 100)).toBe(true);
       expect(await body.lightLeds('amber')).toEqual({ ok: true });
       expect(logs).toContainEqual({
         event: 'leds_skipped',
         fields: { leds: 'amber', mode: 'FAULT' },
       });
+      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
 
       await postToTheCockpit('/api/system/hms/clear', SIMULATED_FAULT);
 
       const restored = (): boolean => logs.some(({ event }) => event === 'leds_restored');
-      expect(await waitUntil(() => Promise.resolve(restored()), RESUME_SHOWN_MS)).toBe(true);
+      expect(await waitUntil(restored, RESUME_SHOWN_MS, 100)).toBe(true);
+      expect(await fetchEyes()).toMatchObject({ mode: 'color', rgbw: [255, 110, 0, 0] });
     } finally {
       session.abort();
       // The cockpit refuses to clear a fault that is cleared already.
@@ -292,11 +316,9 @@ async function fetchActiveFaults(): Promise<number> {
   return Array.isArray(faults) ? faults.length : 0;
 }
 
-/** Waits until the condition holds, for at most this long, and says whether it held. */
-async function waitUntil(condition: () => Promise<boolean>, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await condition()) && Date.now() < deadline) {
-    await sleep(100);
-  }
-  return condition();
+/** What the simulated robot's eyes show, as nebi-cockpit reports it. */
+async function fetchEyes(): Promise<unknown> {
+  const response = await fetch(`${cockpitUrl}/api/eyes`);
+  const eyes: unknown = await response.json();
+  return isRecord(eyes) ? eyes.status : null;
 }

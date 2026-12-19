@@ -1,5 +1,3 @@
-import { setTimeout as sleep } from 'node:timers/promises';
-
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { encodeWav } from '../audio/wav.ts';
@@ -20,6 +18,7 @@ import {
 } from './fake-http-server.ts';
 import { FakeIntercom } from './fake-intercom.ts';
 import { makeNebiBody } from './nebi-body.ts';
+import { waitUntil } from './wait-until.ts';
 
 /** The sessions of the bodies that a test made, which end with it. */
 const sessions: AbortController[] = [];
@@ -101,15 +100,6 @@ const FAULT = { hms_alerts: [{ code: '0x1', severity: 'Error' }] };
 
 function findLedRequests(cockpit: FakeHttpServer): RecordedRequest[] {
   return cockpit.requests.filter(({ route }) => route.startsWith('POST /api/eyes/'));
-}
-
-/** Waits until the condition holds, for at most this long, and says whether it held. */
-async function waitUntil(condition: () => boolean, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition() && Date.now() < deadline) {
-    await sleep(20);
-  }
-  return condition();
 }
 
 describe('the robot body, through nebi-cockpit', () => {

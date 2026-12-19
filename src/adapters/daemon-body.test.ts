@@ -11,6 +11,7 @@ import {
   type RecordedRequest,
   startFakeHttpServer,
 } from './fake-http-server.ts';
+import { waitUntil } from './wait-until.ts';
 
 /** The sessions of the bodies that a test made, which end with it. */
 const sessions: AbortController[] = [];
@@ -76,15 +77,6 @@ function makeDaemonAnswer(mode: string): FakeAnswer {
 
 function findLedRequests(daemon: FakeHttpServer): RecordedRequest[] {
   return daemon.requests.filter(({ route }) => route.startsWith('POST /api/led/'));
-}
-
-/** Waits until the condition holds, for at most this long, and says whether it held. */
-async function waitUntil(condition: () => boolean, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition() && Date.now() < deadline) {
-    await sleep(20);
-  }
-  return condition();
 }
 
 describe('the robot body, through the oh-my-beni daemon', () => {
