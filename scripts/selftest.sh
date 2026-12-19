@@ -74,9 +74,12 @@ WARM_BUDGET_SECONDS=0.5
 IDLE_SECONDS=15
 # How long the presenter speaks, while the warm period runs, before the question is sent.
 SPEAKING_SECONDS=3
-# How much longer than the same question asked again at once the question after idle may take. The
-# Mac's load slows both alike, while the first request after idle takes 0.4 to 1.1 s without a warm
-# period, against 0.1 to 0.2 s when requests follow each other (on an M4 Pro).
+# How much longer than the same question asked again at once the question after idle may take. In 12
+# self-tests from 2026-12-17 to 2026-12-19, it took from 0.108 s less to 0.242 s more than the same
+# question asked again at once; only the 0.242 s went past this margin, at a load average of 94. The
+# first request after idle takes 0.4 to 1.1 s without a warm period, against 0.1 to 0.2 s when
+# requests follow each other (on an M4 Pro). The keep-warm end-to-end test measures the same two
+# times through beni-voice, and judges them on the median of three turns (#142).
 AFTER_IDLE_MARGIN_SECONDS=0.2
 # The most memory that the service may hold between requests, in GiB, as vmmap counts it: the
 # model's weights, 1.2 GiB, MLX's cache, at most 2 GiB, and Python's own. The limit holds for these
