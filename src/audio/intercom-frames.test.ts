@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { makeStreamedWav } from '../adapters/fake-http-server.ts';
 import { encodeIntercomFrames } from './intercom-frames.ts';
 import { encodeWav } from './wav.ts';
 
@@ -25,6 +26,15 @@ describe("the frames of a WAV for the robot's intercom", () => {
     const pcm = encodePcm(Array.from({ length: 960 }, (_, index) => index - 480));
 
     expect(encodeIntercomFrames(encodeWav(pcm, 48_000))).toEqual({ ok: true, frames: [pcm] });
+  });
+
+  it('hold the samples of a WAV whose header leaves its sizes open, as Gradium and Phonon stream it', () => {
+    const pcm = encodePcm(Array.from({ length: 960 }, (_, index) => 480 - index));
+
+    expect(encodeIntercomFrames(makeStreamedWav(pcm, 48_000))).toEqual({
+      ok: true,
+      frames: [pcm],
+    });
   });
 
   it('hold twice the samples of 24 kHz audio, each new one halfway between its neighbors', () => {
