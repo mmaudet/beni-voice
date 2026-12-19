@@ -31,8 +31,11 @@ const LED_RGBW: Readonly<
   'soft-white': { r: 64, g: 43, b: 17, w: 45 },
 };
 
-// The robot is stopped, its LEDs left alone, when it is faulted (an HMS alert) or paused (locked).
+// The robot is stopped, its LEDs left alone, when it is faulted (a fatal HMS alert) or paused
+// (locked). Its other alerts, such as a low battery or its charging cable, last long and leave it
+// running, so they leave the LEDs to Beni. nebi names each alert's severity from its fault table.
 // The exact telemetry fields are checked against the real robot in #77.
+const FATAL_SEVERITY = 'Fatal';
 const FAULT_MODE = 'FAULT';
 const PAUSED_MODE = 'PAUSED';
 const READY_MODE = 'READY';
@@ -178,16 +181,24 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
   };
 }
 
-/** The body's mode from nebi's telemetry: faulted when it has an alert, paused when it is locked. */
+/**
+ * The body's mode from nebi's telemetry: faulted when it has a fatal alert, paused when it is
+ * locked.
+ */
 function bodyMode(telemetry: Readonly<Record<string, unknown>>): string {
-  const faults = telemetry.hms_alerts;
-  if (Array.isArray(faults) && faults.length > 0) {
+  const alerts = telemetry.hms_alerts;
+  if (Array.isArray(alerts) && alerts.some(isFatalAlert)) {
     return FAULT_MODE;
   }
   if (telemetry.is_locked === true) {
     return PAUSED_MODE;
   }
   return READY_MODE;
+}
+
+/** Whether an HMS alert of nebi's telemetry is fatal. */
+function isFatalAlert(alert: unknown): boolean {
+  return isRecord(alert) && alert.severity === FATAL_SEVERITY;
 }
 
 /** Whether the robot is stopped in this mode, paused or faulted, which its LEDs show. */
