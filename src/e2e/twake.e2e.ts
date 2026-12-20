@@ -192,9 +192,9 @@ describe('Beni with the Twake services and the real language model', () => {
   // ask which mail Beni names, but that it names who sent one of them, which is what the presenter
   // hears the answer for. Any sender of the unread inbox mail that the test lists counts, before
   // the answer and after it, as mail arrives meanwhile; a word that tells a kind of sender, such as
-  // "notifications", names none, as a sum-up says it too (see computeMailSenderWords). The question
-  // is the one that the mail's line answers.
-  it('names who sent the important unread mail, and leaves it unread', async () => {
+  // "notifications", or that any answer says, such as "plus", names none, as a sum-up says it too
+  // (see computeMailSenderWords). The question is the one that the mail's line answers.
+  it('names who sent one of the unread mails of the inbox, and leaves the newest unread mails unread', async () => {
     const inboxWarnings = inboxLookup.ok ? [] : inboxLookup.warnings;
     expect(inboxLookup.ok, inboxWarnings.map(({ line }) => line).join(' ')).toBe(true);
     const mailboxId = await fetchInboxId();
@@ -213,12 +213,10 @@ describe('Beni with the Twake services and the real language model', () => {
     expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
     expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
     expect(hasRead(answer, SOURCES.mail, 'search_emails')).toBe(true);
-    const inbox = [...inboxBefore, ...inboxAfter];
-    const senderWords = inbox.flatMap(({ senderWords }) => senderWords);
-    const inboxCount = new Set(inbox.map(({ id }) => id)).size;
+    const senderWords = [...inboxBefore, ...inboxAfter].flatMap(({ senderWords }) => senderWords);
     expect(
       hasSaidWord(answer.ok ? answer.text : '', senderWords),
-      `Beni names none of the senders of the ${String(inboxCount)} unread mails of the inbox`,
+      'Beni names none of the senders of the unread mails of the inbox',
     ).toBe(true);
     const stillUnread = new Set(unreadAfter.map(({ id }) => id));
     expect(unreadBefore.slice(0, UNREAD_MAIL_CHECKED).every(({ id }) => stillUnread.has(id))).toBe(

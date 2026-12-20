@@ -450,6 +450,24 @@ describe('the words that name the sender of a mail', () => {
     ]);
   });
 
+  it('leave out the words that any answer says, French or English, and the numbers', () => {
+    expect(computeMailSenderWords('Acme Plus', 'info@acme.example')).toEqual(['acme']);
+    expect(computeMailSenderWords('Les Cyberdyne', 'contact@cyberdyne.example')).toEqual([
+      'cyberdyne',
+    ]);
+    expect(computeMailSenderWords('The Tyrell', 'hello@tyrell.example')).toEqual(['tyrell']);
+    expect(computeMailSenderWords('Vandelay 100', 'contact@vandelay100.example')).toEqual([
+      'vandelay',
+    ]);
+  });
+
+  it('are those of the address when the name only holds words that any answer says', () => {
+    expect(computeMailSenderWords('Les Plus', 'camille.durand@example.org')).toEqual([
+      'camille',
+      'durand',
+    ]);
+  });
+
   it('are those of the address when the name only tells a kind of sender', () => {
     expect(computeMailSenderWords('Support', 'camille.durand@example.org')).toEqual([
       'camille',
@@ -460,17 +478,28 @@ describe('the words that name the sender of a mail', () => {
   it('are none when a sender tells nothing but its kind', () => {
     expect(computeMailSenderWords('', 'noreply@umbrella.example')).toEqual([]);
     expect(computeMailSenderWords('Notifications', 'no-reply@umbrella.example')).toEqual([]);
+    expect(computeMailSenderWords('', 'ne-pas-repondre@vandelay.example')).toEqual([]);
+    expect(computeMailSenderWords('', 'nepasrepondre@vandelay.example')).toEqual([]);
     expect(computeMailSenderWords('', '')).toEqual([]);
   });
 });
 
 describe('an answer that names the sender of an unread mail', () => {
-  /** The senders of a made-up inbox of automated mail: the address of most is notifications@. */
+  /**
+   * The senders of a made-up inbox: services with a name, some whose name holds a word that any
+   * answer says, such as "Plus", "Les", "The" or a number, senders with no name whose address tells
+   * not to reply, and a person.
+   */
   const INBOX: readonly (readonly [name: string, address: string])[] = [
     ['Initech', 'notifications@initech.example'],
     ['Globex Corporation', 'notifications@globex.example'],
     ['Hooli Bot', 'bot@hooli.example'],
     ['', 'noreply@umbrella.example'],
+    ['', 'ne-pas-repondre@vandelay.example'],
+    ['Acme Plus', 'info@acme.example'],
+    ['Les Cyberdyne', 'contact@cyberdyne.example'],
+    ['The Tyrell', 'hello@tyrell.example'],
+    ['Vandelay 100', 'contact@vandelay100.example'],
     ['Équipe Soylent', 'support@soylent.example'],
     ['Camille Durand', 'camille.durand@example.org'],
     ['Newsletter Pied Piper', 'newsletters@piedpiper.example'],
@@ -488,6 +517,17 @@ describe('an answer that names the sender of an unread mail', () => {
       true,
     );
     expect(hasSaidWord("Le plus récent vient de l'équipe Soylent.", SENDER_WORDS)).toBe(true);
+  });
+
+  it('says the distinctive word of a name that holds one that any answer says', () => {
+    expect(hasSaidWord('Le plus récent vient d’Acme, sur une facture.', SENDER_WORDS)).toBe(true);
+    expect(hasSaidWord('Le plus récent vient des Cyberdyne.', SENDER_WORDS)).toBe(true);
+    expect(
+      hasSaidWord('The latest is from Tyrell; you have a hundred unread emails.', SENDER_WORDS),
+    ).toBe(true);
+    expect(hasSaidWord('Le plus récent vient de Vandelay, sur une commande.', SENDER_WORDS)).toBe(
+      true,
+    );
   });
 
   it('says it as a whole word, not inside another', () => {
@@ -513,16 +553,19 @@ describe('an answer that names the sender of an unread mail', () => {
     }
   });
 
-  it('may name a sender far down the inbox, beyond the newest twenty mails', () => {
-    const inbox = Array.from({ length: 100 }, (_, index) =>
-      computeMailSenderWords(
-        index === 89 ? 'Wayne Enterprises' : `Acme${String(index)}`,
-        'notifications@example.org',
-      ),
-    );
-    const answer = 'Le plus récent vient de Wayne Enterprises, sur une commande.';
+  it('is not one that says only what any answer says, in French or in English', () => {
+    const answers = [
+      'Vous avez plus de dix mails non lus.',
+      'Les mails non lus sont nombreux ; vous en avez cent.',
+      'Il n’y a pas de mail important ; vous avez cent mails non lus.',
+      'Je ne peux pas dire lequel est le plus important.',
+      'Vous avez 100 mails non lus.',
+      'You have a hundred unread emails; the latest is not important.',
+      'The most recent of your unread emails is not urgent.',
+    ];
 
-    expect(hasSaidWord(answer, inbox.slice(0, 20).flat())).toBe(false);
-    expect(hasSaidWord(answer, inbox.flat())).toBe(true);
+    for (const answer of answers) {
+      expect(hasSaidWord(answer, SENDER_WORDS), answer).toBe(false);
+    }
   });
 });
