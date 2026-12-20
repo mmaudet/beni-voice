@@ -1407,7 +1407,10 @@ export class Conversation {
 
   /** Says the cue with the output of the session, and logs how it went. */
   async #sayTheCue(wav: Uint8Array): Promise<void> {
-    const said = await this.#playTheListeningCue(wav);
+    const said = await this.#sayWithTheOutput(
+      async (speaker) => (await this.#playOnTheMac(speaker, wav)).playback,
+      (body) => this.#sayTheCueThroughTheRobot(body),
+    );
     // Once the presenter has quit, what fails is their doing.
     if (this.#closed) {
       return;
@@ -1416,18 +1419,6 @@ export class Conversation {
       this.#ports.logger,
       said.ok ? { outcome: 'said' } : { outcome: 'failed', reason: said.error },
     );
-  }
-
-  /** A port that throws breaks its contract: the cue then fails like any other way. */
-  async #playTheListeningCue(wav: Uint8Array): Promise<Playback> {
-    const { output } = this.#ports;
-    try {
-      return output.kind === 'mac'
-        ? await this.#playTheListeningCueOnTheMac(output.speaker, wav)
-        : await this.#playTheListeningCueThroughTheRobot(output.body);
-    } catch (error: unknown) {
-      return { ok: false, error: describeError(error) };
-    }
   }
 
   /**
@@ -1447,18 +1438,12 @@ export class Conversation {
     this.#listeningSince = this.#ports.clock.now();
   }
 
-  async #playTheListeningCueOnTheMac(speaker: Speaker, wav: Uint8Array): Promise<Playback> {
-    const playing = speaker.start();
-    playing.write(wav);
-    return playing.finish();
-  }
-
   /**
    * Has the robot say the cue, as it says an answer, but for its LEDs: they stay blue, as Beni
    * listens, where an answer's speech releases them to the robot's own animations. The body gets
    * the audio rendered at startup through renderSpeech.
    */
-  async #playTheListeningCueThroughTheRobot(body: RobotBody): Promise<Playback> {
+  async #sayTheCueThroughTheRobot(body: RobotBody): Promise<Playback> {
     // The LED changes still in flight go first, so the robot is blue before it speaks.
     await this.#ledChanges;
     const said = await body.say(this.#listeningCueText());
@@ -1840,15 +1825,51 @@ export class Conversation {
     return said.startedAt;
   }
 
-  /** A port that throws breaks its contract: the phrase then fails like any other way. */
   async #sayTheAcknowledgement(text: string, wav: Uint8Array): Promise<Acknowledged> {
+    return this.#sayWithTheOutput(
+      (speaker) => this.#acknowledgeOnTheMac(text, wav, speaker),
+      (body) => this.#acknowledgeThroughTheRobot(text, body),
+    );
+  }
+
+  /**
+   * Says a phrase that the startup rendered with the output of the session: on the Mac's speaker,
+   * or through the robot's body. A port that throws breaks its contract: the phrase then fails like
+   * any other way.
+   */
+  async #sayWithTheOutput<Said extends { readonly ok: boolean }>(
+    onTheMac: (speaker: Speaker) => Promise<Said>,
+    throughTheRobot: (body: RobotBody) => Promise<Said>,
+  ): Promise<Said | { readonly ok: false; readonly error: string }> {
     const { output } = this.#ports;
     try {
       return output.kind === 'mac'
-        ? await this.#acknowledgeOnTheMac(text, wav, output.speaker)
-        : await this.#acknowledgeThroughTheRobot(text, output.body);
+        ? await onTheMac(output.speaker)
+        : await throughTheRobot(output.body);
     } catch (error: unknown) {
       return { ok: false, error: describeError(error) };
+    }
+  }
+
+  /**
+   * Plays a WAV that the startup rendered on the Mac's speaker, in one piece, and resolves once it
+   * has played, with the moment its audio was handed to the speaker. What is told to `hold`, if
+   * given, is the audio that plays, for whatever silences Beni to stop, and then null, once it is
+   * over.
+   */
+  async #playOnTheMac(
+    speaker: Speaker,
+    wav: Uint8Array,
+    hold: (playing: PlayingAudio | null) => void = () => undefined,
+  ): Promise<{ readonly playback: Playback; readonly startedAt: number }> {
+    const playing = speaker.start();
+    hold(playing);
+    try {
+      playing.write(wav);
+      const startedAt = this.#ports.clock.now();
+      return { playback: await playing.finish(), startedAt };
+    } finally {
+      hold(null);
     }
   }
 
@@ -1859,16 +1880,10 @@ export class Conversation {
   ): Promise<Acknowledged> {
     this.#show({ type: 'acknowledgement', text });
     const turn = this.#turn;
-    const playing = speaker.start();
-    turn.playing = playing;
-    try {
-      playing.write(wav);
-      const startedAt = this.#ports.clock.now();
-      const playback = await playing.finish();
-      return playback.ok ? { ok: true, startedAt } : playback;
-    } finally {
-      turn.playing = null;
-    }
+    const { playback, startedAt } = await this.#playOnTheMac(speaker, wav, (playing) => {
+      turn.playing = playing;
+    });
+    return playback.ok ? { ok: true, startedAt } : playback;
   }
 
   /**
