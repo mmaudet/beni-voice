@@ -664,6 +664,7 @@ export class Conversation {
     this.#closed = true;
     this.#quitDuring = this.#phase;
     this.#turn.cancellation.abort();
+    this.#dropTheCue();
     const openMicrophone = this.#takeTheOpenMicrophone();
     await Promise.all([
       discardTheOwnMicrophone(this.#takeTheQuestion()),
@@ -1231,6 +1232,10 @@ export class Conversation {
    * it turned into. Whether there was one is returned.
    */
   #dropTheQuestionInTheOpenMicrophone(why: HandsFreeStop): boolean {
+    // A cue is no question yet, so none ended: no question begins after it either.
+    if (this.#dropTheCue()) {
+      return true;
+    }
     const questionAudio = this.#questionAudio;
     // A question asked in a microphone of its own stays open to its end.
     if (questionAudio === null || questionAudio.microphone.kind === 'own') {
@@ -1357,16 +1362,36 @@ export class Conversation {
     const cue: ListeningCue = { cancelTheMargin: null };
     this.#cue = cue;
     const said = await this.#playTheListeningCue(cueAudio);
+    // Once the presenter has quit, what fails is their doing, and nothing is left to do.
+    if (this.#closed) {
+      return;
+    }
     if (said.ok) {
       this.#ports.logger.info('listening_cue', { outcome: 'said' });
     } else {
       this.#ports.logger.warn('listening_cue', { outcome: 'failed', reason: said.error });
+    }
+    // The cue was said all the same when hands-free listening was muted, or its microphone lost,
+    // as it was said: there is then no question to record after it.
+    if (this.#cue !== cue) {
+      return;
     }
     // The margin counts from the end of the cue: on the robot, from the body's answer to the
     // request to speak, which it gives once the robot has played the audio.
     cue.cancelTheMargin = this.#ports.clock.after(LISTENING_CUE_MARGIN_MS, () => {
       this.#recordTheQuestionAfterTheCue(cue);
     });
+  }
+
+  /**
+   * The cue is no more, if there was one: the margin that follows it is called off, and no question
+   * is recorded after it. Whether there was a cue is returned.
+   */
+  #dropTheCue(): boolean {
+    const cue = this.#cue;
+    this.#cue = null;
+    cue?.cancelTheMargin?.();
+    return cue !== null;
   }
 
   /** A port that throws breaks its contract: the cue then fails like any other way. */
