@@ -1345,7 +1345,7 @@ export class Conversation {
   /** Nobody is told of the cue's failure, so it is logged here. */
   #sayTheListeningCueAndForget(cueAudio: Uint8Array): void {
     this.#sayTheListeningCue(cueAudio).catch(
-      makeFailureLogger(this.#ports.logger, 'listening_cue_error'),
+      makeFailureLogger(this.#ports.logger, 'listening_cue_failed'),
     );
   }
 

@@ -206,6 +206,8 @@ interface Script {
   };
   /** What the display throws as it is shown a problem, as no display should. */
   readonly displayFailure?: Error;
+  /** What the logger throws as it logs the event, as no logger should; the failures are logged. */
+  readonly loggerFailure?: { readonly event: string; readonly error: Error };
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
@@ -1048,9 +1050,15 @@ function setUp(script: Script = {}): Beni {
       },
       logger: {
         info: (event, fields = {}) => {
+          if (script.loggerFailure?.event === event) {
+            throw script.loggerFailure.error;
+          }
           beni.logs.push({ level: 'info', event, fields });
         },
         warn: (event, fields = {}) => {
+          if (script.loggerFailure?.event === event) {
+            throw script.loggerFailure.error;
+          }
           beni.logs.push({ level: 'warn', event, fields });
         },
         error: (event, fields = {}) => {
@@ -8813,6 +8821,23 @@ describe('the listening cue: when no voice could render it at startup', () => {
 });
 
 describe('the listening cue: when it fails as it is said', () => {
+  it('logs a failure of its own as an error, as nobody is there to be told of it', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      loggerFailure: { event: 'listening_cue', error: new Error('the log broke') },
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeni(beni);
+
+    beni.hear(...silence(FRAMES_BEFORE_THE_CUE));
+    await settle();
+
+    expect(logsOf(beni, 'listening_cue_failed')).toEqual([
+      { level: 'error', event: 'listening_cue_failed', fields: { message: 'the log broke' } },
+    ]);
+  });
+
   it.each([
     [
       'the speaker cannot play it',
