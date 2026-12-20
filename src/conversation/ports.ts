@@ -441,7 +441,10 @@ export type LedState = LedColor | 'released' | 'off';
  * the LED commands leave them alone until it is resumed.
  */
 export interface RobotBody {
-  /** Lights every LED in one color, which holds off the robot's own LED animations. */
+  /**
+   * Lights every LED in one color, which holds off the robot's own LED animations. Asked for the
+   * soft white, a robot that stands keeps its own eyes instead, which the body hands back to it.
+   */
   lightLeds(color: LedColor): Promise<BodyCommandResult>;
   /** Hands the LEDs back to the robot's own animations, such as the one while Beni speaks. */
   releaseLeds(): Promise<BodyCommandResult>;
