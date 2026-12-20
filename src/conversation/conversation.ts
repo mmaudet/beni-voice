@@ -449,6 +449,13 @@ type Acknowledged =
   | { readonly ok: true; readonly startedAt: number }
   | { readonly ok: false; readonly error: string };
 
+/**
+ * The voice that rendered a phrase at startup, or why none could: each voice of the chain and what
+ * it said, in one line.
+ */
+type Rendered =
+  { readonly ok: true; readonly voice: string } | { readonly ok: false; readonly error: string };
+
 export class Conversation {
   readonly #ports: ConversationPorts;
   readonly #settings: ConversationSettings;
@@ -507,7 +514,10 @@ export class Conversation {
    * of. A new array each time, so that the one the brain was given never changes.
    */
   #history: readonly Exchange[] = [];
-  /** The audio of each phrase that Beni says as the brain starts to read Twake, by its text. */
+  /**
+   * The audio of each phrase that the startup rendered, by its text: the phrases that Beni says as
+   * the brain starts to read Twake, and its listening cue.
+   */
   readonly #acknowledgementAudio = new Map<string, Uint8Array>();
 
   constructor(ports: ConversationPorts, settings: ConversationSettings) {
@@ -696,7 +706,7 @@ export class Conversation {
     if (this.#settings.listeningCue && this.#wakeWord !== null) {
       const rendered = await this.#renderThePhrase(this.#listeningCueText());
       if (!rendered.ok) {
-        this.#ports.logger.warn('listening_cue_unrendered', { reasons: rendered.reasons });
+        this.#ports.logger.warn('listening_cue_unrendered', { reasons: rendered.error });
       }
     }
     const renderedWith: Partial<Record<SourceName, string | null>> = {};
@@ -715,17 +725,12 @@ export class Conversation {
     if (rendered.ok) {
       return rendered.voice;
     }
-    this.#ports.logger.warn('acknowledgement_unrendered', { source, reasons: rendered.reasons });
+    this.#ports.logger.warn('acknowledgement_unrendered', { source, reasons: rendered.error });
     return null;
   }
 
-  /**
-   * Renders the text with the first voice of the chain that can, and keeps its audio for the
-   * session. When none can, says why: each voice and what it said, in one line.
-   */
-  async #renderThePhrase(
-    text: string,
-  ): Promise<{ readonly ok: true; readonly voice: string } | { ok: false; reasons: string }> {
+  /** Renders the text with the first voice of the chain that can, and keeps its audio for the session. */
+  async #renderThePhrase(text: string): Promise<Rendered> {
     const reasons: string[] = [];
     for (const voice of this.#ports.voices) {
       const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language));
@@ -735,7 +740,7 @@ export class Conversation {
       }
       reasons.push(`${voice.name}: ${speech.error}`);
     }
-    return { ok: false, reasons: reasons.join('; ') };
+    return { ok: false, error: reasons.join('; ') };
   }
 
   /**
