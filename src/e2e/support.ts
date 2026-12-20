@@ -773,6 +773,7 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
       sources: [],
       question,
       followUps: false,
+      listeningCue: false,
       listensThroughTheRobot: false,
     },
   });

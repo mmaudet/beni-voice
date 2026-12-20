@@ -84,6 +84,11 @@ export interface ConversationSettings {
    */
   readonly followUps: boolean;
   /**
+   * Whether Beni says a cue after "Hé Beni" when nobody goes on speaking, before it listens to the
+   * question. Off, the question begins at once, as it does after Enter.
+   */
+  readonly listeningCue: boolean;
+  /**
    * Whether Beni listens through the robot's microphone, which hears Beni's own voice loud enough
    * to wake it: what it hears while Beni speaks, and for a second after, then wakes nobody,
    * whatever Beni says. Enter still stops Beni.

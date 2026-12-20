@@ -168,6 +168,12 @@ interface Script {
    * wake word, are those of Beni without follow-ups.
    */
   readonly followUps?: boolean;
+  /**
+   * Whether Beni says its cue after the wake phrase when nobody goes on speaking; off by default,
+   * unlike the config's, so that the tests of the wake word, which begin the question at once, are
+   * those of Beni without the cue.
+   */
+  readonly listeningCue?: boolean;
   /** Whether Beni listens through the robot's microphone, which hears Beni's voice; off by default. */
   readonly listensThroughTheRobot?: boolean;
   /** How the scripted voice detector goes wrong; by default it hears every frame at once. */
@@ -1056,6 +1062,7 @@ function setUp(script: Script = {}): Beni {
       sources: findActiveSources(servers),
       question: script.question ?? { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
       followUps: script.followUps ?? false,
+      listeningCue: script.listeningCue ?? false,
       listensThroughTheRobot: script.listensThroughTheRobot ?? false,
     },
   );
