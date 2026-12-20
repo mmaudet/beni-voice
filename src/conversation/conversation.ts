@@ -20,6 +20,7 @@ import type {
   ModelCall,
   OutputTarget,
   Phase,
+  Playback,
   PlayingAudio,
   Recorder,
   RecorderStart,
@@ -133,6 +134,31 @@ const FOLLOW_UP_TIME_MS = 5_000;
 
 /** How long nobody may speak in the window before Beni gives it up, once the margin is over. */
 const FOLLOW_UP_WINDOW_MS = FOLLOW_UP_TIME_MS - FOLLOW_UP_MARGIN_MS;
+
+/**
+ * How long the voice detector hears the frames that follow "Hé Beni" for speech, before Beni says
+ * its listening cue: a question said in the same breath as the phrase, or just after it, is
+ * heard as it is without the cue, which would talk over it. A choice, to be measured next to the
+ * robot (#77).
+ */
+const LISTENING_CUE_DELAY_MS = 600;
+
+/**
+ * How long after the end of Beni's listening cue the question's recording begins, so that the end
+ * of Beni's own voice, which may still be reaching the microphone, is not taken for the start of
+ * the question. A choice, to be measured next to the robot (#77).
+ */
+const LISTENING_CUE_MARGIN_MS = 500;
+
+/**
+ * Beni's listening cue, from the moment that nobody has spoken within the delay after "Hé Beni" to
+ * the moment the question's recording begins: Beni says the cue, then the margin goes by. The
+ * microphone's frames go to no question meanwhile.
+ */
+interface ListeningCue {
+  /** Calls off the margin's end while it runs, so that no question is recorded after it. */
+  cancelTheMargin: (() => void) | null;
+}
 
 /** Why hands-free listening stopped: the presenter muted it, or a failure of what it needs did. */
 type HandsFreeStop = 'muted' | 'failed';
@@ -458,6 +484,8 @@ export class Conversation {
   readonly #ownName: OwnNameWindow;
   /** The question being asked, while the presenter speaks. */
   #questionAudio: QuestionAudio | null = null;
+  /** The listening cue that Beni is saying, or whose margin goes by, if any. */
+  #cue: ListeningCue | null = null;
   #listeningSince = 0;
   #closed = false;
   /** The phase the session was in when the presenter quit, or null before. */
@@ -656,13 +684,17 @@ export class Conversation {
   }
 
   /**
-   * Renders the phrases that Beni says as the brain starts to read a source, for the sources that
-   * the brain reads and no others, in the session language, one after the other, so that a server
-   * on the Mac renders each in time. Their audio is kept for the session, so that Beni says them
-   * at once. A phrase that no voice could render is not said, which the logs tell, as no turn is
-   * under way to show it: there is nothing to return.
+   * Renders the cue that Beni says after "Hé Beni", when the settings have it, then the phrases
+   * that Beni says as the brain starts to read a source, for the sources that the brain reads and
+   * no others, in the session language, one after the other, so that a server on the Mac renders
+   * each in time. Their audio is kept for the session, so that Beni says them at once. A phrase
+   * that no voice could render is not said, which the logs tell, as no turn is under way to show
+   * it: there is nothing to return.
    */
   async renderAcknowledgements(): Promise<void> {
+    if (this.#settings.listeningCue) {
+      await this.#renderThePhrase(this.#listeningCueText());
+    }
     const renderedWith: Partial<Record<SourceName, string | null>> = {};
     for (const source of this.#settings.sources) {
       renderedWith[source] = await this.#renderAcknowledgement(source);
@@ -675,19 +707,31 @@ export class Conversation {
    * name of that voice, or null when none could.
    */
   async #renderAcknowledgement(source: SourceName): Promise<string | null> {
-    const { language } = this.#settings;
-    const text = this.#acknowledgementOf(source);
+    const rendered = await this.#renderThePhrase(this.#acknowledgementOf(source));
+    if (rendered.ok) {
+      return rendered.voice;
+    }
+    this.#ports.logger.warn('acknowledgement_unrendered', { source, reasons: rendered.reasons });
+    return null;
+  }
+
+  /**
+   * Renders the text with the first voice of the chain that can, and keeps its audio for the
+   * session. When none can, says why: each voice and what it said, in one line.
+   */
+  async #renderThePhrase(
+    text: string,
+  ): Promise<{ readonly ok: true; readonly voice: string } | { ok: false; reasons: string }> {
     const reasons: string[] = [];
     for (const voice of this.#ports.voices) {
-      const speech = await gatherSpeech(askForSpeech(voice, text, language));
+      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language));
       if (speech.ok) {
         this.#acknowledgementAudio.set(text, speech.wav);
-        return voice.name;
+        return { ok: true, voice: voice.name };
       }
       reasons.push(`${voice.name}: ${speech.error}`);
     }
-    this.#ports.logger.warn('acknowledgement_unrendered', { source, reasons: reasons.join('; ') });
-    return null;
+    return { ok: false, reasons: reasons.join('; ') };
   }
 
   /**
@@ -750,10 +794,16 @@ export class Conversation {
   /**
    * The question begins, with the frames that its audio holds already: the voice detector hears
    * them, and each frame to come, so that the question ends when the presenter stops speaking.
-   * Beni starts keeping what it reads slowly warm, as the answer will need it.
+   * Beni starts keeping what it reads slowly warm, as the answer will need it. After "Hé Beni",
+   * the question begins with the listening cue's delay: when nobody speaks within it, Beni says
+   * the cue.
    */
-  #beginTheQuestion(microphone: QuestionMicrophone, frames: AudioFrame[]): QuestionListening {
-    const listening = this.#listenForTheEnd(frames);
+  #beginTheQuestion(
+    microphone: QuestionMicrophone,
+    frames: AudioFrame[],
+    withTheCue = false,
+  ): QuestionListening {
+    const listening = this.#listenForTheEnd(frames, null, withTheCue);
     this.#questionAudio = { microphone, frames, listening, followUp: null };
     this.#listeningSince = this.#ports.clock.now();
     this.#keepWhatTheAnswerNeedsWarmAndForget();
@@ -888,6 +938,11 @@ export class Conversation {
    * heard all the same, as the presenter may speak at any time.
    */
   #hearTheOpenMicrophone(frame: AudioFrame): void {
+    // While Beni says the cue, and in the margin after it, no question is recorded: the frames
+    // would hold Beni's own voice, and the presenter's words over it are lost.
+    if (this.#cue !== null) {
+      return;
+    }
     const questionAudio = this.#questionAudio;
     if (questionAudio !== null) {
       questionAudio.frames.push(frame);
@@ -909,7 +964,7 @@ export class Conversation {
    * which are dropped.
    */
   #wakeUp(laterFrames: readonly AudioFrame[]): void {
-    this.#beginTheQuestion(OPEN_MICROPHONE, [...laterFrames]);
+    this.#beginTheQuestion(OPEN_MICROPHONE, [...laterFrames], this.#settings.listeningCue);
   }
 
   /**
@@ -1198,27 +1253,39 @@ export class Conversation {
   #listenForTheEnd(
     frames: readonly AudioFrame[],
     followUp: FollowUpWindow | null = null,
+    withTheCue = false,
   ): QuestionListening {
+    const { question } = this.#settings;
+    // The first speech turns a window into a question, and tells that the cue is not needed.
+    const onSpeech =
+      followUp !== null
+        ? () => {
+            this.#turnTheWindowIntoAQuestion(followUp);
+          }
+        : withTheCue
+          ? () => {
+              this.#ports.logger.info('listening_cue', { outcome: 'skipped' });
+            }
+          : null;
     const listening = new QuestionListening({
       detection: this.#ports.voiceDetector.start(),
       settings:
-        followUp === null
-          ? this.#settings.question
-          : { ...this.#settings.question, noSpeechMs: FOLLOW_UP_WINDOW_MS },
+        followUp !== null
+          ? { ...question, noSpeechMs: FOLLOW_UP_WINDOW_MS }
+          : withTheCue
+            ? { ...question, noSpeechMs: LISTENING_CUE_DELAY_MS }
+            : question,
       clock: this.#ports.clock,
       logger: this.#ports.logger,
-      ...(followUp === null
-        ? {}
-        : {
-            onSpeech: () => {
-              this.#turnTheWindowIntoAQuestion(followUp);
-            },
-          }),
+      ...(onSpeech === null ? {} : { onSpeech }),
       onEnd: (how) => {
-        if (how === 'no-speech') {
-          this.#giveUpTheQuestionAndForget('no-speech');
-        } else {
+        if (how !== 'no-speech') {
           this.#answerTheEndedQuestionAndForget(how);
+        } else if (withTheCue) {
+          // Nobody spoke after the phrase: Beni says the cue, which is no end of the question.
+          this.#sayTheListeningCueAndForget();
+        } else {
+          this.#giveUpTheQuestionAndForget('no-speech');
         }
       },
       onFailure: (message) => {
@@ -1249,6 +1316,61 @@ export class Conversation {
   #answerTheEndedQuestionAndForget(how: 'silence' | 'time-limit'): void {
     this.#turnUnderWay = this.#answerTheQuestion(how);
     this.#turnUnderWay.catch(makeFailureLogger(this.#ports.logger, 'turn_failed'));
+  }
+
+  /** Nobody is told of the cue's failure, so it is logged here. */
+  #sayTheListeningCueAndForget(): void {
+    this.#sayTheListeningCue().catch(makeFailureLogger(this.#ports.logger, 'listening_cue_error'));
+  }
+
+  /**
+   * Nobody spoke within the cue's delay after "Hé Beni": the question that listened for it is
+   * dropped, with the frames that it holds, and Beni says the cue, which the startup rendered.
+   */
+  async #sayTheListeningCue(): Promise<void> {
+    this.#takeTheQuestion();
+    const cue: ListeningCue = { cancelTheMargin: null };
+    this.#cue = cue;
+    const { output } = this.#ports;
+    if (output.kind === 'mac') {
+      const said = await this.#playTheListeningCueOnTheMac(output.speaker);
+      if (said.ok) {
+        this.#ports.logger.info('listening_cue', { outcome: 'said' });
+      }
+    }
+    cue.cancelTheMargin = this.#ports.clock.after(LISTENING_CUE_MARGIN_MS, () => {
+      this.#recordTheQuestionAfterTheCue(cue);
+    });
+  }
+
+  /**
+   * The margin after the cue is over: the question's recording begins, in the open microphone,
+   * with none of the frames since the phrase, as a question that Enter began does. Its 5 s without
+   * speech count from now.
+   */
+  #recordTheQuestionAfterTheCue(cue: ListeningCue): void {
+    if (this.#cue !== cue) {
+      return;
+    }
+    this.#cue = null;
+    const frames: AudioFrame[] = [];
+    this.#questionAudio = {
+      microphone: OPEN_MICROPHONE,
+      frames,
+      listening: this.#listenForTheEnd(frames),
+      followUp: null,
+    };
+    this.#listeningSince = this.#ports.clock.now();
+  }
+
+  async #playTheListeningCueOnTheMac(speaker: Speaker): Promise<Playback> {
+    const wav = this.#acknowledgementAudio.get(this.#listeningCueText());
+    if (wav === undefined) {
+      return { ok: false, error: 'the cue was not rendered at startup' };
+    }
+    const playing = speaker.start();
+    playing.write(wav);
+    return playing.finish();
   }
 
   /** There is no turn to tell of a failure, so it is logged here. */
@@ -1590,6 +1712,11 @@ export class Conversation {
   /** The phrase that Beni says as the brain starts to read the source, in the session language. */
   #acknowledgementOf(source: SourceName): string {
     return SOURCES[source].acknowledgements[this.#settings.language];
+  }
+
+  /** The cue that Beni says after "Hé Beni" when nobody goes on speaking, in the session language. */
+  #listeningCueText(): string {
+    return SPOKEN_MESSAGES[this.#settings.language].listeningCue;
   }
 
   /**
