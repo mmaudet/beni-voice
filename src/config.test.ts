@@ -661,10 +661,10 @@ describe('the follow-ups setting', () => {
 });
 
 describe('the listening cue setting', () => {
-  it('is on in the shipped config', async () => {
+  it('is off in the shipped config', async () => {
     const loaded = await fetchConfig(SHIPPED_CONFIG, {});
 
-    expect(loaded.ok && loaded.config.listeningCue).toBe(true);
+    expect(loaded.ok && loaded.config.listeningCue).toBe(false);
   });
 
   it('is off when the config file says "off"', async () => {
