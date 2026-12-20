@@ -215,31 +215,23 @@ const NAMING_ANSWER = 'Je suis Beni, votre assistant vocal.';
 /** How much longer than the window's margin the test waits for it to be over. */
 const MARGIN_AFTER_THE_NAME_MS = 500;
 
-/** The phases of a session in which the answer, which names Beni, is heard to its end. */
-const PHASES_OF_A_NAMED_ANSWER: readonly Phase[] = [
-  'opening',
-  'waiting',
-  'listening',
-  'transcribing',
-  'thinking',
-  'speaking',
-  'waiting',
-];
-
-/** The phases of that session once the wake phrase, said a second after the answer, wakes Beni. */
-const PHASES_OF_A_NAMED_ANSWER_THEN_ANOTHER: readonly Phase[] = [
-  ...PHASES_OF_A_NAMED_ANSWER,
-  'listening',
-  'transcribing',
-  'thinking',
-  'speaking',
-  'waiting',
-];
-
 /** The phases of a session in which the first answer is heard to its end, and Beni waits again. */
 const PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END: readonly Phase[] = [
   'opening',
   'waiting',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'waiting',
+];
+
+/**
+ * The phases of such a session, when the answer names Beni, once the wake phrase, said a second
+ * after the answer, wakes Beni again.
+ */
+const PHASES_OF_A_NAMED_ANSWER_THEN_ANOTHER: readonly Phase[] = [
+  ...PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END,
   'listening',
   'transcribing',
   'thinking',
@@ -581,7 +573,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
         makeBrainThatNamesBeniOnce(),
         async (session) => {
           sayToBeni(session, null);
-          await waitForPhases(session.shown, PHASES_OF_A_NAMED_ANSWER);
+          await waitForPhases(session.shown, PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END);
           // The detector hears nothing for a second after the voice that said the name.
           await sleep(NAME_MARGIN_MS + MARGIN_AFTER_THE_NAME_MS);
           sayToBeni(session, session.sounds.laterQuestion);
@@ -876,8 +868,8 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
   });
 
   // The same real models and replayed microphone, with the simulated robot standing, which the
-  // test has nebi-cockpit do: the firmware's idle eye animation breaks up a color held on the eyes
-  // of a robot that stands, so Beni leaves them to the robot while it waits (ADR 0003).
+  // test has nebi-cockpit do: a color held on the eyes of a robot that stands flickers over the
+  // robot's own idle eye animation, so Beni leaves them to the robot while it waits (ADR 0003).
   describe('waiting for "Hé Beni" with the robot standing', () => {
     /** Why these tests cannot run on this machine, or null when they can. */
     let skipReason: string | null = null;

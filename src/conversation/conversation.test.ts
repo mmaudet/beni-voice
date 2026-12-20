@@ -6529,7 +6529,7 @@ describe('turning hands-free listening back on', () => {
   });
 });
 
-describe('the robot LEDs in hands-free listening', () => {
+describe('the LEDs that Beni asks the robot for in hands-free listening', () => {
   it('are a soft white while Beni waits, blue while it listens, amber while it thinks, off once muted', async () => {
     const beni = setUp({ output: 'robot', wakeWord: {}, questions: ['Quelle heure est-il ?'] });
 
@@ -7770,7 +7770,7 @@ describe('follow-ups: where there is no window', () => {
 const ROBOT_LISTENING_FOR_FOLLOW_UPS: Script = { output: 'robot', wakeWord: {}, followUps: true };
 
 describe('follow-ups through the robot', () => {
-  it('lights the robot blue for the window, and soft white once the window is given up', async () => {
+  it('asks the body for blue for the window, and for the soft white once the window is given up', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
@@ -7875,7 +7875,7 @@ describe('follow-ups through the robot', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 
-  it("turns the robot's LEDs soft white as Beni goes back to waiting in silence, when the follow-up has no words", async () => {
+  it('asks the body for the soft white as Beni goes back to waiting in silence, when the follow-up has no words', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?', ''],
@@ -7945,7 +7945,7 @@ describe('follow-ups through the robot', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 
-  it('opens none after a turn that Enter stopped as the robot said its answer: the body cancels the speech, and the LEDs turn soft white at once', async () => {
+  it('opens none after a turn that Enter stopped as the robot said its answer: the body cancels the speech, and Beni asks it for the soft white at once', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
@@ -8136,7 +8136,7 @@ describe('follow-ups through the robot', () => {
     },
   );
 
-  it('shows the problem and opens no window when the speech is cut on the robot, turns the LEDs soft white as Beni waits for "Hé Beni" at once, and keeps the time of the first audio', async () => {
+  it('shows the problem and opens no window when the speech is cut on the robot, asks the body for the soft white at once as Beni waits for "Hé Beni", and keeps the time of the first audio', async () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],

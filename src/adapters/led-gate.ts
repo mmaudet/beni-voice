@@ -6,13 +6,13 @@ import { describeError } from '../errors.ts';
 // Once resumed, a robot relights the LEDs that beni-voice locked while it was stopped, so an LED
 // change skipped meanwhile is made as soon as the body's mode, read this often, shows it resumed.
 // The same reading, this often, shows a change of the robot's posture to a change that follows it.
-const RESUME_CHECK_MS = 500;
+const BODY_CHECK_MS = 500;
 
 /**
  * The body's mode, such as READY or PAUSED, and whether the robot stands, or why it could not be
  * read.
  */
-export type ModeReading =
+export type BodyReading =
   | { readonly ok: true; readonly mode: string; readonly isStanding: boolean }
   | { readonly ok: false; readonly error: string };
 
@@ -44,14 +44,14 @@ export interface LedGateOptions {
   /** Aborting it stops waiting for the robot to be resumed, and following its posture. */
   readonly signal: AbortSignal;
   /** Reads the body's mode and posture, to tell whether the robot is stopped, and whether it stands. */
-  readonly readMode: () => Promise<ModeReading>;
+  readonly readBody: () => Promise<BodyReading>;
   /** Whether the robot is stopped, paused or faulted, in this mode, so its LEDs are left alone. */
   readonly isStopped: (mode: string) => boolean;
   /**
-   * How often the mode is read while a skipped change waits for the resume, or a change follows the
-   * robot's posture; 500 ms if unset.
+   * How often the body's mode and posture are read while a skipped change waits for the resume, or
+   * a change follows the robot's posture; 500 ms if unset.
    */
-  readonly resumeCheckMs?: number | undefined;
+  readonly bodyCheckMs?: number | undefined;
 }
 
 /**
@@ -99,7 +99,7 @@ export function makeLedGate(options: LedGateOptions): LedGate {
     queueLedChange(async () => {
       // A newer change ends the following of the one before it, whatever comes of the newer one.
       followedChange = null;
-      const reading = await options.readMode();
+      const reading = await options.readBody();
       if (!reading.ok) {
         // A status that cannot be read names no posture, so the robot counts as one that sits for a
         // change that depends on it, unless it was found stopped: it may still be.
@@ -137,7 +137,7 @@ export function makeLedGate(options: LedGateOptions): LedGate {
     if (change === null) {
       return { ok: true };
     }
-    const reading = await options.readMode();
+    const reading = await options.readBody();
     if (!reading.ok || options.isStopped(reading.mode)) {
       return { ok: true };
     }
@@ -157,7 +157,7 @@ export function makeLedGate(options: LedGateOptions): LedGate {
     if (followed === null) {
       return { ok: true };
     }
-    const reading = await options.readMode();
+    const reading = await options.readBody();
     // A stopped robot shows its own light, whatever its posture, which is looked at once it runs.
     if (
       !reading.ok ||
@@ -188,7 +188,7 @@ export function makeLedGate(options: LedGateOptions): LedGate {
     try {
       while (skippedChange !== null || followedChange !== null) {
         // Unreferenced, so that the wait never holds beni-voice open on exit.
-        await sleep(options.resumeCheckMs ?? RESUME_CHECK_MS, undefined, { ref: false });
+        await sleep(options.bodyCheckMs ?? BODY_CHECK_MS, undefined, { ref: false });
         if (options.signal.aborted) {
           return;
         }

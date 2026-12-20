@@ -10,7 +10,7 @@ import type {
 } from '../conversation/ports.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 import { isRecord } from '../json.ts';
-import { makeLedGate, type ModeReading } from './led-gate.ts';
+import { makeLedGate, type BodyReading } from './led-gate.ts';
 import type { IntercomSession } from './nebi-intercom.ts';
 
 // nebi-cockpit answers a command at once, from the robot link it holds.
@@ -65,7 +65,7 @@ export interface NebiBodyOptions {
    * How often the body's mode and posture are read while an LED change waits for the resume, or the
    * soft white follows the robot's posture; 500 ms if unset.
    */
-  readonly resumeCheckMs?: number | undefined;
+  readonly bodyCheckMs?: number | undefined;
   /** Renders what Beni says with its voice chain, as Conversation.renderSpeech does. */
   readonly renderSpeech: (text: string) => Promise<Synthesis>;
   /** Paces Beni's audio to the robot, and times how long the intercom stays open. */
@@ -128,7 +128,7 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     return { ok: true };
   };
 
-  const fetchBodyMode = async (): Promise<ModeReading> => {
+  const fetchBodyReading = async (): Promise<BodyReading> => {
     const answer = await fetchAnswer('api/status', { method: 'GET' }, COMMAND_TIMEOUT_MS);
     if (!answer.ok) {
       return answer;
@@ -146,9 +146,9 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
   const ledGate = makeLedGate({
     logger: options.logger,
     signal: options.signal,
-    readMode: fetchBodyMode,
+    readBody: fetchBodyReading,
     isStopped: isStoppedMode,
-    resumeCheckMs: options.resumeCheckMs,
+    bodyCheckMs: options.bodyCheckMs,
   });
 
   const { intercom } = options;
@@ -168,8 +168,8 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     );
 
   return {
-    // A standing robot has its own eyes show that Beni waits, as the firmware's idle animation
-    // breaks up a color that is held on them (ADR 0003).
+    // A standing robot has its own eyes show that Beni waits, as a color held on them flickers
+    // over the robot's own idle eye animation (ADR 0003).
     lightLeds: (color: LedColor) =>
       color === 'soft-white'
         ? ledGate.changeByPosture(color, {

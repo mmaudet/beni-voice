@@ -37,7 +37,7 @@ afterEach(async () => {
  * How often the body's mode is read while a skipped LED change waits, or the soft white follows the
  * robot's posture, short for the tests.
  */
-const RESUME_CHECK_MS = 20;
+const BODY_CHECK_MS = 20;
 
 /** How long the robot's resume may take to show on its LEDs. */
 const RESUME_SHOWN_MS = 1_000;
@@ -52,7 +52,7 @@ const POSTURE_SHOWN_MS = 1_000;
 const POSTURE_SHOWN_BY_DEFAULT_MS = 1_000;
 
 /** How long a test waits to see that the body does nothing: ten checks, one of which would act. */
-const NOTHING_HAPPENS_MS = 10 * RESUME_CHECK_MS;
+const NOTHING_HAPPENS_MS = 10 * BODY_CHECK_MS;
 
 interface LogRecord {
   readonly level: 'info' | 'warn' | 'error';
@@ -81,20 +81,20 @@ const COCKPIT_URL = 'http://127.0.0.1:8000';
 /**
  * The body, whose logs go to logs, for a session that ends with the test unless it ends first. Its
  * LEDs go to the cockpit; it has no voice to speak with. It reads the robot's mode and posture as
- * often as RESUME_CHECK_MS, or, given null, as often as it does by default.
+ * often as BODY_CHECK_MS, or, given null, as often as it does by default.
  */
 function makeBody(
   cockpit: FakeHttpServer,
   logs: LogRecord[] = [],
   session = new AbortController(),
-  resumeCheckMs: number | null = RESUME_CHECK_MS,
+  bodyCheckMs: number | null = BODY_CHECK_MS,
 ): RobotBody {
   sessions.push(session);
   const clock = new FakeClock();
   return makeNebiBody({
     url: cockpit.url,
     signal: session.signal,
-    resumeCheckMs: resumeCheckMs ?? undefined,
+    bodyCheckMs: bodyCheckMs ?? undefined,
     logger: makeLogger(logs),
     clock,
     intercom: makeNebiIntercom({
@@ -160,9 +160,10 @@ const OFF_REQUEST = {
 
 /**
  * Telemetry of a robot in a posture, as nebi names it: FOLDED when it sits, BALANCING when it
- * stands, MOTOR_RESET and JOINT_POS_CTRL on the way up, FOLDING on the way down in the simulator,
- * STATE_n for a firmware state that nebi does not map yet, and UNKNOWN until the robot's first
- * report.
+ * stands, MOTOR_RESET and JOINT_POS_CTRL on the way up, FOLDING, a name that nebi keeps for its
+ * simulator, which goes from BALANCING to FOLDED at once at the commit that robot/ takes, STATE_n
+ * for a firmware state that nebi does not map yet, such as the real robot's on the way down, and
+ * UNKNOWN until the robot's first report.
  */
 function inPosture(postureName: string): { readonly posture_name: string } {
   return { posture_name: postureName };
