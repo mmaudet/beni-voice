@@ -10,11 +10,14 @@ import { SOURCES, selectSources, type Source } from '../conversation/sources.ts'
 import { isRecord } from '../json.ts';
 import { fetchInboxLookup, type InboxLookup } from '../startup.ts';
 import {
+  computeMailSenderWords,
   fetchLlmKey,
   fetchTestConfig,
   fetchTestSecret,
   findSpeechProblems,
+  hasSaidWord,
   makeTestChatModel,
+  normalizeWords,
   TWAKE_SOURCE_NAMES,
 } from './support.ts';
 
@@ -37,9 +40,6 @@ const UNREAD_MAIL_LISTED = 100;
  */
 const UNREAD_MAIL_CHECKED = 50;
 
-/** How much of the newest unread mail in the inbox Beni may name, as search_emails gives it. */
-const INBOX_MAIL_NAMED = 20;
-
 /** The most chat rooms that list_rooms gives. */
 const ROOMS_LISTED = 200;
 
@@ -58,13 +58,13 @@ const SETUP_TIMEOUT_MS = 60_000;
 interface ListedMail {
   readonly id: string;
   readonly threadId: string;
-  /** The words of its sender's name and address before the @, lowercase and without accents. */
+  /** The words by which an answer may name its sender, as computeMailSenderWords gives them. */
   readonly senderWords: readonly string[];
 }
 
 /** A chat message as Twake Chat's server lists it, by the words of its author and of its room. */
 interface ListedChatMessage {
-  /** The words of its author's name and Matrix id before the server, as for mail. */
+  /** The words of its author's name and Matrix id before the server. */
   readonly senderWords: readonly string[];
   readonly roomWords: readonly string[];
 }
@@ -186,24 +186,38 @@ describe('Beni with the Twake services and the real language model', () => {
     expect(hasRead(tomorrow, SOURCES.calendar, 'get_events_in_range')).toBe(true);
   });
 
-  it('names who sent the important unread mail, and leaves it unread', async () => {
+  // Which unread mail is the important one is the model's to say: the mail's line of the system
+  // message asks it to start with the flagged mail, or else the latest (#103), and over an inbox of
+  // automated senders it still picks another one, or sums the unread mail up. So the test does not
+  // ask which mail Beni names, but that it names who sent one of them, which is what the presenter
+  // hears the answer for. Any sender of the unread inbox mail that the test lists counts, before
+  // the answer and after it, as mail arrives meanwhile; a word that tells a kind of sender, such as
+  // "notifications", or that any answer says, such as "plus", names none, as a sum-up says it too
+  // (see computeMailSenderWords). The question is the one that the mail's line answers.
+  it('names who sent one of the unread mails of the inbox, and leaves the newest unread mails unread', async () => {
     const inboxWarnings = inboxLookup.ok ? [] : inboxLookup.warnings;
     expect(inboxLookup.ok, inboxWarnings.map(({ line }) => line).join(' ')).toBe(true);
-    const inbox = await fetchUnreadMail({ mailboxId: await fetchInboxId() });
+    const mailboxId = await fetchInboxId();
+    const inboxBefore = await fetchUnreadMail({ mailboxId });
     const unreadBefore = await fetchUnreadMail({});
-    if (inbox.length === 0) {
+    if (inboxBefore.length === 0) {
       throw new Error('these tests need unread mail in the inbox');
     }
 
     const answer = await brain.answer("Est-ce que j'ai des mails importants non lus ?", []);
-    const unreadAfter = await fetchUnreadMail({});
+    const [unreadAfter, inboxAfter] = await Promise.all([
+      fetchUnreadMail({}),
+      fetchUnreadMail({ mailboxId }),
+    ]);
 
     expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
     expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
     expect(hasRead(answer, SOURCES.mail, 'search_emails')).toBe(true);
-    const said = answer.ok ? normalizeWords(answer.text).join(' ') : '';
-    const senderWords = inbox.slice(0, INBOX_MAIL_NAMED).flatMap(({ senderWords }) => senderWords);
-    expect(senderWords.some((word) => said.includes(word))).toBe(true);
+    const senderWords = [...inboxBefore, ...inboxAfter].flatMap(({ senderWords }) => senderWords);
+    expect(
+      hasSaidWord(answer.ok ? answer.text : '', senderWords),
+      'Beni names none of the senders of the unread mails of the inbox',
+    ).toBe(true);
     const stillUnread = new Set(unreadAfter.map(({ id }) => id));
     expect(unreadBefore.slice(0, UNREAD_MAIL_CHECKED).every(({ id }) => stillUnread.has(id))).toBe(
       true,
@@ -313,7 +327,7 @@ async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<
     const sender: unknown = Array.isArray(email.from) ? email.from[0] : null;
     const name = isRecord(sender) && typeof sender.name === 'string' ? sender.name : '';
     const address = isRecord(sender) && typeof sender.email === 'string' ? sender.email : '';
-    const senderWords = normalizeWords(`${name} ${address.split('@')[0] ?? ''}`);
+    const senderWords = computeMailSenderWords(name, address);
     return [{ id: email.id, threadId: email.threadId, senderWords }];
   });
 }
@@ -416,14 +430,4 @@ async function fetchToolJson(
 /** Whether a tool's content is the error that it reported, as the MCP adapter marks it. */
 function isReportedError(content: string): boolean {
   return content.startsWith('Error: ');
-}
-
-/** The words of a text of three letters or more, lowercase and without accents. */
-function normalizeWords(text: string): string[] {
-  return text
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word.length >= 3);
 }

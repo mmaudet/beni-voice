@@ -909,6 +909,130 @@ export function hasWholePhrase(text: string, phrase: string): boolean {
   });
 }
 
+/** The words of a text of three letters or more, lowercase and without accents. */
+export function normalizeWords(text: string): string[] {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 3);
+}
+
+/**
+ * The words that tell a kind of sender or of mail, not which sender: an automated address such as
+ * noreply@ or notifications@ holds nothing else, and an answer says them whoever sent the mail, as
+ * in "dont plusieurs notifications". None of them names a sender. The list only has to keep the
+ * plain sum-ups of the unread mail from passing, so it is not complete.
+ */
+const KIND_OF_SENDER_WORDS: ReadonlySet<string> = new Set([
+  'noreply',
+  'reply',
+  'donotreply',
+  'repondre',
+  'nepasrepondre',
+  'notification',
+  'notifications',
+  'notify',
+  'newsletter',
+  'newsletters',
+  'news',
+  'info',
+  'infos',
+  'contact',
+  'hello',
+  'bonjour',
+  'support',
+  'service',
+  'services',
+  'team',
+  'equipe',
+  'admin',
+  'mail',
+  'mails',
+  'bot',
+]);
+
+/**
+ * The French and English words that any answer about the unread mail says, whoever sent it: the
+ * articles, prepositions, pronouns, auxiliaries, negations, quantities and numbers in words, and
+ * the words of the question and of a sum-up, as in "vous avez plus de dix mails non lus". None of
+ * them is taken to name a sender, though some senders have one in their name, as "Les Acme", "Acme
+ * Plus" or "The Acme" do; a sender whose name holds nothing else is named by its address, or not at
+ * all. Like the kinds of sender, they only have to keep the plain answers that name nobody from
+ * passing, so the list is not complete. Words of digits only are left out as well.
+ */
+const COMMON_ANSWER_WORDS: ReadonlySet<string> = new Set(
+  [
+    // French: articles, prepositions, conjunctions and pronouns.
+    'les des une aux ces cet cette mes tes ses nos vos mon ton son notre votre leur leurs',
+    'dans par pour sur sous avec sans chez vers entre contre depuis pendant avant apres selon',
+    'mais donc car que qui quoi quand comme puis ainsi alors aussi dont quel quelle quels quelles',
+    'vous nous ils elle elles lui eux moi toi soi celui celle ceux celles cela ceci parmi',
+    // French: auxiliaries and the verbs of a sum-up.
+    'est sont etes sommes suis etre ete etait etaient sera seront serait avez avons ont avoir',
+    'avait avaient aura auront aurait fait faire font faites peut peux peuvent pouvez pouvons',
+    'pouvoir vient viennent venir venu venus vais vont allez allons aller dit dis disent dire',
+    'voir vois voit voyez recu recus recue recues recevez recevoir envoye envoyes ecrit ecrits',
+    // French: negations, quantities and numbers in words.
+    'pas non jamais rien aucun aucune personne plus moins tres trop peu beaucoup plusieurs assez',
+    'autre autres tout tous toute toutes chaque quelque quelques certain certains certaine meme',
+    'zero deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize',
+    'vingt trente quarante cinquante soixante septante octante nonante cent cents mille million',
+    'millions dizaine dizaines douzaine douzaines centaine centaines premier premiere dernier',
+    'derniere derniers dernieres',
+    // French: the question and the words around a sum-up ("aujourd'hui" is read as two words).
+    'oui voici voila ici encore deja bien seulement environ presque surtout notamment total',
+    'important importants importante importantes urgent urgents urgente urgentes lus lue lues',
+    'recent recents recente recentes nouveau nouveaux nouvelle nouvelles message messages',
+    'courriel courriels courrier courriers email emails boite reception inbox expediteur',
+    'expediteurs sujet objet propos concerne concernant aujourd hui hier demain matin soir',
+    // English: articles, prepositions, conjunctions and pronouns.
+    'the and for with from into over under about after before between without through during',
+    'that this these those there here their they them its our ours your yours you his her hers',
+    'she him who whom whose what which when where why how any all some each every both other',
+    'others another',
+    // English: auxiliaries and the verbs of a sum-up.
+    'are was were been being have has had having does did done can could would should will may',
+    'might must get got sent wrote says said',
+    // English: negations, quantities and numbers in words.
+    'not never none nothing nobody more most less few many much very only just also than then too',
+    'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen',
+    'sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety',
+    'hundred thousand million first last',
+    // English: the question and the words around a sum-up.
+    'unread read new newer newest latest recent recently important urgent email emails message',
+    'messages inbox sender senders subject total yes',
+  ].flatMap((words) => words.split(' ')),
+);
+
+function computeNamingWords(text: string): string[] {
+  return normalizeWords(text).filter(
+    (word) =>
+      !KIND_OF_SENDER_WORDS.has(word) && !COMMON_ANSWER_WORDS.has(word) && !/^[0-9]+$/.test(word),
+  );
+}
+
+/**
+ * The words by which an answer may name the sender of a mail: those of the name the sender signs
+ * with, or, when that holds none that names it, those of its address before the @. A sender that
+ * has a name is not named by its address, as the address of an automated sender is the same few
+ * words from one service to the next.
+ */
+export function computeMailSenderWords(name: string, address: string): string[] {
+  const words = computeNamingWords(name);
+  return words.length > 0 ? words : computeNamingWords(address.split('@')[0] ?? '');
+}
+
+/**
+ * Whether the answer says one of the words as a whole word, whatever its case and accents: "news"
+ * is not said in "newsletters".
+ */
+export function hasSaidWord(answer: string, words: readonly string[]): boolean {
+  const said = new Set(normalizeWords(answer));
+  return words.some((word) => said.has(word));
+}
+
 export async function findFreePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => {
