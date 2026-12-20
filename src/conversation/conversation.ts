@@ -2178,9 +2178,10 @@ export class Conversation {
 
   /**
    * Has the robot say the text, while renderSpeech times the audio that the body renders, and the
-   * own-name window is told of it, as it is of every utterance of the robot. A stop of the turn
-   * cancels the speech, and so does whatever stops the cue, which the caller gives: the body's
-   * answer to the request to speak then goes unheeded.
+   * own-name window is told of it, as it is of every utterance of the robot. A stop cancels the
+   * speech: the body's answer to the request to speak then goes unheeded. The turn's stop is the
+   * one that counts, unless the caller gives its own, as the cue does, which no turn owns: the talk
+   * key cuts it.
    */
   async #haveTheRobotSay(
     text: string,

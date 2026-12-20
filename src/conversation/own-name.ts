@@ -49,8 +49,11 @@ export function isNameSaid(text: string): boolean {
  * The acknowledgements and the listening cue are fixed, and none names Beni (the tests of the
  * sources and of the messages pin it), so on the Mac only the answers are given to this window. On
  * the robot, whose body is asked to say a text whichever it is, the window is given what the body
- * is asked to say, the answers and the acknowledgements. The cue is given to no window: nothing
- * listens for the wake word while Beni says it, or in the margin that follows it.
+ * is asked to say, the answers, the acknowledgements and the cue. Nothing listens for the wake word
+ * while Beni says the cue, or in the margin that follows it, but the window outlasts them: it
+ * covers the robot's microphone to NAME_MARGIN_MS after the cue, as it does after any utterance, and
+ * a detector that listens again by then, as after M has muted and turned hands-free listening back
+ * on, is kept from hearing Beni's own voice.
  */
 export class OwnNameWindow {
   /**
