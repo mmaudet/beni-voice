@@ -441,6 +441,19 @@ function makeTurn(): Turn {
   };
 }
 
+/** Settles once the signal has aborted, which is at once when it has. */
+function whenAborted(signal: AbortSignal): Promise<undefined> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(undefined);
+    } else {
+      signal.addEventListener('abort', () => {
+        resolve(undefined);
+      });
+    }
+  });
+}
+
 /** Gives the result once the promise has settled. */
 async function giveOnceSettled<T extends OkResult>(
   promise: Promise<undefined>,
@@ -662,11 +675,16 @@ export class Conversation {
   }
 
   /**
-   * The work's result, or the given one as soon as the presenter stops the turn: the work, such
-   * as a tool call already sent or a transcription, then goes on unheeded.
+   * The work's result, or the given one as soon as the presenter stops the turn, or whatever else
+   * the caller says stops the work: the work, such as a tool call already sent or a transcription,
+   * then goes on unheeded.
    */
-  #unlessStopped<T extends OkResult>(work: Promise<T>, resultIfStopped: T): Promise<T> {
-    return Promise.race([work, giveOnceSettled(this.#turn.whenStopped.promise, resultIfStopped)]);
+  #unlessStopped<T extends OkResult>(
+    work: Promise<T>,
+    resultIfStopped: T,
+    whenStopped: Promise<undefined> = this.#turn.whenStopped.promise,
+  ): Promise<T> {
+    return Promise.race([work, giveOnceSettled(whenStopped, resultIfStopped)]);
   }
 
   /** The turn could do nothing with a failure to stop, so it is only logged. */
@@ -1441,7 +1459,7 @@ export class Conversation {
               playing = audio;
             })
           ).playback,
-        (body) => this.#sayTheCueThroughTheRobot(body),
+        (body) => this.#sayTheCueThroughTheRobot(body, cut),
       );
       if (cut.aborted || this.#closed) {
         return;
@@ -1476,12 +1494,17 @@ export class Conversation {
   /**
    * Has the robot say the cue, as it says an answer, but for its LEDs: they stay blue, as Beni
    * listens, where an answer's speech releases them to the robot's own animations. The body gets
-   * the audio rendered at startup through renderSpeech.
+   * the audio rendered at startup through renderSpeech, and the own-name window covers the cue as
+   * it covers what the robot says, so that its own voice wakes nobody. The talk key cutting the
+   * cue has the body's answer to the request to speak go unheeded.
    */
-  async #sayTheCueThroughTheRobot(body: RobotBody): Promise<Playback> {
+  async #sayTheCueThroughTheRobot(body: RobotBody, cut: AbortSignal): Promise<Playback> {
     // The LED changes still in flight go first, so the robot is blue before it speaks.
     await this.#ledChanges;
-    const said = await body.say(this.#listeningCueText());
+    if (cut.aborted) {
+      return CUT_SHORT;
+    }
+    const { said } = await this.#haveTheRobotSay(this.#listeningCueText(), body, whenAborted(cut));
     if (!said.ok) {
       return said;
     }
@@ -2154,14 +2177,20 @@ export class Conversation {
   }
 
   /**
-   * Has the robot say the text, while renderSpeech times the audio that the body renders. A stop
-   * cancels the speech: the body's answer to the request to speak then goes unheeded.
+   * Has the robot say the text, while renderSpeech times the audio that the body renders, and the
+   * own-name window is told of it, as it is of every utterance of the robot. A stop of the turn
+   * cancels the speech, and so does whatever stops the cue, which the caller gives: the body's
+   * answer to the request to speak then goes unheeded.
    */
-  async #haveTheRobotSay(text: string, body: RobotBody): Promise<RobotSaying> {
+  async #haveTheRobotSay(
+    text: string,
+    body: RobotBody,
+    whenStopped?: Promise<undefined>,
+  ): Promise<RobotSaying> {
     const utterance: RobotUtterance = { text, rendered: null };
     this.#robotUtterance = utterance;
     try {
-      const said = await this.#unlessStopped(body.say(text), CUT_SHORT);
+      const said = await this.#unlessStopped(body.say(text), CUT_SHORT, whenStopped);
       return { said, rendered: utterance.rendered };
     } finally {
       this.#robotUtterance = null;

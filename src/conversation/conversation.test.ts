@@ -8909,6 +8909,86 @@ describe('the listening cue: when it fails as it is said', () => {
   );
 });
 
+describe("the listening cue: and Beni's own voice", () => {
+  it("wakes nobody when the wake phrase is heard as the robot says the cue, through the robot's own microphone, which hears Beni's voice: the cue is said to its end", async () => {
+    const beni = setUp({
+      output: 'robot',
+      listensThroughTheRobot: true,
+      wakeWord: {},
+      listeningCue: true,
+      robot: { hearsTheWakePhraseWhileSaying: LISTENING_CUES.fr },
+    });
+
+    await beginTheCue(beni);
+    await settle();
+
+    expect(beni.timeline).not.toContain('cancelSpeech');
+    expect(logsOf(beni, 'wake_word')).toHaveLength(1);
+    expect(beni.wakeDetected).toEqual({
+      waits: 1,
+      frames: [3000, PHRASE_END_SAMPLE],
+      mostAtOnce: 1,
+    });
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'said' },
+    ]);
+    expect(phasesOf(beni).at(-1)).toBe('cueing');
+  });
+
+  it('wakes nobody either when the wake phrase is heard as the Mac says the cue, which names nobody: nothing listens for it, and the cue is said to its end', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, listeningCue: true, playbacks: [{ gate: saying.promise }] });
+    await beginTheCue(beni);
+
+    beni.hear(PHRASE_END);
+    await settle();
+    const whileItIsSaid = { phase: phasesOf(beni).at(-1), speaker: [...beni.speaker] };
+    saying.resolve(undefined);
+    await settle();
+
+    expect(whileItIsSaid.phase).toBe('cueing');
+    expect(
+      whileItIsSaid.speaker.some((event) => typeof event === 'object' && 'stoppedAtMs' in event),
+    ).toBe(false);
+    expect(beni.wakeDetected).toEqual({
+      waits: 1,
+      frames: [3000, PHRASE_END_SAMPLE],
+      mostAtOnce: 1,
+    });
+    expect(logsOf(beni, 'wake_word')).toHaveLength(1);
+  });
+
+  it("covers the robot's own microphone as it says the cue, as it does for any utterance: the wake phrase that comes then, with hands-free listening muted and turned back on, wakes nobody, nor one that comes within a second of the end", async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      output: 'robot',
+      listensThroughTheRobot: true,
+      wakeWord: {},
+      listeningCue: true,
+      robot: { sayGate: saying.promise },
+    });
+    await beginTheCue(beni);
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.muteOrUnmute();
+
+    beni.hear(PHRASE_END);
+    await settle();
+    const whileTheRobotSaysIt = phasesOf(beni).at(-1);
+    saying.resolve(undefined);
+    await settle();
+    beni.clock.advance(NAME_MARGIN_MS - 1);
+    beni.hear(PHRASE_END);
+    await settle();
+    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    beni.clock.advance(1);
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect([whileTheRobotSaysIt, justBeforeTheMargin]).toEqual(['waiting', 'waiting']);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+  });
+});
+
 describe('the listening cue: when the presenter acts as it is said', () => {
   function stopsOfTheSpeaker(beni: Beni): SpeakerEvent[] {
     return beni.speaker.filter((event) => typeof event === 'object' && 'stoppedAtMs' in event);
