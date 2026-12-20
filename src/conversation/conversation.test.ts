@@ -8821,10 +8821,11 @@ describe('the listening cue: when no voice could render it at startup', () => {
 });
 
 describe('the listening cue: when it fails as it is said', () => {
-  it('logs a failure of its own as an error, as nobody is there to be told of it', async () => {
+  it('logs a failure of its own as an error, as nobody is there to be told of it, and the question follows the cue all the same', async () => {
     const beni = setUp({
       wakeWord: {},
       listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
       loggerFailure: { event: 'listening_cue', error: new Error('the log broke') },
     });
     await beni.conversation.renderAcknowledgements();
@@ -8832,10 +8833,15 @@ describe('the listening cue: when it fails as it is said', () => {
 
     beni.hear(...silence(FRAMES_BEFORE_THE_CUE));
     await settle();
+    beni.clock.advance(CUE_MARGIN_MS);
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
 
     expect(logsOf(beni, 'listening_cue_failed')).toEqual([
       { level: 'error', event: 'listening_cue_failed', fields: { message: 'the log broke' } },
     ]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
   });
 
   it.each([
