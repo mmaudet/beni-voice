@@ -909,6 +909,72 @@ export function hasWholePhrase(text: string, phrase: string): boolean {
   });
 }
 
+/** The words of a text of three letters or more, lowercase and without accents. */
+export function normalizeWords(text: string): string[] {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 3);
+}
+
+/**
+ * The words that tell a kind of sender or of mail, not which sender: an automated address such as
+ * noreply@ or notifications@ holds nothing else, and an answer says them whoever sent the mail, as
+ * in "dont plusieurs notifications". None of them names a sender. The list only has to keep the
+ * plain sum-ups of the unread mail from passing, so it is not complete.
+ */
+const KIND_OF_SENDER_WORDS: ReadonlySet<string> = new Set([
+  'noreply',
+  'reply',
+  'donotreply',
+  'notification',
+  'notifications',
+  'notify',
+  'newsletter',
+  'newsletters',
+  'news',
+  'info',
+  'infos',
+  'contact',
+  'hello',
+  'bonjour',
+  'support',
+  'service',
+  'services',
+  'team',
+  'equipe',
+  'admin',
+  'mail',
+  'mails',
+  'bot',
+]);
+
+function computeNamingWords(text: string): string[] {
+  return normalizeWords(text).filter((word) => !KIND_OF_SENDER_WORDS.has(word));
+}
+
+/**
+ * The words by which an answer may name the sender of a mail: those of the name the sender signs
+ * with, or, when that holds none that names it, those of its address before the @. A sender that
+ * has a name is not named by its address, as the address of an automated sender is the same few
+ * words from one service to the next.
+ */
+export function computeMailSenderWords(name: string, address: string): string[] {
+  const words = computeNamingWords(name);
+  return words.length > 0 ? words : computeNamingWords(address.split('@')[0] ?? '');
+}
+
+/**
+ * Whether the answer says one of the words as a whole word, whatever its case and accents: "news"
+ * is not said in "newsletters".
+ */
+export function hasSaidWord(answer: string, words: readonly string[]): boolean {
+  const said = new Set(normalizeWords(answer));
+  return words.some((word) => said.has(word));
+}
+
 export async function findFreePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => {
