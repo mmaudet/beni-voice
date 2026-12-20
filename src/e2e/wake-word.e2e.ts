@@ -1,4 +1,5 @@
 import { readdirSync, rmSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { makeFfplaySpeaker } from '../adapters/ffplay-speaker.ts';
@@ -9,6 +10,7 @@ import { computeWavAudioMs } from '../audio/wav.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
+import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { TurnEvent, VoiceDetector, WakeWordDetector } from '../conversation/ports.ts';
 import {
   BENI_NAME,
@@ -53,6 +55,12 @@ interface Case {
   /** What Beni must hear of the question: all of them, the question's first word among them. */
   readonly keyWords: readonly string[];
   readonly aside: Aside;
+  /**
+   * Whether Beni has its listening cue on. A question said in one breath with the phrase must be
+   * heard with no cue, which Beni then renders at startup all the same. The pause of the others, as
+   * long as the wait before the cue, is run with no cue, where a wake-up begins the question at once.
+   */
+  readonly listeningCue: boolean;
 }
 
 const FRENCH_ASIDE: Aside = { text: 'Quel temps fait-il à Paris ?', keyWords: ['temps', 'paris'] };
@@ -73,6 +81,7 @@ const CASES: readonly Case[] = [
     how: 'after a pause',
     keyWords: ['agenda', 'aujourd'],
     aside: FRENCH_ASIDE,
+    listeningCue: false,
   },
   {
     language: 'en',
@@ -81,6 +90,7 @@ const CASES: readonly Case[] = [
     how: 'after a pause',
     keyWords: ['calendar', 'today'],
     aside: ENGLISH_ASIDE,
+    listeningCue: false,
   },
   {
     language: 'fr',
@@ -89,6 +99,7 @@ const CASES: readonly Case[] = [
     how: 'in the same breath',
     keyWords: ['quel', 'temps', 'paris'],
     aside: FRENCH_OTHER_ASIDE,
+    listeningCue: true,
   },
   {
     language: 'en',
@@ -97,6 +108,7 @@ const CASES: readonly Case[] = [
     how: 'in the same breath',
     keyWords: ['what', 'calendar', 'today'],
     aside: ENGLISH_ASIDE,
+    listeningCue: true,
   },
 ];
 
@@ -130,7 +142,7 @@ beforeAll(async () => {
 
 describe.each(CASES)(
   'a "$phrase", then "$question" $how, in a $language session, through every real adapter but the microphone',
-  ({ language, phrase, question, how, keyWords, aside }) => {
+  ({ language, phrase, question, how, keyWords, aside, listeningCue }) => {
     it('is answered without a key press, from what is said after the phrase only', async ({
       skip,
     }) => {
@@ -207,8 +219,12 @@ describe.each(CASES)(
             },
             logger: logs.logger,
           },
-          makeConversationSettings(config, language),
+          // The brain reads no source, so the startup renders no phrase of one, only the cue.
+          makeConversationSettings({ ...config, listeningCue }, language, []),
         );
+        if (listeningCue) {
+          await conversation.renderAcknowledgements();
+        }
 
         // The talk key is never pressed: the phrase wakes Beni, and the silence ends the question.
         await conversation.start();
@@ -261,11 +277,222 @@ describe.each(CASES)(
         expect(records).toContainEqual(
           expect.objectContaining({ event: 'question_ended', how: 'silence' }),
         );
+        // With the cue on, a question that follows the phrase at once is heard with no cue: the one
+        // playback is the answer's, and the log says that the cue was skipped.
+        const cues = records.filter(({ event }) => event === 'listening_cue');
+        expect(cues).toEqual(
+          listeningCue ? [expect.objectContaining({ level: 'info', outcome: 'skipped' })] : [],
+        );
         for (const word of [...keyWords, ...aside.keyWords]) {
           expect(hasWholePhrase(logs.text.toLowerCase(), word), `"${word}" in the logs`).toBe(
             false,
           );
         }
+        expect(readdirSync(tempDir)).toEqual([]);
+        // Beni waits for the phrase again, in the microphone that stays open until the quit.
+        expect(microphone.isOpen, 'Beni let the microphone go after the turn').toBe(true);
+        await conversation.shutdown();
+        expect(microphone.isOpen, 'the quit left the microphone open').toBe(false);
+      } finally {
+        await conversation?.shutdown();
+        session.abort();
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+  },
+);
+
+interface CueCase {
+  readonly language: SessionLanguage;
+  /** What wakes Beni, said in the voice of the session's language. */
+  readonly phrase: string;
+  readonly question: string;
+  /** What Beni must hear of the question: all of them. */
+  readonly keyWords: readonly string[];
+  /** The words of the cue, which Beni must not hear: it is its own voice. */
+  readonly cueWords: RegExp;
+}
+
+const CUE_CASES: readonly CueCase[] = [
+  {
+    language: 'fr',
+    phrase: 'Hé Beni',
+    question: "Qu'est-ce que j'ai à l'agenda aujourd'hui ?",
+    keyWords: ['agenda', 'aujourd'],
+    cueWords: /[eé]coute/i,
+  },
+  {
+    language: 'en',
+    phrase: 'Hey, Beni',
+    question: 'What is on my calendar today?',
+    keyWords: ['calendar', 'today'],
+    cueWords: /listening/i,
+  },
+];
+
+/**
+ * The silence after the phrase that has Beni say its cue: it outlasts the 0.6 s that Beni listens
+ * for speech after the phrase, which count the frames of the recording, so the replayed microphone,
+ * which hands them out ten times as fast, needs no more.
+ */
+const PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS = 1_200;
+
+/** How long Beni may take to hear the phrase, wait 0.6 s for speech and say its cue. */
+const CUE_LIMIT_MS = 20_000;
+
+/**
+ * How long after the end of the cue the test says the question: the 0.5 s after which the recording
+ * begins, and a margin for a Mac whose load delays its timers.
+ */
+const CUE_MARGIN_MS = 500;
+const CUE_SLACK_MS = 700;
+
+describe.each(CUE_CASES)(
+  'a "$phrase", a pause, then "$question", in a $language session, with the listening cue, through every real adapter but the microphone',
+  ({ language, phrase, question, keyWords, cueWords }) => {
+    it('is answered after the cue, which is Beni saying that it listens, and which is not in what it heard', async ({
+      skip,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      const session = new AbortController();
+      const tempDir = makeTestTempDir();
+      let conversation: Conversation | null = null;
+      try {
+        const voice = makeSayVoice({
+          voices: config.voices.say,
+          tempDir,
+          signal: session.signal,
+        });
+        const saidPhrase = await fetchSaidQuestion(voice, phrase, language);
+        const saidQuestion = await fetchSaidQuestion(voice, question, language);
+        // What the microphone hears of the cue as Beni says it: the room carries Beni's own voice back.
+        const echoOfTheCue = await fetchSaidQuestion(
+          voice,
+          SPOKEN_MESSAGES[language].listeningCue,
+          language,
+        );
+        const microphone = makeReplayMicrophone([
+          makeSilentWav(LEAD_IN_MS),
+          saidPhrase,
+          makeSilentWav(PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS),
+        ]);
+        const questionAudioMs = computeWavAudioMs(saidQuestion);
+        const speaker = makeFfplaySpeaker({ signal: session.signal });
+        const transcriber = makeTranscriptionClient({
+          url: config.transcriptionUrl,
+          signal: session.signal,
+        });
+        const transcribedMs: number[] = [];
+        let playbacks = 0;
+        const shown: TurnEvent[] = [];
+        const logs = makeCapturedLogs();
+        conversation = new Conversation(
+          {
+            clock: SYSTEM_CLOCK,
+            recorder: microphone,
+            voiceDetector,
+            wakeWord,
+            transcriber: {
+              keepWarm: () => transcriber.keepWarm(),
+              transcribe: (wav, sessionLanguage) => {
+                transcribedMs.push(computeWavAudioMs(wav));
+                return transcriber.transcribe(wav, sessionLanguage);
+              },
+            },
+            brain: ECHO_BRAIN,
+            voices: [voice],
+            output: {
+              kind: 'mac',
+              speaker: {
+                start: () => {
+                  playbacks += 1;
+                  // The first playback is the cue, whose echo reaches the microphone as it plays.
+                  if (playbacks === 1) {
+                    microphone.say(echoOfTheCue);
+                  }
+                  return speaker.start();
+                },
+              },
+            },
+            display: {
+              show: (event) => {
+                shown.push(event);
+              },
+            },
+            logger: logs.logger,
+          },
+          // The brain reads no source, so the startup renders no phrase of one, only the cue.
+          makeConversationSettings({ ...config, listeningCue: true }, language, []),
+        );
+        await conversation.renderAcknowledgements();
+
+        // Nobody says anything after the phrase: Beni says its cue, and listens after it.
+        await conversation.start();
+        await vi.waitFor(
+          () => {
+            expect(logs.text, 'the cue was not said').toContain('"outcome":"said"');
+          },
+          { timeout: CUE_LIMIT_MS, interval: 100 },
+        );
+        await sleep(CUE_MARGIN_MS + CUE_SLACK_MS);
+        microphone.say(
+          joinWavs([saidQuestion, makeSilentWav(config.question.silenceMs + MARGIN_OF_SILENCE_MS)]),
+        );
+        await vi.waitFor(
+          () => {
+            expect(
+              phasesOf(shown),
+              'the question after the cue did not end, or the cue woke nothing',
+            ).toContain('transcribing');
+          },
+          { timeout: TURN_START_LIMIT_MS, interval: 100 },
+        );
+        await conversation.waitUntilTheTurnEnds();
+
+        expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
+        // The cue is no phase of its own: Beni listens from the phrase to the end of the question.
+        expect(phasesOf(shown), `what was shown: ${JSON.stringify(shown)}`).toEqual([
+          'opening',
+          'waiting',
+          'listening',
+          'transcribing',
+          'thinking',
+          'speaking',
+          'waiting',
+        ]);
+        const heard = textsOf(shown, 'heard').join(' ');
+        for (const word of keyWords) {
+          expect(heard.toLowerCase(), `the question's "${word}"`).toContain(word);
+        }
+        // Nothing of the cue, which the microphone heard as Beni said it, is in what Beni heard.
+        expect(heard).not.toMatch(cueWords);
+        expect(heard).not.toMatch(BENI_NAME);
+        expect(heard).not.toMatch(PRIMER_WORD);
+        expect(textsOf(shown, 'answer')).toEqual([heard]);
+        // The cue, then the answer.
+        expect(playbacks).toBe(2);
+        // The audio that went to the transcription service holds the question and its silence, and
+        // nothing of the cue or of the 0.5 s after it, which the microphone heard as silence.
+        expect(transcribedMs).toHaveLength(1);
+        expect(transcribedMs[0]).toBeLessThanOrEqual(
+          questionAudioMs + config.question.silenceMs + MARGIN_OF_SILENCE_MS,
+        );
+        const records = parseLogRecords(logs.text);
+        const cues = records.filter(({ event }) => event === 'listening_cue');
+        expect(cues).toEqual([expect.objectContaining({ level: 'info', outcome: 'said' })]);
+        expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(1);
+        expect(records).toContainEqual(
+          expect.objectContaining({ event: 'question_ended', how: 'silence' }),
+        );
+        for (const word of keyWords) {
+          expect(hasWholePhrase(logs.text.toLowerCase(), word), `"${word}" in the logs`).toBe(
+            false,
+          );
+        }
+        // The log tells that the cue was said, never what it said.
+        expect(logs.text).not.toContain(SPOKEN_MESSAGES[language].listeningCue);
         expect(readdirSync(tempDir)).toEqual([]);
         // Beni waits for the phrase again, in the microphone that stays open until the quit.
         expect(microphone.isOpen, 'Beni let the microphone go after the turn').toBe(true);

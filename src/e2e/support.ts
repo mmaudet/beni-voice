@@ -87,7 +87,10 @@ const QUESTION_SILENCE_MS = '5000';
  * BENI_SOURCES say: these tests read Twake, and neither ask MET Norway for the weather nor need the
  * web's key, which have tests of their own. Follow-ups are off, whatever the config file and
  * BENI_FOLLOW_UPS say, so that Beni waits for its wake word after each answer, as the phases that
- * the tests expect do: the test of follow-ups turns them on in its own settings.
+ * the tests expect do: the test of follow-ups turns them on in its own settings. The listening cue
+ * is off too, whatever the config file and BENI_LISTENING_CUE say, so that a wake-up begins the
+ * question at once, as the tests that wake Beni expect, with a pause after the phrase that is about
+ * as long as the wait before the cue: the tests of the cue turn it on in their own settings.
  */
 function makeTestServiceEnv(): NodeJS.ProcessEnv {
   return {
@@ -96,6 +99,7 @@ function makeTestServiceEnv(): NodeJS.ProcessEnv {
     BENI_PHONON_VOICE_FR: undefined,
     BENI_SOURCES: TWAKE_SOURCE_NAMES.join(','),
     BENI_FOLLOW_UPS: 'off',
+    BENI_LISTENING_CUE: 'off',
   };
 }
 
