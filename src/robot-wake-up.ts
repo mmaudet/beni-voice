@@ -2,12 +2,13 @@ import type { Logger, OutputTarget } from './conversation/ports.ts';
 import type { StartupWarning } from './startup.ts';
 
 // The robot's own offline voice wake-up, which beni-voice pauses while it drives the robot (#159).
-// Next to the real robot, with the intercom started, Beni's held colors flickered while someone
-// spoke with it on, and the blue and the amber stayed steady with it paused.
+// The robot is called Beni too, and its own assistant may answer to the same phrase as Beni: next
+// to the real robot, on 2026-12-20, it changed its posture by itself once with the wake-up on, and
+// did not move once it was paused. The pause does not change how the robot's eyes look.
 
 /**
  * Pauses the robot's own voice wake-up, with the robot's output. A refusal is no reason to stop:
- * the startup warns of it, and goes on with eyes that may flicker.
+ * the startup warns of it, and goes on with the robot's own assistant awake.
  */
 export async function pauseTheRobotsOwnWakeUp(output: OutputTarget): Promise<StartupWarning[]> {
   if (output.kind !== 'robot') {
@@ -20,8 +21,8 @@ export async function pauseTheRobotsOwnWakeUp(output: OutputTarget): Promise<Sta
   return [
     {
       line:
-        `The robot's own voice wake-up could not be paused (${paused.error}): the robot's eyes ` +
-        'may flicker while someone speaks to it.',
+        `The robot's own voice wake-up could not be paused (${paused.error}): the robot's own ` +
+        "assistant may answer to Beni's wake phrase too.",
       event: 'robot_wake_up_not_paused',
       fields: { message: paused.error },
     },

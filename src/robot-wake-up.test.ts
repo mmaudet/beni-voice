@@ -91,7 +91,7 @@ describe("the robot's own voice wake-up, paused at startup", () => {
       {
         line:
           "The robot's own voice wake-up could not be paused (robot not connected): the robot's " +
-          'eyes may flicker while someone speaks to it.',
+          "own assistant may answer to Beni's wake phrase too.",
         event: 'robot_wake_up_not_paused',
         fields: { message: 'robot not connected' },
       },

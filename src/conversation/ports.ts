@@ -462,9 +462,8 @@ export interface RobotBody {
    */
   prepare(): Promise<BodyCommandResult>;
   /**
-   * Pauses the robot's own offline voice wake-up while beni-voice drives the robot. Next to the real
-   * robot, with it on, Beni's held colors flickered while someone spoke, and the blue and the amber
-   * stayed steady with it paused (#159).
+   * Pauses the robot's own offline voice wake-up while beni-voice drives the robot, as the robot's
+   * own assistant may answer to the same phrase as Beni (#159).
    */
   pauseOwnWakeUp(): Promise<BodyCommandResult>;
   /** Resumes the robot's own voice wake-up, as beni-voice lets the robot go. */
