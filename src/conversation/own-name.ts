@@ -46,9 +46,11 @@ export function isNameSaid(text: string): boolean {
  * Beni listens through it, every utterance covers the microphone, as the window is told when it is
  * made.
  *
- * The acknowledgements are fixed, and none names Beni (the sources' tests pin it), so on the Mac
- * only the answers are given to this window. On the robot, whose body is asked to say a text
- * whichever it is, the window is given what the body is asked to say.
+ * The acknowledgements and the listening cue are fixed, and none names Beni (the tests of the
+ * sources and of the messages pin it), so on the Mac only the answers are given to this window. On
+ * the robot, whose body is asked to say a text whichever it is, the window is given what the body
+ * is asked to say, the answers and the acknowledgements. The cue is given to no window: nothing
+ * listens for the wake word while Beni says it, or in the margin that follows it.
  */
 export class OwnNameWindow {
   /**

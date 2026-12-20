@@ -939,14 +939,11 @@ export class Conversation {
    * the next question that the wake word began while the turn it stopped ends. While Beni's own
    * voice may be saying its name, and for a moment after, the wake word detector is given nothing,
    * which keeps the name from stopping Beni: the question, and what follows the wake word, are
-   * heard all the same, as the presenter may speak at any time.
+   * heard all the same, as the presenter may speak at any time. While Beni says its listening cue,
+   * and in the margin after it, no question is asked and nothing listens for the wake word, so the
+   * frames go to nothing: they would hold Beni's own voice.
    */
   #hearTheOpenMicrophone(frame: AudioFrame): void {
-    // While Beni says the cue, and in the margin after it, no question is recorded: the frames
-    // would hold Beni's own voice, and the presenter's words over it are lost.
-    if (this.#cue !== null) {
-      return;
-    }
     const questionAudio = this.#questionAudio;
     if (questionAudio !== null) {
       questionAudio.frames.push(frame);

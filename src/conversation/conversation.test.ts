@@ -8362,6 +8362,37 @@ describe('the listening cue: after "Hé Beni"', () => {
     expect(beni.clock.callsToCome).toBe(0);
   });
 
+  it('leaves the question that follows it a question of the open microphone: its answer opens the window of a follow-up', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      followUps: true,
+      questions: ['Quelle heure est-il ?'],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeni(beni);
+    beni.hear(...silence(FRAMES_BEFORE_THE_CUE));
+    await settle();
+    beni.clock.advance(CUE_MARGIN_MS);
+
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await settleUntilAnswered(beni, 1);
+    await passTheMargin(beni);
+
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'following-up',
+    ]);
+    expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
+    expect(beni.microphone).toEqual(['start']);
+  });
+
   it('counts the 5 s without speech from the start of the recording, not from the wake-up or the cue', async () => {
     const saying = Promise.withResolvers<undefined>();
     const beni = setUp({ wakeWord: {}, listeningCue: true, playbacks: [{ gate: saying.promise }] });
@@ -8550,6 +8581,28 @@ describe('the listening cue: after "Hé Beni" stopped an answer', () => {
       ...END_OF_QUESTION_SAMPLES,
     ]);
     expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('counts the silence that came while the turn ended in the 0.6 s: the cue is said as the turn has ended', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Raconte-moi une histoire.'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+
+    // The phrase and 0.6 s of silence come as one, before the turn that the phrase stopped has ended.
+    beni.hear(PHRASE_END, ...silence(FRAMES_BEFORE_THE_CUE));
+    await settle();
+
+    expect(beni.played).toEqual(['Raconte-moi une histoire.', LISTENING_CUES.fr]);
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+      { outcome: 'said' },
+    ]);
   });
 
   it('is not said when the question follows the phrase in the same breath: it keeps the frames that came after the phrase', async () => {
@@ -8940,6 +8993,43 @@ describe('the listening cue: when the presenter acts as it is said', () => {
     expect(logsOf(beni, 'listening_cue')).toEqual([]);
     expect(problemsOf(beni)).toEqual([]);
     expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('is not cut short by Enter in the margin that follows it, where there is no question to end: the recording begins as the margin ends', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true, questions: ['Quelle heure est-il ?'] });
+    await beginTheCue(beni);
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(12));
+    beni.clock.advance(CUE_MARGIN_MS - 1);
+    await settle();
+    const justBeforeTheEnd = { questions: beni.detected.questions, phase: phasesOf(beni).at(-1) };
+    beni.clock.advance(1);
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(justBeforeTheEnd).toEqual({ questions: 1, phase: 'listening' });
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+  });
+
+  it('is dropped when the microphone is lost in the margin that follows it: no recording begins', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true });
+    await beginTheCue(beni);
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    beni.clock.advance(CUE_MARGIN_MS);
+    await settle();
+
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'recording', message: 'the capture stopped: ffmpeg exited' },
+    ]);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(beni.detected.questions).toBe(1);
     expect(beni.clock.callsToCome).toBe(0);
   });
 
