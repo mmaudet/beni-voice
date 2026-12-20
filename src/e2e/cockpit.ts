@@ -25,6 +25,8 @@ export interface Cockpit {
   readLog(): string;
   /** What the simulated robot's eyes show. */
   fetchEyes(): Promise<unknown>;
+  /** How many frames of the eyes it has sent to the robot so far, a held color's included. */
+  fetchEyeFramesSent(): Promise<number>;
   /** How many frames of audio it has sent to the robot so far. */
   fetchFramesSent(): Promise<number>;
   /**
@@ -73,6 +75,14 @@ export async function startCockpit({ simulator = true }: CockpitOptions = {}): P
     fetchEyes: async () => {
       const eyes = await fetchJson(`${url}/api/eyes`);
       return isRecord(eyes) ? eyes.status : null;
+    },
+    fetchEyeFramesSent: async () => {
+      const eyes = await fetchJson(`${url}/api/eyes`);
+      const status = isRecord(eyes) ? eyes.status : null;
+      if (!isRecord(status) || typeof status.frames_sent !== 'number') {
+        throw new Error(`nebi-cockpit's eyes status has no frames_sent: ${JSON.stringify(eyes)}`);
+      }
+      return status.frames_sent;
     },
     fetchFramesSent: async () => {
       const status = await fetchJson(`${url}/api/audio/intercom`);

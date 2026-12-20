@@ -82,16 +82,23 @@ const INTERCOM_UPGRADE: ExpectedRequest = { route: 'GET /ws/intercom', body: nul
 
 /**
  * What nebi-cockpit is sent to show each state of the LEDs: the colors that nebi-body.ts gives
- * them, which the cockpit holds until it is told to release them (hold_sec is null), off, and the
- * hand-back of the LEDs to the robot's own animations.
+ * them, which the cockpit holds until it is told to release them (hold_sec is null) and sends the
+ * robot 25 times a second (refresh_hz), off, held at nebi's own rate, and the hand-back of the LEDs
+ * to the robot's own animations.
  */
 const LED_REQUESTS = {
   softWhite: {
     route: 'POST /api/eyes/color',
-    body: { r: 64, g: 43, b: 17, w: 45, hold_sec: null },
+    body: { r: 64, g: 43, b: 17, w: 45, hold_sec: null, refresh_hz: 25 },
   },
-  blue: { route: 'POST /api/eyes/color', body: { r: 0, g: 60, b: 255, w: 0, hold_sec: null } },
-  amber: { route: 'POST /api/eyes/color', body: { r: 255, g: 110, b: 0, w: 0, hold_sec: null } },
+  blue: {
+    route: 'POST /api/eyes/color',
+    body: { r: 0, g: 60, b: 255, w: 0, hold_sec: null, refresh_hz: 25 },
+  },
+  amber: {
+    route: 'POST /api/eyes/color',
+    body: { r: 255, g: 110, b: 0, w: 0, hold_sec: null, refresh_hz: 25 },
+  },
   off: { route: 'POST /api/eyes/color', body: { r: 0, g: 0, b: 0, w: 0, hold_sec: null } },
   released: { route: 'POST /api/eyes/release', body: {} },
 } as const satisfies Record<string, ExpectedRequest>;

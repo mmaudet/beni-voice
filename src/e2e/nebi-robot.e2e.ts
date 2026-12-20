@@ -234,7 +234,34 @@ describe("Beni's voice, through nebi-cockpit's simulated robot", () => {
   });
 });
 
+/** How long the test of a held color counts the frames that the cockpit sends the robot. */
+const HELD_COLOR_COUNT_MS = 2_000;
+
+/**
+ * The frames of a held color in that time: 50 at 25 a second, give or take 10 for a busy machine,
+ * where nebi's own rate of 5 a second gives 10.
+ */
+const HELD_COLOR_FRAMES = { least: 40, most: 60 } as const;
+
 describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
+  it('has the cockpit send a color that Beni holds about 25 times a second', async () => {
+    const session = new AbortController();
+    try {
+      const body = makeBody({ session });
+      expect(await body.lightLeds('soft-white')).toEqual({ ok: true });
+
+      const before = await cockpit.fetchEyeFramesSent();
+      await sleep(HELD_COLOR_COUNT_MS);
+      const sent = (await cockpit.fetchEyeFramesSent()) - before;
+
+      expect(sent).toBeGreaterThanOrEqual(HELD_COLOR_FRAMES.least);
+      expect(sent).toBeLessThanOrEqual(HELD_COLOR_FRAMES.most);
+      expect(await body.releaseLeds()).toEqual({ ok: true });
+    } finally {
+      session.abort();
+    }
+  });
+
   it("shows each of Beni's colors and off, then hands the LEDs back to the robot", async () => {
     const session = new AbortController();
     try {
