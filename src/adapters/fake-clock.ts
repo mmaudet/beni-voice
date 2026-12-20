@@ -30,6 +30,11 @@ export class FakeClock implements Clock {
     };
   }
 
+  /** How many calls are still to come. */
+  get callsToCome(): number {
+    return this.#calls.size;
+  }
+
   /** Moves the clock on by the given milliseconds, making each call that falls due on the way. */
   async advance(ms: number): Promise<void> {
     const end = this.#now + ms;

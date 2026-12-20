@@ -31,6 +31,7 @@ const BASE_FILE = {
   question: { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
   handsFree: 'on',
   followUps: 'on',
+  listeningCue: 'on',
   logLevel: 'warn',
 };
 
@@ -659,8 +660,87 @@ describe('the follow-ups setting', () => {
   });
 });
 
+describe('the listening cue setting', () => {
+  it('is on in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.listeningCue).toBe(true);
+  });
+
+  it('is off when the config file says "off"', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', listeningCue: 'off' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && loaded.config.listeningCue).toBe(false);
+  });
+
+  it('is overridden by the environment, whichever way', async () => {
+    const on = writeConfigFile({ ...BASE_FILE, output: 'mac', listeningCue: 'on' });
+    const off = writeConfigFile({ ...BASE_FILE, output: 'mac', listeningCue: 'off' });
+
+    const turnedOff = await fetchConfig(on, { BENI_LISTENING_CUE: 'off' });
+    const turnedOn = await fetchConfig(off, { BENI_LISTENING_CUE: 'on' });
+
+    expect(turnedOff.ok && turnedOff.config.listeningCue).toBe(false);
+    expect(turnedOn.ok && turnedOn.config.listeningCue).toBe(true);
+  });
+
+  it.each([[true], ['yes'], [1]])('rejects %j in the config file', async (value) => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', listeningCue: value });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        `"listeningCue" in beni-voice.config.json must be "on" or "off", not ${JSON.stringify(value)}`,
+      ],
+    });
+  });
+
+  it('rejects an override that is neither "on" nor "off", whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_LISTENING_CUE: 'true' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['BENI_LISTENING_CUE must be "on" or "off", not "true"'],
+    });
+  });
+
+  it('is required in the config file, as every setting is', async () => {
+    const withoutIt = Object.entries(BASE_FILE).filter(([key]) => key !== 'listeningCue');
+    const path = writeConfigFile({ ...Object.fromEntries(withoutIt), output: 'mac' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['"listeningCue" in beni-voice.config.json must be "on" or "off", not undefined'],
+    });
+  });
+
+  it('is independent of the hands-free and follow-ups settings, which the conversation checks for itself', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      handsFree: 'off',
+      followUps: 'off',
+      listeningCue: 'on',
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(
+      loaded.ok && [loaded.config.handsFree, loaded.config.followUps, loaded.config.listeningCue],
+    ).toEqual([false, false, true]);
+  });
+});
+
 describe("the conversation's settings", () => {
-  it('are the language, the history, the active sources, the question limits and the follow-ups of the config', async () => {
+  it('are the language, the history, the active sources, the question limits, the follow-ups and the listening cue of the config', async () => {
     const path = writeConfigFile({
       ...BASE_FILE,
       output: 'mac',
@@ -669,6 +749,7 @@ describe("the conversation's settings", () => {
       sources: ['mail'],
       question: { silenceMs: 600, noSpeechMs: 3000, limitMs: 20_000 },
       followUps: 'off',
+      listeningCue: 'on',
     });
 
     const loaded = await fetchConfig(path, {});
@@ -679,8 +760,22 @@ describe("the conversation's settings", () => {
       sources: ['mail'],
       question: { silenceMs: 600, noSpeechMs: 3000, limitMs: 20_000 },
       followUps: false,
+      listeningCue: true,
       listensThroughTheRobot: false,
     });
+  });
+
+  it('say no listening cue when the config turns it off', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      followUps: 'on',
+      listeningCue: 'off',
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && makeConversationSettings(loaded.config).listeningCue).toBe(false);
   });
 
   it("listen through the robot only with the robot's output and its microphone as the input", async () => {

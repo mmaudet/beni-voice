@@ -87,7 +87,10 @@ const QUESTION_SILENCE_MS = '5000';
  * BENI_SOURCES say: these tests read Twake, and neither ask MET Norway for the weather nor need the
  * web's key, which have tests of their own. Follow-ups are off, whatever the config file and
  * BENI_FOLLOW_UPS say, so that Beni waits for its wake word after each answer, as the phases that
- * the tests expect do: the test of follow-ups turns them on in its own settings.
+ * the tests expect do: the test of follow-ups turns them on in its own settings. The listening cue
+ * is off too, whatever the config file and BENI_LISTENING_CUE say, so that a wake-up begins the
+ * question at once, as the tests that wake Beni expect, with a pause after the phrase that is about
+ * as long as the wait before the cue: the tests of the cue turn it on in their own settings.
  */
 function makeTestServiceEnv(): NodeJS.ProcessEnv {
   return {
@@ -96,6 +99,7 @@ function makeTestServiceEnv(): NodeJS.ProcessEnv {
     BENI_PHONON_VOICE_FR: undefined,
     BENI_SOURCES: TWAKE_SOURCE_NAMES.join(','),
     BENI_FOLLOW_UPS: 'off',
+    BENI_LISTENING_CUE: 'off',
   };
 }
 
@@ -302,6 +306,20 @@ export const PAUSE_AFTER_PHRASE_MS = 500;
 
 /** How much silence follows a question beyond the silence that ends it, as a presenter leaves. */
 export const MARGIN_OF_SILENCE_MS = 1_000;
+
+/**
+ * The silence after the phrase that has Beni say its listening cue: it outlasts the 0.6 s that Beni
+ * listens for speech after the phrase, which count the frames of the recording, so the replayed
+ * microphone, which hands them out faster than a microphone would, needs no more.
+ */
+export const PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS = 1_200;
+
+/**
+ * How long after the end of the cue the tests say the question: the 0.5 s after which the
+ * recording begins, and a margin for a Mac whose load delays its timers.
+ */
+export const CUE_MARGIN_MS = 500;
+export const CUE_SLACK_MS = 700;
 
 /**
  * The silence that has the window of a follow-up given up: the 4 s that nobody may speak in it, and
@@ -773,6 +791,7 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
       sources: [],
       question,
       followUps: false,
+      listeningCue: false,
       listensThroughTheRobot: false,
     },
   });

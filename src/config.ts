@@ -108,6 +108,12 @@ export interface Config {
    * after each answer.
    */
   readonly followUps: boolean;
+  /**
+   * Whether Beni says a short cue, "Je t'écoute." or "I'm listening.", after "Hé Beni" when
+   * nobody goes on speaking, before it listens to the question. When it is off, a wake-up begins
+   * the question at once.
+   */
+  readonly listeningCue: boolean;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -147,7 +153,7 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_QUESTION_SILENCE_MS,
  * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_HANDS_FREE, BENI_FOLLOW_UPS,
- * BENI_OUTPUT, BENI_INPUT, BENI_COCKPIT_URL and BENI_LOG_LEVEL.
+ * BENI_LISTENING_CUE, BENI_OUTPUT, BENI_INPUT, BENI_COCKPIT_URL and BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -181,6 +187,9 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const question = parseQuestion(file, setting);
   const handsFree = parseSwitch(setting('BENI_HANDS_FREE', 'handsFree', file.handsFree));
   const followUps = parseSwitch(setting('BENI_FOLLOW_UPS', 'followUps', file.followUps));
+  const listeningCue = parseSwitch(
+    setting('BENI_LISTENING_CUE', 'listeningCue', file.listeningCue),
+  );
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
@@ -196,6 +205,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !question.ok ||
     !handsFree.ok ||
     !followUps.ok ||
+    !listeningCue.ok ||
     !output.ok ||
     !logLevel.ok
   ) {
@@ -212,6 +222,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...(question.ok ? [] : question.errors),
       ...listRejection(handsFree),
       ...listRejection(followUps),
+      ...listRejection(listeningCue),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -231,6 +242,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       question: question.value,
       handsFree: handsFree.value === 'on',
       followUps: followUps.value === 'on',
+      listeningCue: listeningCue.value === 'on',
       output: output.value,
       logLevel: logLevel.value,
     },
@@ -253,6 +265,7 @@ export function makeConversationSettings(
     sources,
     question: config.question,
     followUps: config.followUps,
+    listeningCue: config.listeningCue,
     listensThroughTheRobot: listensThroughTheRobot(config.output),
   };
 }

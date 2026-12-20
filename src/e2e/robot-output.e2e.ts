@@ -15,6 +15,7 @@ import { waitUntil } from '../adapters/wait-until.ts';
 import { INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation, type ConversationPorts } from '../conversation/conversation.ts';
+import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import { NAME_MARGIN_MS } from '../conversation/own-name.ts';
 import type { Brain, Phase, Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
 import { type Cockpit, countIntercomFrames, startCockpit } from './cockpit.ts';
@@ -24,6 +25,8 @@ import {
   BeniVoiceProcess,
   CALENDAR_READING_BRAIN,
   type CapturedLogs,
+  CUE_MARGIN_MS,
+  CUE_SLACK_MS,
   ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
@@ -40,6 +43,7 @@ import {
   occurrences,
   parseLogRecords,
   PAUSE_AFTER_PHRASE_MS,
+  PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS,
   phasesOf,
   PRIMER_WORD,
   type ReplayMicrophone,
@@ -158,6 +162,19 @@ const PHASES_OF_AN_INTERRUPTED_SESSION: readonly Phase[] = [
   'transcribing',
   'thinking',
   'speaking',
+  'listening',
+  'transcribing',
+  'thinking',
+  'speaking',
+  'waiting',
+];
+
+/** The phases of a session in which "Hé Beni" is followed by the cue, then by a question. */
+const PHASES_OF_A_QUESTION_AFTER_THE_CUE: readonly Phase[] = [
+  'opening',
+  'waiting',
+  'listening',
+  'cueing',
   'listening',
   'transcribing',
   'thinking',
@@ -590,7 +607,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
           session.microphone.say(makeSilentWav(SILENCE_THAT_ENDS_THE_WINDOW_MS));
           await waitForPhases(session.shown, [...PHASES_OF_AN_ANSWER_THEN_A_WINDOW, 'waiting']);
         },
-        { ...config, followUps: true },
+        { config: { ...config, followUps: true } },
       );
 
       expect(problemsOf(shown)).toEqual([]);
@@ -653,7 +670,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
           );
           await waitForPhases(session.shown, PHASES_OF_A_FOLLOW_UP_THAT_OPENS_ANOTHER_WINDOW);
         },
-        { ...config, followUps: true },
+        { config: { ...config, followUps: true } },
       );
 
       expect(problemsOf(shown)).toEqual([]);
@@ -699,6 +716,123 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(1);
       expect(records.filter(({ event }) => event === 'follow_up_opened')).toHaveLength(2);
       expect(logs).not.toContain('leds_failed');
+    });
+  });
+
+  // The same real models and replayed microphone, with the listening cue on: nobody presses a key,
+  // and once nobody has spoken after "Hé Beni", Beni says its cue through the robot.
+  describe('saying the listening cue', () => {
+    /** Why these tests cannot run on this machine, or null when they can. */
+    let skipReason: string | null = null;
+    let detectors: HandsFreeDetectors;
+
+    beforeAll(async () => {
+      const started = await startHandsFreeDetectors(config, 'the robot and the listening cue');
+      if (started.ok) {
+        detectors = started;
+      } else {
+        skipReason = started.skipReason;
+      }
+    });
+
+    it('says the cue after "Hé Beni" with the LEDs blue, which it does not release, then answers the question that follows', async ({
+      skip,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      clearRecordedRequests();
+
+      // The brain reads no source, so the startup renders no phrase of one, only the cue. Once the
+      // robot has said the cue, and a little more than the margin that follows has gone by, the
+      // presenter asks a question.
+      const {
+        shown,
+        logs,
+        requests,
+        rendered,
+        framesSent,
+        acted: atTheEndOfTheCue,
+      } = await runHandsFreeRobotSession(
+        detectors,
+        ECHO_BRAIN,
+        async (session) => {
+          // The robot's microphone hears the cue as the robot says it: Beni's own voice.
+          const { echoOfTheCue } = session.sounds;
+          if (echoOfTheCue === null) {
+            throw new Error('the session rendered no echo of the cue');
+          }
+          session.microphone.say(echoOfTheCue);
+          await waitForTheTalkToEnd();
+          const endOfTheCue = {
+            requests: toExpectedRequests(cockpitProxy.requests),
+            eyes: await cockpit.fetchEyes(),
+            framesSent: await session.fetchFramesSent(),
+          };
+
+          await sleep(CUE_MARGIN_MS + CUE_SLACK_MS);
+          session.microphone.say(
+            joinWavs([
+              session.sounds.question,
+              makeSilentWav(config.question.silenceMs + MARGIN_OF_SILENCE_MS),
+            ]),
+          );
+          await waitForPhases(session.shown, PHASES_OF_A_QUESTION_AFTER_THE_CUE);
+          return endOfTheCue;
+        },
+        {
+          config: { ...config, listeningCue: true, sources: [] },
+          // "Hé Beni" and nothing after it.
+          opens: ({ microphone, sounds }) => {
+            microphone.say(
+              joinWavs([sounds.wakePhrase, makeSilentWav(PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS)]),
+            );
+          },
+        },
+      );
+
+      expect(problemsOf(shown)).toEqual([]);
+      const [heard = ''] = textsOf(shown, 'heard');
+      // The robot was sent the cue whole, then the answer: the cue is not part of the question.
+      expect(rendered.map(({ text }) => text)).toEqual([SPOKEN_MESSAGES.fr.listeningCue, heard]);
+      expect(atTheEndOfTheCue.framesSent).toBeGreaterThan(0);
+      expect(atTheEndOfTheCue.framesSent).toBe(rendered[0]?.frameCount);
+      // As the cue ended, the LEDs were blue: the soft white of waiting, then the blue of the
+      // wake-up, and nothing released them to the robot's own animations.
+      expect(withoutUpgrades(atTheEndOfTheCue.requests)).toEqual(
+        ledChanges(LED_REQUESTS.softWhite, LED_REQUESTS.blue),
+      );
+      expect(atTheEndOfTheCue.eyes).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
+      // The question that follows the cue is answered as any is, and holds nothing of the cue.
+      for (const word of KEY_WORDS) {
+        expect(heard.toLowerCase(), `the question's "${word}"`).toContain(word);
+      }
+      expect(heard).not.toMatch(/[eé]coute/i);
+      expect(heard).not.toMatch(BENI_NAME);
+      expect(heard).not.toMatch(PRIMER_WORD);
+      expect(textsOf(shown, 'heard')).toHaveLength(1);
+      expect(textsOf(shown, 'answer')).toEqual([heard]);
+      // Blue again as the recording of the question begins, once the cue and its margin are over.
+      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
+        ledChanges(
+          LED_REQUESTS.softWhite,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.blue,
+          LED_REQUESTS.amber,
+          LED_REQUESTS.released,
+          LED_REQUESTS.softWhite,
+          LED_REQUESTS.off,
+        ),
+      );
+      expectTheIntercomToOpenAtMostOncePerTalk(requests, 2);
+      expect(framesSent).toBe(sumFrames(rendered));
+      const records = parseLogRecords(logs);
+      expect(records.filter(({ event }) => event === 'listening_cue')).toEqual([
+        expect.objectContaining({ level: 'info', outcome: 'said' }),
+      ]);
+      expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(1);
+      expect(logs).not.toContain('leds_failed');
+      expect(logs).not.toContain(SPOKEN_MESSAGES.fr.listeningCue);
     });
   });
 });
@@ -887,6 +1021,11 @@ interface HandsFreeSounds {
   readonly wakePhrase: Uint8Array;
   readonly question: Uint8Array;
   readonly laterQuestion: Uint8Array;
+  /**
+   * What the robot's microphone hears of the cue as the robot says it, which is Beni's own voice;
+   * null in a session whose config has no cue.
+   */
+  readonly echoOfTheCue: Uint8Array | null;
 }
 
 /** What a test of a hands-free session does once the robot speaks, and what Beni showed so far. */
@@ -894,31 +1033,56 @@ interface HandsFreeSession {
   readonly microphone: ReplayMicrophone;
   readonly sounds: HandsFreeSounds;
   readonly shown: readonly TurnEvent[];
+  /** How many frames of audio nebi-cockpit has sent to the robot since the session began. */
+  fetchFramesSent(): Promise<number>;
 }
 
-interface HandsFreeRobotRun extends RobotSessionOutcome {
+interface HandsFreeRobotRun<Acted> extends RobotSessionOutcome {
   /** What nebi-cockpit was sent since the session began, as the proxy saw it. */
   readonly requests: readonly RecordedRequest[];
+  /** What the presenter's actions came to, which the test reads as the actions ended. */
+  readonly acted: Acted;
+}
+
+interface HandsFreeRobotOptions {
+  /**
+   * The config of the session: the test config, which turns follow-ups and the cue off, unless the
+   * test gives a config of its own that turns one on. With the cue on, the startup renders it.
+   */
+  readonly config?: Config;
+  /**
+   * What the presenter says to begin with, once Beni waits for its wake word: "Hé Beni" and a first
+   * question, after a pause, unless the test says otherwise.
+   */
+  readonly opens?: (session: HandsFreeSession) => void;
 }
 
 /**
  * A session in which Beni waits for its wake word in a replayed microphone that stays open, and
  * speaks through the robot, through every real adapter but the microphone: the presenter says
  * "Hé Beni" and a first question, and once the robot talks, and has talked a moment, the test has
- * the presenter act. As in every robot session, follow-ups are off, unless the test gives a config
- * of its own that turns them on.
+ * the presenter act.
  */
-function runHandsFreeRobotSession(
+function runHandsFreeRobotSession<Acted = undefined>(
   { voiceDetector, wakeWord }: HandsFreeDetectors,
   brain: Brain,
-  presenterActs: (session: HandsFreeSession) => Promise<void>,
-  sessionConfig: Config = config,
-): Promise<HandsFreeRobotRun> {
+  presenterActs: (session: HandsFreeSession) => Promise<Acted>,
+  options: HandsFreeRobotOptions = {},
+): Promise<HandsFreeRobotRun<Acted>> {
+  const sessionConfig = options.config ?? config;
+  const opens =
+    options.opens ??
+    ((session: HandsFreeSession): void => {
+      sayToBeni(session, session.sounds.question);
+    });
   return runInARobotSession(async (robot) => {
     const sounds: HandsFreeSounds = {
       wakePhrase: await fetchSaidQuestion(robot.say, WAKE_PHRASE, 'fr'),
       question: await fetchSaidQuestion(robot.say, QUESTION, 'fr'),
       laterQuestion: await fetchSaidQuestion(robot.say, LATER_QUESTION, 'fr'),
+      echoOfTheCue: sessionConfig.listeningCue
+        ? await fetchSaidQuestion(robot.say, SPOKEN_MESSAGES.fr.listeningCue, 'fr')
+        : null,
     };
     const microphone = makeReplayMicrophone([makeSilentWav(LEAD_IN_MS)]);
     const conversation = makeRobotConversation(robot, {
@@ -928,16 +1092,24 @@ function runHandsFreeRobotSession(
       brain,
       voices: [robot.say],
     });
-    const session: HandsFreeSession = { microphone, sounds, shown: robot.shown };
+    const session: HandsFreeSession = {
+      microphone,
+      sounds,
+      shown: robot.shown,
+      fetchFramesSent: () => robot.fetchFramesSent(),
+    };
+    if (sessionConfig.listeningCue) {
+      await conversation.renderAcknowledgements();
+    }
     await conversation.start();
-    sayToBeni(session, sounds.question);
+    opens(session);
     if (!(await waitUntil(() => cockpit.fetchIsTalking(), HANDS_FREE_LIMIT_MS))) {
       throw new Error(
         `the robot did not start to talk in time; Beni went through: ${phasesOf(robot.shown).join(', ')}`,
       );
     }
     await sleep(SPEAKING_BEFORE_THE_STOP_MS);
-    await presenterActs(session);
+    const acted = await presenterActs(session);
     await conversation.shutdown();
     expect(microphone.isOpen, 'the quit left the microphone open').toBe(false);
     return {
@@ -946,6 +1118,7 @@ function runHandsFreeRobotSession(
       requests: [...cockpitProxy.requests],
       rendered: robot.rendered,
       framesSent: await robot.fetchFramesSent(),
+      acted,
     };
   }, sessionConfig);
 }

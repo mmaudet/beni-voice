@@ -168,6 +168,12 @@ interface Script {
    * wake word, are those of Beni without follow-ups.
    */
   readonly followUps?: boolean;
+  /**
+   * Whether Beni says its cue after the wake phrase when nobody goes on speaking; off by default,
+   * unlike the config's, so that the tests of the wake word, which begin the question at once, are
+   * those of Beni without the cue.
+   */
+  readonly listeningCue?: boolean;
   /** Whether Beni listens through the robot's microphone, which hears Beni's voice; off by default. */
   readonly listensThroughTheRobot?: boolean;
   /** How the scripted voice detector goes wrong; by default it hears every frame at once. */
@@ -200,6 +206,8 @@ interface Script {
   };
   /** What the display throws as it is shown a problem, as no display should. */
   readonly displayFailure?: Error;
+  /** What the logger throws as it logs the event, as no logger should; the failures are logged. */
+  readonly loggerFailure?: { readonly event: string; readonly error: Error };
   /** The voice chain, in order; by default a single voice, which speaks. */
   readonly voices?: readonly FakeVoice[];
   readonly playbackError?: string;
@@ -493,6 +501,8 @@ interface RobotScript {
   /** Each LED command waits for the promise this returns, and throws when it rejects. */
   readonly ledsGate?: () => Promise<void>;
   readonly sayError?: string;
+  /** The body answers a request to speak once this promise settles, as the robot plays the audio. */
+  readonly sayGate?: Promise<unknown>;
   /** false for a body that speaks without rendering the audio with Beni's voices. */
   readonly rendersAudio?: boolean;
   /**
@@ -772,6 +782,7 @@ function setUp(script: Script = {}): Beni {
       ) {
         return new Promise(() => undefined);
       }
+      await robot.sayGate;
       clock.advance(script.durations?.playback ?? 0);
       return { ok: true, completed: robot.cutsTheSpeechOf !== text };
     },
@@ -1039,9 +1050,15 @@ function setUp(script: Script = {}): Beni {
       },
       logger: {
         info: (event, fields = {}) => {
+          if (script.loggerFailure?.event === event) {
+            throw script.loggerFailure.error;
+          }
           beni.logs.push({ level: 'info', event, fields });
         },
         warn: (event, fields = {}) => {
+          if (script.loggerFailure?.event === event) {
+            throw script.loggerFailure.error;
+          }
           beni.logs.push({ level: 'warn', event, fields });
         },
         error: (event, fields = {}) => {
@@ -1056,6 +1073,7 @@ function setUp(script: Script = {}): Beni {
       sources: findActiveSources(servers),
       question: script.question ?? { silenceMs: 800, noSpeechMs: 5000, limitMs: 30_000 },
       followUps: script.followUps ?? false,
+      listeningCue: script.listeningCue ?? false,
       listensThroughTheRobot: script.listensThroughTheRobot ?? false,
     },
   );
@@ -8192,5 +8210,1038 @@ describe('follow-ups through the robot', () => {
     expect(logsOf(beni, 'acknowledgement_failed')).toEqual([]);
     expect(phasesOf(beni).at(-1)).toBe('following-up');
     expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
+  });
+});
+
+/** What Beni says after "Hé Beni" when nobody goes on speaking, in each session language. */
+const LISTENING_CUES = {
+  fr: "Je t'écoute.",
+  en: "I'm listening.",
+} as const satisfies Record<SessionLanguage, string>;
+
+describe('the listening cue: rendered at startup', () => {
+  it.each(['fr', 'en'] as const)(
+    'is the phrase of a %s session, rendered with the voice chain along with the phrases of the sources',
+    async (language) => {
+      const beni = setUp({ language, wakeWord: {}, listeningCue: true });
+
+      await beni.conversation.renderAcknowledgements();
+
+      expect(beni.synthesized).toContainEqual({ text: LISTENING_CUES[language], language });
+      expect(beni.synthesized).toHaveLength(SOURCE_NAMES.length + 1);
+      expect(beni.shown).toEqual([]);
+    },
+  );
+
+  it('is rendered with the first voice of the chain that can', async () => {
+    const beni = setUp({
+      sources: [],
+      wakeWord: {},
+      listeningCue: true,
+      voices: [{ name: 'phonon', unspeakable: [LISTENING_CUES.fr] }, { name: 'say' }],
+    });
+
+    await beni.conversation.renderAcknowledgements();
+
+    expect(beni.voicesAsked).toEqual(['phonon', 'say']);
+  });
+
+  it('is not rendered when the setting is off', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: false });
+
+    await beni.conversation.renderAcknowledgements();
+
+    expect(beni.synthesized.map(({ text }) => text)).not.toContain(LISTENING_CUES.fr);
+    expect(beni.synthesized).toHaveLength(SOURCE_NAMES.length);
+  });
+});
+
+/**
+ * The frames of silence after which Beni says its cue: 0.6 s, which is 18.75 frames of 32 ms, so
+ * 19 whole ones, as every limit is rounded up to whole frames.
+ */
+const FRAMES_BEFORE_THE_CUE = 19;
+
+/** How long after the end of the cue the question's recording begins. */
+const CUE_MARGIN_MS = 500;
+
+/**
+ * Has Beni say its cue: it renders the cue at startup, wakes on "Hé Beni", and 0.6 s of silence
+ * follow the phrase, so that nobody has spoken in the time that Beni waits for speech.
+ */
+async function beginTheCue(beni: Beni): Promise<void> {
+  await beni.conversation.renderAcknowledgements();
+  await wakeBeni(beni);
+  beni.hear(...silence(FRAMES_BEFORE_THE_CUE));
+  await settle();
+}
+
+describe('the listening cue: after "Hé Beni"', () => {
+  it("is said on the Mac's speaker once 0.6 s of silence follows the phrase, from the audio rendered at startup", async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true });
+    await beni.conversation.renderAcknowledgements();
+    const askedAtStartup = beni.voicesAsked.length;
+
+    await wakeBeni(beni);
+    beni.hear(...silence(FRAMES_BEFORE_THE_CUE - 1));
+    await settle();
+    const justBeforeTheCue = [...beni.played];
+    beni.hear(SILENCE);
+    await settle();
+
+    expect(justBeforeTheCue).toEqual([]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr]);
+    expect(beni.voicesAsked).toHaveLength(askedAtStartup);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('is said in English in an English session', async () => {
+    const beni = setUp({ language: 'en', wakeWord: {}, listeningCue: true });
+
+    await beginTheCue(beni);
+
+    expect(beni.played).toEqual([LISTENING_CUES.en]);
+  });
+
+  it('is logged as said, once it has been said to its end, with nothing of the question', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      playbacks: [{ gate: playing.promise }],
+    });
+
+    await beginTheCue(beni);
+    const whileItIsSaid = logsOf(beni, 'listening_cue');
+    playing.resolve(undefined);
+    await settle();
+
+    expect(whileItIsSaid).toEqual([]);
+    expect(logsOf(beni, 'listening_cue')).toEqual([
+      { level: 'info', event: 'listening_cue', fields: { outcome: 'said' } },
+    ]);
+  });
+
+  it('records no frame while it says the cue, nor in the 0.5 s after its end, and then begins the question', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
+      playbacks: [{ gate: saying.promise }],
+    });
+    await beginTheCue(beni);
+    const heardUntilTheCue = [...beni.detected.frames];
+
+    // What the presenter says over the cue goes to no question, whose recording is not begun.
+    beni.hear(makeFrame(11), SPEECH);
+    await settle();
+    const heardOverTheCue = [...beni.detected.frames];
+    saying.resolve(undefined);
+    await settle();
+    // Nor does what comes in the margin that follows the end of the cue.
+    beni.hear(makeFrame(12));
+    beni.clock.advance(CUE_MARGIN_MS - 1);
+    beni.hear(makeFrame(13));
+    await settle();
+    const heardInTheMargin = [...beni.detected.frames];
+    beni.clock.advance(1);
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(heardUntilTheCue).toEqual(silence(FRAMES_BEFORE_THE_CUE).map(() => 0));
+    expect(heardOverTheCue).toEqual(heardUntilTheCue);
+    expect(heardInTheMargin).toEqual(heardUntilTheCue);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.detected.frames).toEqual([...heardUntilTheCue, 21, ...END_OF_QUESTION_SAMPLES]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+    expect(beni.microphone).toEqual(['start']);
+    // The cue has a phase of its own, from the end of the wait for speech to the recording.
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'cueing',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'waiting',
+    ]);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('leaves the question that follows it a question of the open microphone: its answer opens the window of a follow-up', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      followUps: true,
+      questions: ['Quelle heure est-il ?'],
+    });
+    await beginTheCue(beni);
+    beni.clock.advance(CUE_MARGIN_MS);
+
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await settleUntilAnswered(beni, 1);
+    await passTheMargin(beni);
+
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'cueing',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'following-up',
+    ]);
+    expect(logsOf(beni, 'follow_up_opened')).toHaveLength(1);
+    expect(beni.microphone).toEqual(['start']);
+  });
+
+  it('counts the 5 s without speech from the start of the recording, not from the wake-up or the cue', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, listeningCue: true, playbacks: [{ gate: saying.promise }] });
+    await beginTheCue(beni);
+    // The silence that the microphone hands out as the cue is said is no part of the 5 s.
+    beni.hear(...silence(100));
+    beni.clock.advance(1000);
+    saying.resolve(undefined);
+    await settle();
+    beni.clock.advance(CUE_MARGIN_MS);
+
+    beni.hear(...silence(156));
+    await settle();
+    const justBeforeTheEnd = phasesOf(beni).at(-1);
+    beni.clock.advance(5000);
+    beni.hear(SILENCE);
+    await settle();
+
+    expect(justBeforeTheEnd).toBe('listening');
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'cueing',
+      'listening',
+      'waiting',
+    ]);
+    expect(logsOf(beni, 'question_ended')).toEqual([
+      { level: 'info', event: 'question_ended', fields: { how: 'no-speech', listeningMs: 5000 } },
+    ]);
+    expect(beni.transcribed).toEqual([]);
+    expect(beni.microphone).toEqual(['start']);
+  });
+
+  it.each([0, FRAMES_BEFORE_THE_CUE - 1])(
+    'says nothing when speech comes after %d frames of silence, within 0.6 s: the question keeps those frames',
+    async (silentFrames) => {
+      const beni = setUp({
+        wakeWord: {},
+        listeningCue: true,
+        questions: ['Quelle heure est-il ?'],
+      });
+      await beni.conversation.renderAcknowledgements();
+      await wakeBeni(beni);
+
+      beni.hear(...silence(silentFrames), SPEECH, ...END_OF_QUESTION);
+      await settle();
+      await beni.conversation.waitUntilTheTurnEnds();
+
+      expect(beni.played).toEqual(['Quelle heure est-il ?']);
+      expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+        [...silence(silentFrames).map(() => 0), 1000, ...END_OF_QUESTION_SAMPLES],
+      ]);
+      expect(logsOf(beni, 'listening_cue')).toEqual([
+        { level: 'info', event: 'listening_cue', fields: { outcome: 'skipped' } },
+      ]);
+      expect(beni.clock.callsToCome).toBe(0);
+    },
+  );
+});
+
+describe('the listening cue: through the robot', () => {
+  it("is said by the robot's body, with its LEDs blue from the wake-up through the cue: nothing is released", async () => {
+    const beni = setUp({ output: 'robot', wakeWord: {}, listeningCue: true });
+
+    await beginTheCue(beni);
+
+    expect(beni.timeline).toEqual([
+      'phase opening',
+      'phase waiting',
+      'lightLeds soft-white',
+      'phase listening',
+      'lightLeds blue',
+      'phase cueing',
+      'say',
+    ]);
+    expect(beni.said).toEqual([LISTENING_CUES.fr]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr]);
+    expect(logsOf(beni, 'listening_cue')).toEqual([
+      { level: 'info', event: 'listening_cue', fields: { outcome: 'said' } },
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it("keeps the LEDs blue through the cue and the question, which lights them blue again as the recording begins, then amber and released as an answer's own steps have them", async () => {
+    const beni = setUp({ output: 'robot', wakeWord: {}, listeningCue: true });
+    await beginTheCue(beni);
+
+    beni.clock.advance(CUE_MARGIN_MS);
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    expect(beni.timeline).toEqual([
+      'phase opening',
+      'phase waiting',
+      'lightLeds soft-white',
+      'phase listening',
+      'lightLeds blue',
+      'phase cueing',
+      'say',
+      'phase listening',
+      'lightLeds blue',
+      'phase transcribing',
+      'lightLeds amber',
+      'phase thinking',
+      'phase speaking',
+      'releaseLeds',
+      'say',
+      'phase waiting',
+      'lightLeds soft-white',
+    ]);
+    expect(beni.said).toEqual([LISTENING_CUES.fr, 'Bonjour Beni']);
+  });
+
+  it("begins the question 0.5 s after the end of the robot's speech, as the body tells it, not after its start", async () => {
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
+      durations: { playback: 3 * CUE_MARGIN_MS },
+    });
+    await beginTheCue(beni);
+
+    // The body has answered: the speech lasted 1.5 s of the clock. The margin follows its end.
+    beni.hear(makeFrame(12));
+    beni.clock.advance(CUE_MARGIN_MS - 1);
+    beni.hear(makeFrame(13));
+    await settle();
+    const justBeforeTheEnd = beni.detected.questions;
+    beni.clock.advance(1);
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(justBeforeTheEnd).toBe(1);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.said).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+  });
+});
+
+describe('the listening cue: after "Hé Beni" stopped an answer', () => {
+  it("is said on the Mac's speaker once 0.6 s of silence follows the phrase, and the question goes on after it", async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
+      chatReplies: [
+        { ok: true, text: 'Il était une fois un robot.' },
+        { ok: true, text: 'Il parla.' },
+      ],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(PHRASE_END);
+    await settle();
+    const rightAfterThePhrase = [...beni.played];
+    beni.hear(...silence(FRAMES_BEFORE_THE_CUE - 1));
+    await settle();
+    const justBeforeTheCue = [...beni.played];
+    beni.hear(SILENCE);
+    await settle();
+    beni.clock.advance(CUE_MARGIN_MS);
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(rightAfterThePhrase).toEqual(['Il était une fois un robot.']);
+    expect(justBeforeTheCue).toEqual(['Il était une fois un robot.']);
+    expect(beni.played).toEqual(['Il était une fois un robot.', LISTENING_CUES.fr, 'Il parla.']);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+      { outcome: 'said' },
+    ]);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav)).at(-1)).toEqual([
+      1000,
+      ...END_OF_QUESTION_SAMPLES,
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('counts the silence that came while the turn ended in the 0.6 s: the cue is said as the turn has ended', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Raconte-moi une histoire.'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+
+    // The phrase and 0.6 s of silence come as one, before the turn that the phrase stopped has ended.
+    beni.hear(PHRASE_END, ...silence(FRAMES_BEFORE_THE_CUE));
+    await settle();
+
+    expect(beni.played).toEqual(['Raconte-moi une histoire.', LISTENING_CUES.fr]);
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+      { outcome: 'said' },
+    ]);
+  });
+
+  it('is not said when the question follows the phrase in the same breath: it keeps the frames that came after the phrase', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(makeFrame(11), PHRASE, PHRASE_END, makeFrame(51), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Raconte-moi une histoire.', 'Et ensuite ?']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav)).at(-1)).toEqual([
+      51,
+      ...END_OF_QUESTION_SAMPLES,
+    ]);
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+      { outcome: 'skipped' },
+    ]);
+  });
+
+  it("is said through the robot once the body has cancelled the robot's speech, with the LEDs blue", async () => {
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Raconte-moi une histoire.'],
+      chatReplies: [{ ok: true, text: 'Il était une fois un robot.' }],
+      robot: { hearsTheWakePhraseWhileSaying: 'Il était une fois un robot.' },
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    beni.hear(...silence(FRAMES_BEFORE_THE_CUE));
+    await settle();
+
+    expect(speakingTimelineOf(beni)).toEqual([
+      'phase speaking',
+      'releaseLeds',
+      'say',
+      'cancelSpeech',
+      'speech cancelled',
+      'phase listening',
+      'lightLeds blue',
+      'phase cueing',
+      'say',
+    ]);
+    expect(beni.said).toEqual(['Il était une fois un robot.', LISTENING_CUES.fr]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+});
+
+describe('the listening cue: where there is none', () => {
+  /** Silence that would have Beni say the cue after "Hé Beni", and then some. */
+  const LONG_SILENCE = silence(2 * FRAMES_BEFORE_THE_CUE);
+
+  it('is not said when Enter begins the question while Beni waits', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true });
+    await beni.conversation.renderAcknowledgements();
+    await beni.conversation.start();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...LONG_SILENCE);
+    await settle();
+
+    expect(beni.played).toEqual([]);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+    expect(logsOf(beni, 'listening_cue')).toEqual([]);
+  });
+
+  it('is not said when Enter begins the question in the margin that follows an answer', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true, followUps: true });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+    const saidSoFar = [...beni.played];
+
+    await beni.conversation.pushToTalk();
+    beni.hear(...LONG_SILENCE);
+    await settle();
+
+    expect(beni.played).toEqual(saidSoFar);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+    ]);
+  });
+
+  it('is not said in the window of a follow-up, where nobody has spoken, nor when Enter begins the question there', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true, followUps: true });
+    await beni.conversation.renderAcknowledgements();
+    await openAWindow(beni);
+    const saidSoFar = [...beni.played];
+
+    beni.hear(...LONG_SILENCE);
+    await settle();
+    const inTheWindow = { played: [...beni.played], phase: phasesOf(beni).at(-1) };
+    await beni.conversation.pushToTalk();
+    beni.hear(...LONG_SILENCE);
+    await settle();
+
+    expect(inTheWindow).toEqual({ played: saidSoFar, phase: 'following-up' });
+    expect(beni.played).toEqual(saidSoFar);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+    ]);
+  });
+
+  it('is not said, nor logged, when the setting is off: the wake-up begins the question as it did, with its 5 s without speech counted from it', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: false });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeni(beni);
+
+    beni.hear(...silence(156));
+    await settle();
+    const justBeforeTheEnd = phasesOf(beni).at(-1);
+    beni.hear(SILENCE);
+    await settle();
+
+    expect(justBeforeTheEnd).toBe('listening');
+    expect(phasesOf(beni).at(-1)).toBe('waiting');
+    expect(beni.played).toEqual([]);
+    expect(logsOf(beni, 'listening_cue')).toEqual([]);
+  });
+
+  it('is not rendered without a wake word detector, as the phrase wakes nobody then', async () => {
+    const beni = setUp({ listeningCue: true });
+
+    await beni.conversation.renderAcknowledgements();
+
+    expect(beni.synthesized.map(({ text }) => text)).not.toContain(LISTENING_CUES.fr);
+    expect(beni.logs.map(({ event }) => event)).not.toContain('listening_cue_unrendered');
+  });
+});
+
+describe('the listening cue: when no voice could render it at startup', () => {
+  const CANNOT_RENDER_THE_CUE = {
+    wakeWord: {},
+    listeningCue: true,
+    voices: [{ name: 'phonon', unspeakable: [LISTENING_CUES.fr] }],
+  } as const satisfies Script;
+
+  it('is logged by the startup, which shows nothing', async () => {
+    const beni = setUp(CANNOT_RENDER_THE_CUE);
+
+    await beni.conversation.renderAcknowledgements();
+
+    expect(logsOf(beni, 'listening_cue_unrendered')).toEqual([
+      {
+        level: 'warn',
+        event: 'listening_cue_unrendered',
+        fields: { reasons: 'phonon: it cannot speak this text' },
+      },
+    ]);
+    expect(beni.shown).toEqual([]);
+  });
+
+  it('is left unsaid: each wake-up goes straight to the question, and is logged as unavailable', async () => {
+    const beni = setUp({ ...CANNOT_RENDER_THE_CUE, questions: ['Quelle heure est-il ?'] });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeni(beni);
+
+    // Nothing is said, and no wait for speech is shortened: the silence is part of the question.
+    beni.hear(...silence(2 * FRAMES_BEFORE_THE_CUE), SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Quelle heure est-il ?']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [...silence(2 * FRAMES_BEFORE_THE_CUE).map(() => 0), 1000, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(logsOf(beni, 'listening_cue')).toEqual([
+      { level: 'info', event: 'listening_cue', fields: { outcome: 'unavailable' } },
+    ]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('is unavailable after an interruption by "Hé Beni" as well', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      ...CANNOT_RENDER_THE_CUE,
+      questions: ['Raconte-moi une histoire.'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni);
+
+    beni.hear(PHRASE_END, ...silence(2 * FRAMES_BEFORE_THE_CUE));
+    await settle();
+
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'unavailable' },
+      { outcome: 'unavailable' },
+    ]);
+    expect(beni.played).toEqual(['Raconte-moi une histoire.']);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+  });
+});
+
+describe('the listening cue: when it fails as it is said', () => {
+  it('logs a failure of its own as an error, as nobody is there to be told of it, and the question follows the cue all the same', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
+      loggerFailure: { event: 'listening_cue', error: new Error('the log broke') },
+    });
+
+    await beginTheCue(beni);
+    beni.clock.advance(CUE_MARGIN_MS);
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(logsOf(beni, 'listening_cue_failed')).toEqual([
+      { level: 'error', event: 'listening_cue_failed', fields: { message: 'the log broke' } },
+    ]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+  });
+
+  it.each([
+    [
+      'the speaker cannot play it',
+      { playbacks: [{ error: 'ffplay was killed' }] },
+      'ffplay was killed',
+    ],
+    [
+      'the speaker cannot start',
+      { playbacks: [{ startError: new Error('no audio device') }] },
+      'no audio device',
+    ],
+  ] as const)(
+    'is logged as failed, with why, when %s, and the question goes on after the margin',
+    async (_description, script, reason) => {
+      const beni = setUp({
+        wakeWord: {},
+        listeningCue: true,
+        questions: ['Quelle heure est-il ?'],
+        ...script,
+      });
+
+      await beginTheCue(beni);
+      beni.clock.advance(CUE_MARGIN_MS);
+      beni.hear(SPEECH, ...END_OF_QUESTION);
+      await settle();
+      await beni.conversation.waitUntilTheTurnEnds();
+
+      expect(logsOf(beni, 'listening_cue')).toEqual([
+        { level: 'warn', event: 'listening_cue', fields: { outcome: 'failed', reason } },
+      ]);
+      expect(beni.played.at(-1)).toBe('Quelle heure est-il ?');
+      expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+        [1000, ...END_OF_QUESTION_SAMPLES],
+      ]);
+      expect(problemsOf(beni)).toEqual([]);
+    },
+  );
+
+  it.each([
+    [
+      'the robot refuses to speak',
+      { robot: { sayError: ROBOT_REFUSES_THE_INTERCOM } },
+      ROBOT_REFUSES_THE_INTERCOM,
+    ],
+    [
+      'the speech is cut on the robot before its end',
+      { robot: { cutsTheSpeechOf: LISTENING_CUES.fr } },
+      "the robot's voice was cut before its end",
+    ],
+  ] as const)(
+    'is logged as failed, with why, when %s, with the LEDs still blue',
+    async (_description, script, reason) => {
+      const beni = setUp({ output: 'robot', wakeWord: {}, listeningCue: true, ...script });
+
+      await beginTheCue(beni);
+
+      expect(logsOf(beni, 'listening_cue')).toEqual([
+        { level: 'warn', event: 'listening_cue', fields: { outcome: 'failed', reason } },
+      ]);
+      expect(beni.timeline.slice(-3)).toEqual(['lightLeds blue', 'phase cueing', 'say']);
+      expect(problemsOf(beni)).toEqual([]);
+    },
+  );
+});
+
+describe("the listening cue: and Beni's own voice", () => {
+  it("wakes nobody when the wake phrase is heard as the robot says the cue, through the robot's own microphone, which hears Beni's voice: the cue is said to its end", async () => {
+    const beni = setUp({
+      output: 'robot',
+      listensThroughTheRobot: true,
+      wakeWord: {},
+      listeningCue: true,
+      robot: { hearsTheWakePhraseWhileSaying: LISTENING_CUES.fr },
+    });
+
+    await beginTheCue(beni);
+    await settle();
+
+    expect(beni.timeline).not.toContain('cancelSpeech');
+    expect(logsOf(beni, 'wake_word')).toHaveLength(1);
+    expect(beni.wakeDetected).toEqual({
+      waits: 1,
+      frames: [3000, PHRASE_END_SAMPLE],
+      mostAtOnce: 1,
+    });
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'said' },
+    ]);
+    expect(phasesOf(beni).at(-1)).toBe('cueing');
+  });
+
+  it('wakes nobody either when the wake phrase is heard as the Mac says the cue, which names nobody: nothing listens for it, and the cue is said to its end', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, listeningCue: true, playbacks: [{ gate: saying.promise }] });
+    await beginTheCue(beni);
+
+    beni.hear(PHRASE_END);
+    await settle();
+    const whileItIsSaid = { phase: phasesOf(beni).at(-1), speaker: [...beni.speaker] };
+    saying.resolve(undefined);
+    await settle();
+
+    expect(whileItIsSaid.phase).toBe('cueing');
+    expect(
+      whileItIsSaid.speaker.some((event) => typeof event === 'object' && 'stoppedAtMs' in event),
+    ).toBe(false);
+    expect(beni.wakeDetected).toEqual({
+      waits: 1,
+      frames: [3000, PHRASE_END_SAMPLE],
+      mostAtOnce: 1,
+    });
+    expect(logsOf(beni, 'wake_word')).toHaveLength(1);
+  });
+
+  it("covers the robot's own microphone as it says the cue, as it does for any utterance: the wake phrase that comes then, with hands-free listening muted and turned back on, wakes nobody, nor one that comes within a second of the end", async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      output: 'robot',
+      listensThroughTheRobot: true,
+      wakeWord: {},
+      listeningCue: true,
+      robot: { sayGate: saying.promise },
+    });
+    await beginTheCue(beni);
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.muteOrUnmute();
+
+    beni.hear(PHRASE_END);
+    await settle();
+    const whileTheRobotSaysIt = phasesOf(beni).at(-1);
+    saying.resolve(undefined);
+    await settle();
+    beni.clock.advance(NAME_MARGIN_MS - 1);
+    beni.hear(PHRASE_END);
+    await settle();
+    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    beni.clock.advance(1);
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect([whileTheRobotSaysIt, justBeforeTheMargin]).toEqual(['waiting', 'waiting']);
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+  });
+});
+
+describe('the listening cue: when the presenter acts as it is said', () => {
+  function stopsOfTheSpeaker(beni: Beni): SpeakerEvent[] {
+    return beni.speaker.filter((event) => typeof event === 'object' && 'stoppedAtMs' in event);
+  }
+
+  it('is not stopped by speech over it: it is said to its end, and the question follows', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
+      playbacks: [{ gate: saying.promise }],
+    });
+    await beginTheCue(beni);
+
+    beni.hear(SPEECH, SPEECH);
+    await settle();
+    const whileItIsSaid = { phase: phasesOf(beni).at(-1), stops: stopsOfTheSpeaker(beni) };
+    saying.resolve(undefined);
+    await settle();
+    beni.clock.advance(CUE_MARGIN_MS);
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(whileItIsSaid).toEqual({ phase: 'cueing', stops: [] });
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('is cut by Enter as it is said: the speaker stops at once, and the question begins as it does after Enter, with none of the frames that came before it', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
+      playbacks: [{ gate: saying.promise }],
+    });
+    await beginTheCue(beni);
+    beni.hear(SPEECH);
+    await settle();
+
+    await beni.conversation.pushToTalk();
+    await settle();
+    const afterEnter = { phase: phasesOf(beni).at(-1), stops: stopsOfTheSpeaker(beni) };
+    // The recording has begun: there is no margin to wait for.
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(afterEnter).toEqual({ phase: 'listening', stops: [{ stoppedAtMs: 0 }] });
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'cueing',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'waiting',
+    ]);
+    // A cut cue is neither said nor failed, and no other cue follows the question that Enter began.
+    expect(logsOf(beni, 'listening_cue')).toEqual([]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('is cut by Enter in the margin that follows it, where nothing is left to stop: the question begins at once', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true, questions: ['Quelle heure est-il ?'] });
+    await beginTheCue(beni);
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(stopsOfTheSpeaker(beni)).toEqual([]);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    // The cue was said to its end, which the log tells.
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'said' },
+    ]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it("is cut by Enter as the robot says it: the robot's speech is cancelled, the LEDs stay blue, and the question begins at once", async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
+      robot: { sayGate: saying.promise },
+    });
+    await beginTheCue(beni);
+
+    await beni.conversation.pushToTalk();
+    await settle();
+    // The body answers the speech that it cancelled once the robot has played what it held.
+    saying.resolve(undefined);
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    expect(
+      beni.timeline.slice(
+        beni.timeline.indexOf('phase cueing'),
+        beni.timeline.indexOf('phase transcribing'),
+      ),
+    ).toEqual([
+      'phase cueing',
+      'say',
+      'cancelSpeech',
+      'phase listening',
+      'lightLeds blue',
+      'speech cancelled',
+    ]);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.said).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+    expect(logsOf(beni, 'listening_cue')).toEqual([]);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('is dropped when M mutes hands-free listening as it is said: Beni is idle, and no question is recorded once it is over', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, listeningCue: true, playbacks: [{ gate: saying.promise }] });
+    await beginTheCue(beni);
+
+    await beni.conversation.muteOrUnmute();
+    saying.resolve(undefined);
+    await settle();
+    beni.clock.advance(CUE_MARGIN_MS);
+    await settle();
+
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'cueing', 'idle']);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    // Only the question that listened for speech after the phrase was ever started.
+    expect(beni.detected.questions).toBe(1);
+    expect(beni.transcribed).toEqual([]);
+    expect(logsOf(beni, 'question_ended')).toEqual([]);
+    // The cue was said to its end all the same, which the log tells.
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'said' },
+    ]);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('is dropped when M mutes hands-free listening in the margin that follows it', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true });
+    await beginTheCue(beni);
+
+    await beni.conversation.muteOrUnmute();
+    beni.clock.advance(CUE_MARGIN_MS);
+    await settle();
+
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'cueing', 'idle']);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('is dropped when the microphone is lost as it is said: the problem is shown, and no question is recorded after it', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({ wakeWord: {}, listeningCue: true, playbacks: [{ gate: saying.promise }] });
+    await beginTheCue(beni);
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    saying.resolve(undefined);
+    await settle();
+    beni.clock.advance(CUE_MARGIN_MS);
+    await settle();
+
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'recording', message: 'the capture stopped: ffmpeg exited' },
+    ]);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('ends as a quit when the presenter quits as it is said: nothing is logged of it, no problem is shown, and nothing is left to come', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      playbacks: [{ quitError: 'ffplay was stopped' }],
+    });
+    await beginTheCue(beni);
+    await settle();
+
+    expect(logsOf(beni, 'listening_cue')).toEqual([]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('is dropped when the microphone is lost in the margin that follows it: no recording begins', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true });
+    await beginTheCue(beni);
+
+    beni.loseTheMicrophone('the capture stopped: ffmpeg exited');
+    beni.clock.advance(CUE_MARGIN_MS);
+    await settle();
+
+    expect(problemsOf(beni)).toEqual([
+      { type: 'problem', stage: 'recording', message: 'the capture stopped: ffmpeg exited' },
+    ]);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(beni.detected.questions).toBe(1);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('is dropped when the presenter quits in the margin that follows it: no recording begins', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true });
+    await beginTheCue(beni);
+
+    await beni.conversation.shutdown();
+    beni.clock.advance(CUE_MARGIN_MS);
+
+    expect(beni.clock.callsToCome).toBe(0);
+    expect(beni.microphone).toEqual(['start', 'discard']);
+    expect(beni.detected.questions).toBe(1);
+  });
+
+  it("is dropped when M mutes hands-free listening as the robot says it: the LEDs go off, and no question is recorded once the robot's speech is over", async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      listeningCue: true,
+      robot: { sayGate: saying.promise },
+    });
+    await beginTheCue(beni);
+
+    await beni.conversation.muteOrUnmute();
+    saying.resolve(undefined);
+    await settle();
+    beni.clock.advance(CUE_MARGIN_MS);
+    await settle();
+
+    expect(beni.timeline.slice(-4)).toEqual(['phase cueing', 'say', 'phase idle', 'turnLedsOff']);
+    expect(phasesOf(beni).at(-1)).toBe('idle');
+    expect(beni.clock.callsToCome).toBe(0);
   });
 });

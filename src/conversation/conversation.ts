@@ -2,6 +2,7 @@ import { type AudioFrame, encodeFramesAsWav } from '../audio/frames.ts';
 import { computeWavAudioMs, isPlayableWav } from '../audio/wav.ts';
 import { describeError, makeFailureLogger } from '../errors.ts';
 import { hasWords } from '../text.ts';
+import { CueSaying, LISTENING_CUE_DELAY_MS, logListeningCue } from './cue-saying.ts';
 import { computeDurationMs, computeTotalMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
@@ -20,6 +21,7 @@ import type {
   ModelCall,
   OutputTarget,
   Phase,
+  Playback,
   PlayingAudio,
   Recorder,
   RecorderStart,
@@ -84,6 +86,11 @@ export interface ConversationSettings {
    */
   readonly followUps: boolean;
   /**
+   * Whether Beni says a cue after "Hé Beni" when nobody goes on speaking, before it listens to the
+   * question. Off, the question begins at once, as it does after Enter.
+   */
+  readonly listeningCue: boolean;
+  /**
    * Whether Beni listens through the robot's microphone, which hears Beni's own voice loud enough
    * to wake it: what it hears while Beni speaks, and for a second after, then wakes nobody,
    * whatever Beni says. Enter still stops Beni.
@@ -96,8 +103,12 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   // The microphone opens either for a question, or to wait for the wake word.
   opening: ['listening', 'waiting', 'idle'],
   waiting: ['listening', 'idle'],
-  // A question that nobody speaks is given up, with no turn.
-  listening: ['transcribing', 'waiting', 'idle'],
+  // A question that nobody speaks is given up, with no turn. One that "Hé Beni" began gives way to
+  // the cue when nobody speaks in the time that follows the phrase.
+  listening: ['transcribing', 'waiting', 'idle', 'cueing'],
+  // The cue and its margin give way to the question that they were to precede, which the talk key
+  // begins at once. Hands-free listening stopping drops them.
+  cueing: ['listening', 'idle'],
   // A turn that the presenter stops goes back to rest from wherever it is, as does one that ends.
   // One that the wake word stops goes on to the next question, which the presenter is asking.
   transcribing: ['thinking', 'speaking', 'listening', 'waiting', 'idle'],
@@ -116,7 +127,8 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
  * second that keeps Beni's own name from waking the wake word detector, for the same reason: the
  * end of Beni's voice may still be reaching the microphone, and the window would take it for the
  * start of a question. One guess serves both, and an answer that names Beni keeps the detector
- * deaf until the very moment that the window opens.
+ * deaf until the very moment that the window opens. The margin after the listening cue is half of
+ * it, for a reason of its own (see LISTENING_CUE_MARGIN_MS).
  */
 const FOLLOW_UP_MARGIN_MS = NAME_MARGIN_MS;
 
@@ -179,6 +191,29 @@ interface FollowUpWindow {
  */
 function isASilentWindow(followUp: FollowUpWindow | null): boolean {
   return followUp?.speechAt === null;
+}
+
+/**
+ * How a question's listening begins, which decides what it does with the first speech that it
+ * hears, and with the wait for speech that nobody breaks: a question that a key, or the end of the
+ * listening cue, began is only listened to; one that "Hé Beni" began, when Beni has its cue, waits
+ * for speech for the cue's delay, then says the cue; and a window of a follow-up turns into a
+ * question at the first speech, and is given up when nobody speaks in it.
+ */
+type ListeningStart =
+  | { readonly kind: 'asked' }
+  | { readonly kind: 'after-the-phrase'; readonly cue: CueSaying }
+  | { readonly kind: 'window'; readonly followUp: FollowUpWindow };
+
+const ASKED: ListeningStart = { kind: 'asked' };
+
+/** What a question's listening does, as its start decides. */
+interface ListeningTerms {
+  readonly settings: QuestionSettings;
+  /** Told of the first speech that the voice detector hears, when anything is to be told of it. */
+  readonly onSpeech: (() => void) | null;
+  /** Told that nobody spoke in the time that the settings give for it. */
+  readonly onNoSpeech: () => void;
 }
 
 /**
@@ -338,13 +373,15 @@ function isHeard(attempt: SynthesisAttempt): boolean {
  * The robot's LEDs in each phase: a soft white while Beni waits for its wake word, blue while it
  * listens, whether after its wake word or for a follow-up, amber from the end of the question
  * until Beni speaks, off at idle. While Beni speaks they are released to the robot's own
- * animations; null leaves them as they are.
+ * animations; null leaves them as they are, which is what the cue does: it is Beni listening, and
+ * the LEDs stay blue through it.
  */
 const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   idle: 'off',
   opening: null,
   waiting: 'soft-white',
   listening: 'blue',
+  cueing: null,
   'following-up': 'blue',
   transcribing: 'amber',
   thinking: null,
@@ -404,6 +441,19 @@ function makeTurn(): Turn {
   };
 }
 
+/** Settles once the signal has aborted, which is at once when it has. */
+function whenAborted(signal: AbortSignal): Promise<undefined> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(undefined);
+    } else {
+      signal.addEventListener('abort', () => {
+        resolve(undefined);
+      });
+    }
+  });
+}
+
 /** Gives the result once the promise has settled. */
 async function giveOnceSettled<T extends OkResult>(
   promise: Promise<undefined>,
@@ -417,6 +467,13 @@ async function giveOnceSettled<T extends OkResult>(
 type Acknowledged =
   | { readonly ok: true; readonly startedAt: number }
   | { readonly ok: false; readonly error: string };
+
+/**
+ * The voice that rendered a phrase at startup, or why none could: each voice of the chain and what
+ * it said, in one line.
+ */
+type Rendered =
+  { readonly ok: true; readonly voice: string } | { readonly ok: false; readonly error: string };
 
 export class Conversation {
   readonly #ports: ConversationPorts;
@@ -453,6 +510,8 @@ export class Conversation {
   readonly #ownName: OwnNameWindow;
   /** The question being asked, while the presenter speaks. */
   #questionAudio: QuestionAudio | null = null;
+  /** The listening cue that Beni is saying, or whose margin goes by, if any. */
+  #cue: CueSaying | null = null;
   #listeningSince = 0;
   #closed = false;
   /** The phase the session was in when the presenter quit, or null before. */
@@ -474,7 +533,10 @@ export class Conversation {
    * of. A new array each time, so that the one the brain was given never changes.
    */
   #history: readonly Exchange[] = [];
-  /** The audio of each phrase that Beni says as the brain starts to read Twake, by its text. */
+  /**
+   * The audio of each phrase that the startup rendered, by its text: the phrases that Beni says as
+   * the brain starts to read Twake, and its listening cue.
+   */
   readonly #acknowledgementAudio = new Map<string, Uint8Array>();
 
   constructor(ports: ConversationPorts, settings: ConversationSettings) {
@@ -502,8 +564,9 @@ export class Conversation {
 
   /**
    * The presenter pressed the talk key: start listening when idle, waiting for the wake word,
-   * listening for a follow-up or in the margin that follows an answer, end the question and answer
-   * it when listening, or stop the turn once the question has ended and until its answer is said.
+   * listening for a follow-up or in the margin that follows an answer, cut the listening cue, or
+   * its margin, which has the question begin at once, end the question and answer it when
+   * listening, or stop the turn once the question has ended and until its answer is said.
    * Outcomes are shown on the display, so there is nothing to return.
    */
   async pushToTalk(): Promise<void> {
@@ -523,6 +586,10 @@ export class Conversation {
       case 'listening':
         this.#turnUnderWay = this.#answerTheQuestion('enter');
         await this.#turnUnderWay;
+        return;
+      case 'cueing':
+        // Enter stops Beni at any time: the cue is silenced, and the question begins at once.
+        this.#cue?.cut();
         return;
       case 'transcribing':
       case 'thinking':
@@ -608,11 +675,16 @@ export class Conversation {
   }
 
   /**
-   * The work's result, or the given one as soon as the presenter stops the turn: the work, such
-   * as a tool call already sent or a transcription, then goes on unheeded.
+   * The work's result, or the given one as soon as the presenter stops the turn, or whatever else
+   * the caller says stops the work: the work, such as a tool call already sent or a transcription,
+   * then goes on unheeded.
    */
-  #unlessStopped<T extends OkResult>(work: Promise<T>, resultIfStopped: T): Promise<T> {
-    return Promise.race([work, giveOnceSettled(this.#turn.whenStopped.promise, resultIfStopped)]);
+  #unlessStopped<T extends OkResult>(
+    work: Promise<T>,
+    resultIfStopped: T,
+    whenStopped: Promise<undefined> = this.#turn.whenStopped.promise,
+  ): Promise<T> {
+    return Promise.race([work, giveOnceSettled(whenStopped, resultIfStopped)]);
   }
 
   /** The turn could do nothing with a failure to stop, so it is only logged. */
@@ -631,6 +703,7 @@ export class Conversation {
     this.#closed = true;
     this.#quitDuring = this.#phase;
     this.#turn.cancellation.abort();
+    this.#dropTheCue();
     const openMicrophone = this.#takeTheOpenMicrophone();
     await Promise.all([
       discardTheOwnMicrophone(this.#takeTheQuestion()),
@@ -651,13 +724,20 @@ export class Conversation {
   }
 
   /**
-   * Renders the phrases that Beni says as the brain starts to read a source, for the sources that
-   * the brain reads and no others, in the session language, one after the other, so that a server
-   * on the Mac renders each in time. Their audio is kept for the session, so that Beni says them
-   * at once. A phrase that no voice could render is not said, which the logs tell, as no turn is
-   * under way to show it: there is nothing to return.
+   * Renders the cue that Beni says after "Hé Beni", when the settings have it and Beni has a
+   * detector for the phrase, then the phrases that Beni says as the brain starts to read a source,
+   * for the sources that the brain reads and no others, in the session language, one after the
+   * other, so that a server on the Mac renders each in time. Their audio is kept for the session,
+   * so that Beni says them at once. A phrase that no voice could render is not said, which the
+   * logs tell, as no turn is under way to show it: there is nothing to return.
    */
   async renderAcknowledgements(): Promise<void> {
+    if (this.#settings.listeningCue && this.#wakeWord !== null) {
+      const rendered = await this.#renderThePhrase(this.#listeningCueText());
+      if (!rendered.ok) {
+        this.#ports.logger.warn('listening_cue_unrendered', { reasons: rendered.error });
+      }
+    }
     const renderedWith: Partial<Record<SourceName, string | null>> = {};
     for (const source of this.#settings.sources) {
       renderedWith[source] = await this.#renderAcknowledgement(source);
@@ -670,19 +750,26 @@ export class Conversation {
    * name of that voice, or null when none could.
    */
   async #renderAcknowledgement(source: SourceName): Promise<string | null> {
-    const { language } = this.#settings;
-    const text = this.#acknowledgementOf(source);
+    const rendered = await this.#renderThePhrase(this.#acknowledgementOf(source));
+    if (rendered.ok) {
+      return rendered.voice;
+    }
+    this.#ports.logger.warn('acknowledgement_unrendered', { source, reasons: rendered.error });
+    return null;
+  }
+
+  /** Renders the text with the first voice of the chain that can, and keeps its audio for the session. */
+  async #renderThePhrase(text: string): Promise<Rendered> {
     const reasons: string[] = [];
     for (const voice of this.#ports.voices) {
-      const speech = await gatherSpeech(askForSpeech(voice, text, language));
+      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language));
       if (speech.ok) {
         this.#acknowledgementAudio.set(text, speech.wav);
-        return voice.name;
+        return { ok: true, voice: voice.name };
       }
       reasons.push(`${voice.name}: ${speech.error}`);
     }
-    this.#ports.logger.warn('acknowledgement_unrendered', { source, reasons: reasons.join('; ') });
-    return null;
+    return { ok: false, error: reasons.join('; ') };
   }
 
   /**
@@ -745,10 +832,15 @@ export class Conversation {
   /**
    * The question begins, with the frames that its audio holds already: the voice detector hears
    * them, and each frame to come, so that the question ends when the presenter stops speaking.
-   * Beni starts keeping what it reads slowly warm, as the answer will need it.
+   * Beni starts keeping what it reads slowly warm, as the answer will need it. After "Hé Beni", the
+   * start gives the question the cue that Beni says when nobody speaks.
    */
-  #beginTheQuestion(microphone: QuestionMicrophone, frames: AudioFrame[]): QuestionListening {
-    const listening = this.#listenForTheEnd(frames);
+  #beginTheQuestion(
+    microphone: QuestionMicrophone,
+    frames: AudioFrame[],
+    start: ListeningStart = ASKED,
+  ): QuestionListening {
+    const listening = this.#listenForTheEnd(frames, start);
     this.#questionAudio = { microphone, frames, listening, followUp: null };
     this.#listeningSince = this.#ports.clock.now();
     this.#keepWhatTheAnswerNeedsWarmAndForget();
@@ -855,7 +947,7 @@ export class Conversation {
         this.#wakeListening = null;
         this.#ports.logger.info('wake_word');
         if (purpose === 'wake-up') {
-          this.#wakeUp(laterFrames);
+          this.#beginTheQuestionAfterTheWakePhrase(laterFrames);
         } else {
           this.#interrupt(laterFrames);
         }
@@ -880,7 +972,9 @@ export class Conversation {
    * the next question that the wake word began while the turn it stopped ends. While Beni's own
    * voice may be saying its name, and for a moment after, the wake word detector is given nothing,
    * which keeps the name from stopping Beni: the question, and what follows the wake word, are
-   * heard all the same, as the presenter may speak at any time.
+   * heard all the same, as the presenter may speak at any time. While Beni says its listening cue,
+   * and in the margin after it, no question is asked and nothing listens for the wake word, so the
+   * frames go to nothing: they would hold Beni's own voice.
    */
   #hearTheOpenMicrophone(frame: AudioFrame): void {
     const questionAudio = this.#questionAudio;
@@ -899,12 +993,34 @@ export class Conversation {
   }
 
   /**
-   * The wake word was heard while Beni waited: the question begins, in the microphone that is open,
-   * with the frames that came after the wake phrase, never with the phrase or what came before it,
-   * which are dropped.
+   * The wake word was heard, while Beni waited or as it stopped a turn: the question begins, in the
+   * microphone that is open, with the frames that came after the wake phrase, never with the phrase
+   * or what came before it, which are dropped.
    */
-  #wakeUp(laterFrames: readonly AudioFrame[]): void {
-    this.#beginTheQuestion(OPEN_MICROPHONE, [...laterFrames]);
+  #beginTheQuestionAfterTheWakePhrase(laterFrames: readonly AudioFrame[]): void {
+    this.#beginTheQuestion(
+      OPEN_MICROPHONE,
+      [...laterFrames],
+      this.#decideTheStartAfterTheWakePhrase(),
+    );
+  }
+
+  /**
+   * With the cue on, the question begins with the cue's delay, in which Beni waits for speech
+   * before it says the cue, so that the cue never talks over a question that follows the phrase.
+   * Otherwise, or when no voice rendered the cue at startup, which the startup logged, it is only
+   * listened to, and the log tells that the cue was unavailable.
+   */
+  #decideTheStartAfterTheWakePhrase(): ListeningStart {
+    if (!this.#settings.listeningCue) {
+      return ASKED;
+    }
+    const wav = this.#acknowledgementAudio.get(this.#listeningCueText());
+    if (wav === undefined) {
+      logListeningCue(this.#ports.logger, { outcome: 'unavailable' });
+      return ASKED;
+    }
+    return { kind: 'after-the-phrase', cue: this.#makeTheCue(wav) };
   }
 
   /**
@@ -1039,7 +1155,7 @@ export class Conversation {
     this.#questionAudio = {
       microphone: OPEN_MICROPHONE,
       frames: [],
-      listening: this.#listenForTheEnd([], followUp),
+      listening: this.#listenForTheEnd([], { kind: 'window', followUp }),
       followUp,
     };
     this.#listeningSince = openedAt;
@@ -1149,6 +1265,10 @@ export class Conversation {
    * it turned into. Whether there was one is returned.
    */
   #dropTheQuestionInTheOpenMicrophone(why: HandsFreeStop): boolean {
+    // A cue is no question yet, so none ended: no question begins after it either.
+    if (this.#dropTheCue()) {
+      return true;
+    }
     const questionAudio = this.#questionAudio;
     // A question asked in a microphone of its own stays open to its end.
     if (questionAudio === null || questionAudio.microphone.kind === 'own') {
@@ -1187,31 +1307,24 @@ export class Conversation {
   /**
    * Has the voice detector hear the question's frames, those handed out already and those to
    * come, so that the question ends when the presenter stops speaking. The question then ends from
-   * a verdict, never while this runs. In a window, the first speech makes it a question, and the
-   * wait for speech is the window's, which the margin has shortened.
+   * a verdict, never while this runs. How the listening begins decides what the first speech and a
+   * wait for speech that nobody breaks do, once, in decideTheTermsOfTheListening.
    */
   #listenForTheEnd(
     frames: readonly AudioFrame[],
-    followUp: FollowUpWindow | null = null,
+    start: ListeningStart = ASKED,
   ): QuestionListening {
+    const terms = this.#decideTheTermsOfTheListening(start);
+    const followUp = start.kind === 'window' ? start.followUp : null;
     const listening = new QuestionListening({
       detection: this.#ports.voiceDetector.start(),
-      settings:
-        followUp === null
-          ? this.#settings.question
-          : { ...this.#settings.question, noSpeechMs: FOLLOW_UP_WINDOW_MS },
+      settings: terms.settings,
       clock: this.#ports.clock,
       logger: this.#ports.logger,
-      ...(followUp === null
-        ? {}
-        : {
-            onSpeech: () => {
-              this.#turnTheWindowIntoAQuestion(followUp);
-            },
-          }),
+      ...(terms.onSpeech === null ? {} : { onSpeech: terms.onSpeech }),
       onEnd: (how) => {
         if (how === 'no-speech') {
-          this.#giveUpTheQuestionAndForget('no-speech');
+          terms.onNoSpeech();
         } else {
           this.#answerTheEndedQuestionAndForget(how);
         }
@@ -1238,12 +1351,166 @@ export class Conversation {
   }
 
   /**
+   * What a listening does, which its start decides, once. The wait for speech is the question's,
+   * 5 s by default, unless the start shortens it: the cue's delay after "Hé Beni", where nobody
+   * speaking has Beni say the cue, and the window's, which the margin has shortened, where nobody
+   * speaking has Beni give the window up. In a window, the first speech makes it a question, and
+   * after "Hé Beni" it tells that the cue was skipped.
+   */
+  #decideTheTermsOfTheListening(start: ListeningStart): ListeningTerms {
+    const { question } = this.#settings;
+    switch (start.kind) {
+      case 'asked':
+        return {
+          settings: question,
+          onSpeech: null,
+          onNoSpeech: () => {
+            this.#giveUpTheQuestionAndForget('no-speech');
+          },
+        };
+      case 'after-the-phrase':
+        return {
+          settings: { ...question, noSpeechMs: LISTENING_CUE_DELAY_MS },
+          onSpeech: () => {
+            logListeningCue(this.#ports.logger, { outcome: 'skipped' });
+          },
+          // Nobody spoke after the phrase: Beni says the cue, which is no end of the question.
+          onNoSpeech: () => {
+            this.#startTheCue(start.cue);
+          },
+        };
+      case 'window':
+        return {
+          settings: { ...question, noSpeechMs: FOLLOW_UP_WINDOW_MS },
+          onSpeech: () => {
+            this.#turnTheWindowIntoAQuestion(start.followUp);
+          },
+          onNoSpeech: () => {
+            this.#giveUpTheQuestionAndForget('no-speech');
+          },
+        };
+    }
+  }
+
+  /**
    * The question ended on its own, so no press of the talk key asks for its answer, and the turn
    * has no caller to tell if it fails: the failure is logged here.
    */
   #answerTheEndedQuestionAndForget(how: 'silence' | 'time-limit'): void {
     this.#turnUnderWay = this.#answerTheQuestion(how);
     this.#turnUnderWay.catch(makeFailureLogger(this.#ports.logger, 'turn_failed'));
+  }
+
+  /** The cue that Beni says after "Hé Beni", from the audio that the startup rendered. */
+  #makeTheCue(wav: Uint8Array): CueSaying {
+    return new CueSaying({
+      clock: this.#ports.clock,
+      say: (cut) => this.#sayTheCue(wav, cut),
+      onOver: () => {
+        this.#recordTheQuestionAfterTheCue();
+      },
+    });
+  }
+
+  /**
+   * Nobody spoke within the cue's delay after "Hé Beni": the question that listened for it is
+   * dropped, with the frames that it holds, and Beni says the cue. Nobody is told of a failure of
+   * the cue's own, so it is logged here.
+   */
+  #startTheCue(cue: CueSaying): void {
+    this.#takeTheQuestion();
+    this.#cue = cue;
+    this.#enter('cueing');
+    cue.begin().catch(makeFailureLogger(this.#ports.logger, 'listening_cue_failed'));
+  }
+
+  /**
+   * The cue is no more, if there was one: no question is recorded after it, and what is said goes
+   * on to its end. Whether there was a cue is returned.
+   */
+  #dropTheCue(): boolean {
+    const cue = this.#cue;
+    this.#cue = null;
+    cue?.drop();
+    return cue !== null;
+  }
+
+  /**
+   * Says the cue with the output of the session, and logs how it went. The talk key aborts the
+   * signal, which silences the cue at once: the speaker stops on the Mac, and the robot's speech is
+   * cancelled. A cue that was cut is neither said nor failed, and a quit is no failure of it either.
+   */
+  async #sayTheCue(wav: Uint8Array, cut: AbortSignal): Promise<void> {
+    const { output } = this.#ports;
+    let playing: PlayingAudio | null = null;
+    const silence = (): void => {
+      if (output.kind === 'robot') {
+        void this.#cancelTheRobotSpeech(output.body);
+      } else if (playing !== null) {
+        this.#stopPlayingAndForget(playing);
+      }
+    };
+    cut.addEventListener('abort', silence, { once: true });
+    try {
+      const said = await this.#sayWithTheOutput(
+        async (speaker) =>
+          (
+            await this.#playOnTheMac(speaker, wav, (audio) => {
+              playing = audio;
+            })
+          ).playback,
+        (body) => this.#sayTheCueThroughTheRobot(body, cut),
+      );
+      if (cut.aborted || this.#closed) {
+        return;
+      }
+      logListeningCue(
+        this.#ports.logger,
+        said.ok ? { outcome: 'said' } : { outcome: 'failed', reason: said.error },
+      );
+    } finally {
+      cut.removeEventListener('abort', silence);
+    }
+  }
+
+  /**
+   * The cue is over, its margin included, or the talk key cut it: the question's recording begins,
+   * in the open microphone, with none of the frames since the phrase, as a question that Enter began
+   * does, and Beni listens. Its 5 s without speech count from now.
+   */
+  #recordTheQuestionAfterTheCue(): void {
+    this.#cue = null;
+    const frames: AudioFrame[] = [];
+    this.#questionAudio = {
+      microphone: OPEN_MICROPHONE,
+      frames,
+      listening: this.#listenForTheEnd(frames),
+      followUp: null,
+    };
+    this.#listeningSince = this.#ports.clock.now();
+    this.#enter('listening');
+  }
+
+  /**
+   * Has the robot say the cue, as it says an answer, but for its LEDs: they stay blue, as Beni
+   * listens, where an answer's speech releases them to the robot's own animations. The body gets
+   * the audio rendered at startup through renderSpeech, and the own-name window covers the cue as
+   * it covers what the robot says, so that its own voice wakes nobody. The talk key cutting the
+   * cue has the body's answer to the request to speak go unheeded.
+   */
+  async #sayTheCueThroughTheRobot(body: RobotBody, cut: AbortSignal): Promise<Playback> {
+    // The LED changes still in flight go first, so the robot is blue before it speaks.
+    await this.#ledChanges;
+    if (cut.aborted) {
+      return CUT_SHORT;
+    }
+    const { said } = await this.#haveTheRobotSay(this.#listeningCueText(), body, whenAborted(cut));
+    if (!said.ok) {
+      return said;
+    }
+    return said.completed
+      ? { ok: true }
+      : { ok: false, error: "the robot's voice was cut before its end" };
   }
 
   /** There is no turn to tell of a failure, so it is logged here. */
@@ -1520,7 +1787,7 @@ export class Conversation {
     this.#nextQuestionFrames = null;
     // Muting hands-free listening, or quitting, as the turn ended, has let go of the microphone.
     if (nextQuestionFrames !== null && this.#openMicrophone !== null) {
-      this.#beginTheQuestion(OPEN_MICROPHONE, nextQuestionFrames);
+      this.#beginTheQuestionAfterTheWakePhrase(nextQuestionFrames);
       return;
     }
     await this.#returnToRest();
@@ -1587,6 +1854,11 @@ export class Conversation {
     return SOURCES[source].acknowledgements[this.#settings.language];
   }
 
+  /** The cue that Beni says after "Hé Beni" when nobody goes on speaking, in the session language. */
+  #listeningCueText(): string {
+    return SPOKEN_MESSAGES[this.#settings.language].listeningCue;
+  }
+
   /**
    * Says the phrase of the source that the brain starts to read, from the audio rendered at
    * startup, while the brain goes on. Resolves once Beni has said it, to when its audio began, or
@@ -1611,15 +1883,51 @@ export class Conversation {
     return said.startedAt;
   }
 
-  /** A port that throws breaks its contract: the phrase then fails like any other way. */
   async #sayTheAcknowledgement(text: string, wav: Uint8Array): Promise<Acknowledged> {
+    return this.#sayWithTheOutput(
+      (speaker) => this.#acknowledgeOnTheMac(text, wav, speaker),
+      (body) => this.#acknowledgeThroughTheRobot(text, body),
+    );
+  }
+
+  /**
+   * Says a phrase that the startup rendered with the output of the session: on the Mac's speaker,
+   * or through the robot's body. A port that throws breaks its contract: the phrase then fails like
+   * any other way.
+   */
+  async #sayWithTheOutput<Said extends { readonly ok: boolean }>(
+    onTheMac: (speaker: Speaker) => Promise<Said>,
+    throughTheRobot: (body: RobotBody) => Promise<Said>,
+  ): Promise<Said | { readonly ok: false; readonly error: string }> {
     const { output } = this.#ports;
     try {
       return output.kind === 'mac'
-        ? await this.#acknowledgeOnTheMac(text, wav, output.speaker)
-        : await this.#acknowledgeThroughTheRobot(text, output.body);
+        ? await onTheMac(output.speaker)
+        : await throughTheRobot(output.body);
     } catch (error: unknown) {
       return { ok: false, error: describeError(error) };
+    }
+  }
+
+  /**
+   * Plays a WAV that the startup rendered on the Mac's speaker, in one piece, and resolves once it
+   * has played, with the moment its audio was handed to the speaker. What is told to `hold`, if
+   * given, is the audio that plays, for whatever silences Beni to stop, and then null, once it is
+   * over.
+   */
+  async #playOnTheMac(
+    speaker: Speaker,
+    wav: Uint8Array,
+    hold: (playing: PlayingAudio | null) => void = () => undefined,
+  ): Promise<{ readonly playback: Playback; readonly startedAt: number }> {
+    const playing = speaker.start();
+    hold(playing);
+    try {
+      playing.write(wav);
+      const startedAt = this.#ports.clock.now();
+      return { playback: await playing.finish(), startedAt };
+    } finally {
+      hold(null);
     }
   }
 
@@ -1630,16 +1938,10 @@ export class Conversation {
   ): Promise<Acknowledged> {
     this.#show({ type: 'acknowledgement', text });
     const turn = this.#turn;
-    const playing = speaker.start();
-    turn.playing = playing;
-    try {
-      playing.write(wav);
-      const startedAt = this.#ports.clock.now();
-      const playback = await playing.finish();
-      return playback.ok ? { ok: true, startedAt } : playback;
-    } finally {
-      turn.playing = null;
-    }
+    const { playback, startedAt } = await this.#playOnTheMac(speaker, wav, (playing) => {
+      turn.playing = playing;
+    });
+    return playback.ok ? { ok: true, startedAt } : playback;
   }
 
   /**
@@ -1875,14 +2177,21 @@ export class Conversation {
   }
 
   /**
-   * Has the robot say the text, while renderSpeech times the audio that the body renders. A stop
-   * cancels the speech: the body's answer to the request to speak then goes unheeded.
+   * Has the robot say the text, while renderSpeech times the audio that the body renders, and the
+   * own-name window is told of it, as it is of every utterance of the robot. A stop cancels the
+   * speech: the body's answer to the request to speak then goes unheeded. The turn's stop is the
+   * one that counts, unless the caller gives its own, as the cue does, which no turn owns: the talk
+   * key cuts it.
    */
-  async #haveTheRobotSay(text: string, body: RobotBody): Promise<RobotSaying> {
+  async #haveTheRobotSay(
+    text: string,
+    body: RobotBody,
+    whenStopped?: Promise<undefined>,
+  ): Promise<RobotSaying> {
     const utterance: RobotUtterance = { text, rendered: null };
     this.#robotUtterance = utterance;
     try {
-      const said = await this.#unlessStopped(body.say(text), CUT_SHORT);
+      const said = await this.#unlessStopped(body.say(text), CUT_SHORT, whenStopped);
       return { said, rendered: utterance.rendered };
     } finally {
       this.#robotUtterance = null;
