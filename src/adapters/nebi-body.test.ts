@@ -103,9 +103,9 @@ function cockpitWith(telemetry: unknown): FakeRoutes {
 const FATAL_ALERT = { code: '0xF0030201', severity: 'Fatal' };
 const WARNING_ALERT = { code: '0xF0010006', severity: 'Warning' };
 
-/** Telemetry of a running robot, or one paused (locked) or faulted (a fatal HMS alert). */
+/** Telemetry of a running robot, or one paused (an emergency stop) or faulted (a fatal HMS alert). */
 const READY = {};
-const PAUSED = { is_locked: true };
+const PAUSED = { is_locked: false, is_paused: true };
 const FAULT = { hms_alerts: [FATAL_ALERT] };
 
 /** The request that lights the LEDs blue. */
@@ -162,6 +162,7 @@ describe('the robot body, through nebi-cockpit', () => {
 
   it.each([
     { mode: 'PAUSED', telemetry: PAUSED },
+    { mode: 'PAUSED', telemetry: { is_locked: true, is_paused: true } },
     { mode: 'FAULT', telemetry: FAULT },
     { mode: 'FAULT', telemetry: { hms_alerts: [WARNING_ALERT, FATAL_ALERT] } },
   ])(
@@ -189,6 +190,23 @@ describe('the robot body, through nebi-cockpit', () => {
     'lights the LEDs of a robot that has $alert, as only a fatal alert stops them',
     async ({ hmsAlert }) => {
       const cockpit = await startFakeHttpServer(cockpitWith({ hms_alerts: [hmsAlert] }));
+      const logs: LogRecord[] = [];
+
+      const result = await makeBody(cockpit, logs).lightLeds('blue');
+
+      expect(result).toEqual({ ok: true });
+      expect(findLedRequests(cockpit)).toEqual([BLUE_REQUEST]);
+      expect(logs).toEqual([]);
+    },
+  );
+
+  it.each([
+    { nebi: 'a nebi that reports no pause', telemetry: { is_locked: true } },
+    { nebi: 'a nebi that reports pauses', telemetry: { is_locked: true, is_paused: false } },
+  ])(
+    'lights the LEDs of a seated robot, which is_locked tells, with $nebi',
+    async ({ telemetry }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(telemetry));
       const logs: LogRecord[] = [];
 
       const result = await makeBody(cockpit, logs).lightLeds('blue');
