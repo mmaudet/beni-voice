@@ -62,9 +62,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "nebi-cli", git = "https://github.com/mmaudet/nebi?subdirectory=nebi-cli&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97" },
-    { name = "nebi-cockpit", git = "https://github.com/mmaudet/nebi?subdirectory=nebi-cockpit&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97" },
-    { name = "nebi-lib", extras = ["sim"], git = "https://github.com/mmaudet/nebi?subdirectory=nebi-lib&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97" },
+    { name = "nebi-cli", git = "https://github.com/mmaudet/nebi?subdirectory=nebi-cli&rev=2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3" },
+    { name = "nebi-cockpit", git = "https://github.com/mmaudet/nebi?subdirectory=nebi-cockpit&rev=2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3" },
+    { name = "nebi-lib", extras = ["sim"], git = "https://github.com/mmaudet/nebi?subdirectory=nebi-lib&rev=2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3" },
 ]
 
 [[package]]
@@ -308,13 +308,14 @@ wheels = [
 [[package]]
 name = "nebi-cli"
 version = "0.2.0"
-source = { git = "https://github.com/mmaudet/nebi?subdirectory=nebi-cli&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97#b0b73b3b39cc5d341e84e8f425763f9878428c97" }
+source = { git = "https://github.com/mmaudet/nebi?subdirectory=nebi-cli&rev=2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3#2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3" }
 dependencies = [
     { name = "fastapi" },
     { name = "nebi-cockpit" },
     { name = "nebi-lib" },
     { name = "numpy" },
     { name = "pillow" },
+    { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
 ]
@@ -322,7 +323,7 @@ dependencies = [
 [[package]]
 name = "nebi-cockpit"
 version = "0.3.0"
-source = { git = "https://github.com/mmaudet/nebi?subdirectory=nebi-cockpit&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97#b0b73b3b39cc5d341e84e8f425763f9878428c97" }
+source = { git = "https://github.com/mmaudet/nebi?subdirectory=nebi-cockpit&rev=2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3#2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3" }
 dependencies = [
     { name = "av" },
     { name = "fastapi" },
@@ -330,6 +331,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pillow" },
     { name = "python-multipart" },
+    { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
 ]
@@ -337,7 +339,7 @@ dependencies = [
 [[package]]
 name = "nebi-lib"
 version = "0.2.0"
-source = { git = "https://github.com/mmaudet/nebi?subdirectory=nebi-lib&rev=b0b73b3b39cc5d341e84e8f425763f9878428c97#b0b73b3b39cc5d341e84e8f425763f9878428c97" }
+source = { git = "https://github.com/mmaudet/nebi?subdirectory=nebi-lib&rev=2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3#2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3" }
 dependencies = [
     { name = "av" },
     { name = "bleak" },
@@ -353,6 +355,7 @@ dependencies = [
 sim = [
     { name = "fastapi" },
     { name = "python-multipart" },
+    { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 

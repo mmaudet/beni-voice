@@ -31,12 +31,19 @@ const LED_RGBW: Readonly<
   'soft-white': { r: 64, g: 43, b: 17, w: 45 },
 };
 
+// How many times a second nebi-cockpit sends the robot each color that Beni holds, from 5, nebi's
+// own rate, to 50. While the robot stands, its own eye animation shows between the frames of a
+// held color, and at 25 the color dominates more, though the animation still shows (#167, and
+// mmaudet/nebi#10). Off is held at nebi's rate, as black stays dark.
+const HELD_COLOR_REFRESH_HZ = 25;
+
 // The robot is stopped, its LEDs left alone, when it is faulted (a fatal HMS alert) or paused (an
 // emergency stop, is_paused). Its other alerts, such as a low battery or its charging cable, last
 // long and leave it running, so they leave the LEDs to Beni, and so does is_locked, which only says
 // that the robot is not standing: it sits to rest and to charge (#164). nebi names each alert's
-// severity from its fault table, and reports no is_paused at b0b73b3, so there PAUSED never happens.
-// The exact telemetry fields are checked against the real robot in #77.
+// severity from its fault table, and from the commit that robot/ takes on, it reports is_paused
+// when the robot's telemetry holds it, which the simulator's emergency stop sets. The exact
+// telemetry fields are checked against the real robot in #77.
 const FATAL_SEVERITY = 'Fatal';
 const FAULT_MODE = 'FAULT';
 const PAUSED_MODE = 'PAUSED';
@@ -146,7 +153,11 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
   return {
     lightLeds: (color: LedColor) =>
       ledGate.change(color, () =>
-        command('api/eyes/color', { ...LED_RGBW[color], hold_sec: null }),
+        command('api/eyes/color', {
+          ...LED_RGBW[color],
+          hold_sec: null,
+          refresh_hz: HELD_COLOR_REFRESH_HZ,
+        }),
       ),
     releaseLeds: () => ledGate.change('released', () => command('api/eyes/release', {})),
     turnLedsOff,

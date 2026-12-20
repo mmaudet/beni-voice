@@ -108,10 +108,10 @@ const READY = {};
 const PAUSED = { is_locked: false, is_paused: true };
 const FAULT = { hms_alerts: [FATAL_ALERT] };
 
-/** The request that lights the LEDs blue. */
+/** The request that lights the LEDs blue, held at 25 frames a second. */
 const BLUE_REQUEST = {
   route: 'POST /api/eyes/color',
-  body: { r: 0, g: 60, b: 255, w: 0, hold_sec: null },
+  body: { r: 0, g: 60, b: 255, w: 0, hold_sec: null, refresh_hz: 25 },
 };
 
 function findLedRequests(cockpit: FakeHttpServer): RecordedRequest[] {
@@ -130,7 +130,7 @@ describe('the robot body, through nebi-cockpit', () => {
       run: (body: RobotBody) => body.lightLeds('amber'),
       request: {
         route: 'POST /api/eyes/color',
-        body: { r: 255, g: 110, b: 0, w: 0, hold_sec: null },
+        body: { r: 255, g: 110, b: 0, w: 0, hold_sec: null, refresh_hz: 25 },
       },
     },
     {
@@ -138,7 +138,7 @@ describe('the robot body, through nebi-cockpit', () => {
       run: (body: RobotBody) => body.lightLeds('soft-white'),
       request: {
         route: 'POST /api/eyes/color',
-        body: { r: 64, g: 43, b: 17, w: 45, hold_sec: null },
+        body: { r: 64, g: 43, b: 17, w: 45, hold_sec: null, refresh_hz: 25 },
       },
     },
     {
