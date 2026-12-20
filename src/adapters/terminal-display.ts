@@ -16,6 +16,7 @@ const PHASE_LINES: Readonly<Record<Phase, string>> = {
   'following-up':
     'Listening for a follow-up, no need to say "Hé Beni". Press Enter to talk, M to mute.',
   listening: 'Listening. Stop speaking, or press Enter, when you are done.',
+  cueing: 'Saying that it listens. Press Enter to talk at once, M to mute.',
   transcribing: 'Transcribing…',
   thinking: 'Thinking…',
   speaking: 'Speaking…',

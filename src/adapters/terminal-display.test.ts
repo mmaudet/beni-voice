@@ -72,6 +72,16 @@ describe('the lines of hands-free listening', () => {
     );
   });
 
+  it('says that Beni tells that it listens, and that Enter has it talk at once, instead of "Listening", which would have Enter end a question that is not recorded yet', () => {
+    const output = new PassThrough();
+
+    makeTerminalDisplay(output).show({ type: 'phase', phase: 'cueing' });
+
+    expect(String(output.read())).toBe(
+      'Saying that it listens. Press Enter to talk at once, M to mute.\n',
+    );
+  });
+
   it('says that hands-free listening is muted, and how to turn it back on', () => {
     const output = new PassThrough();
 

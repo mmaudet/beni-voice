@@ -103,8 +103,12 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   // The microphone opens either for a question, or to wait for the wake word.
   opening: ['listening', 'waiting', 'idle'],
   waiting: ['listening', 'idle'],
-  // A question that nobody speaks is given up, with no turn.
-  listening: ['transcribing', 'waiting', 'idle'],
+  // A question that nobody speaks is given up, with no turn. One that "Hé Beni" began gives way to
+  // the cue when nobody speaks in the time that follows the phrase.
+  listening: ['transcribing', 'waiting', 'idle', 'cueing'],
+  // The cue and its margin give way to the question that they were to precede, which the talk key
+  // begins at once. Hands-free listening stopping drops them.
+  cueing: ['listening', 'idle'],
   // A turn that the presenter stops goes back to rest from wherever it is, as does one that ends.
   // One that the wake word stops goes on to the next question, which the presenter is asking.
   transcribing: ['thinking', 'speaking', 'listening', 'waiting', 'idle'],
@@ -369,13 +373,15 @@ function isHeard(attempt: SynthesisAttempt): boolean {
  * The robot's LEDs in each phase: a soft white while Beni waits for its wake word, blue while it
  * listens, whether after its wake word or for a follow-up, amber from the end of the question
  * until Beni speaks, off at idle. While Beni speaks they are released to the robot's own
- * animations; null leaves them as they are.
+ * animations; null leaves them as they are, which is what the cue does: it is Beni listening, and
+ * the LEDs stay blue through it.
  */
 const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   idle: 'off',
   opening: null,
   waiting: 'soft-white',
   listening: 'blue',
+  cueing: null,
   'following-up': 'blue',
   transcribing: 'amber',
   thinking: null,
@@ -545,8 +551,9 @@ export class Conversation {
 
   /**
    * The presenter pressed the talk key: start listening when idle, waiting for the wake word,
-   * listening for a follow-up or in the margin that follows an answer, end the question and answer
-   * it when listening, or stop the turn once the question has ended and until its answer is said.
+   * listening for a follow-up or in the margin that follows an answer, cut the listening cue, or
+   * its margin, which has the question begin at once, end the question and answer it when
+   * listening, or stop the turn once the question has ended and until its answer is said.
    * Outcomes are shown on the display, so there is nothing to return.
    */
   async pushToTalk(): Promise<void> {
@@ -566,6 +573,10 @@ export class Conversation {
       case 'listening':
         this.#turnUnderWay = this.#answerTheQuestion('enter');
         await this.#turnUnderWay;
+        return;
+      case 'cueing':
+        // Enter stops Beni at any time: the cue is silenced, and the question begins at once.
+        this.#cue?.cut();
         return;
       case 'transcribing':
       case 'thinking':
@@ -1376,7 +1387,7 @@ export class Conversation {
   #makeTheCue(wav: Uint8Array): CueSaying {
     return new CueSaying({
       clock: this.#ports.clock,
-      say: () => this.#sayTheCue(wav),
+      say: (cut) => this.#sayTheCue(wav, cut),
       onOver: () => {
         this.#recordTheQuestionAfterTheCue();
       },
@@ -1391,6 +1402,7 @@ export class Conversation {
   #startTheCue(cue: CueSaying): void {
     this.#takeTheQuestion();
     this.#cue = cue;
+    this.#enter('cueing');
     cue.begin().catch(makeFailureLogger(this.#ports.logger, 'listening_cue_failed'));
   }
 
@@ -1405,26 +1417,48 @@ export class Conversation {
     return cue !== null;
   }
 
-  /** Says the cue with the output of the session, and logs how it went. */
-  async #sayTheCue(wav: Uint8Array): Promise<void> {
-    const said = await this.#sayWithTheOutput(
-      async (speaker) => (await this.#playOnTheMac(speaker, wav)).playback,
-      (body) => this.#sayTheCueThroughTheRobot(body),
-    );
-    // Once the presenter has quit, what fails is their doing.
-    if (this.#closed) {
-      return;
+  /**
+   * Says the cue with the output of the session, and logs how it went. The talk key aborts the
+   * signal, which silences the cue at once: the speaker stops on the Mac, and the robot's speech is
+   * cancelled. A cue that was cut is neither said nor failed, and a quit is no failure of it either.
+   */
+  async #sayTheCue(wav: Uint8Array, cut: AbortSignal): Promise<void> {
+    const { output } = this.#ports;
+    let playing: PlayingAudio | null = null;
+    const silence = (): void => {
+      if (output.kind === 'robot') {
+        void this.#cancelTheRobotSpeech(output.body);
+      } else if (playing !== null) {
+        this.#stopPlayingAndForget(playing);
+      }
+    };
+    cut.addEventListener('abort', silence, { once: true });
+    try {
+      const said = await this.#sayWithTheOutput(
+        async (speaker) =>
+          (
+            await this.#playOnTheMac(speaker, wav, (audio) => {
+              playing = audio;
+            })
+          ).playback,
+        (body) => this.#sayTheCueThroughTheRobot(body),
+      );
+      if (cut.aborted || this.#closed) {
+        return;
+      }
+      logListeningCue(
+        this.#ports.logger,
+        said.ok ? { outcome: 'said' } : { outcome: 'failed', reason: said.error },
+      );
+    } finally {
+      cut.removeEventListener('abort', silence);
     }
-    logListeningCue(
-      this.#ports.logger,
-      said.ok ? { outcome: 'said' } : { outcome: 'failed', reason: said.error },
-    );
   }
 
   /**
-   * The cue is over, its margin included: the question's recording begins, in the open microphone,
-   * with none of the frames since the phrase, as a question that Enter began does. Its 5 s without
-   * speech count from now.
+   * The cue is over, its margin included, or the talk key cut it: the question's recording begins,
+   * in the open microphone, with none of the frames since the phrase, as a question that Enter began
+   * does, and Beni listens. Its 5 s without speech count from now.
    */
   #recordTheQuestionAfterTheCue(): void {
     this.#cue = null;
@@ -1436,6 +1470,7 @@ export class Conversation {
       followUp: null,
     };
     this.#listeningSince = this.#ports.clock.now();
+    this.#enter('listening');
   }
 
   /**

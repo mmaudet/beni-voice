@@ -8357,10 +8357,12 @@ describe('the listening cue: after "Hé Beni"', () => {
     expect(beni.detected.frames).toEqual([...heardUntilTheCue, 21, ...END_OF_QUESTION_SAMPLES]);
     expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
     expect(beni.microphone).toEqual(['start']);
-    // The cue is no phase of its own: Beni listens from the phrase to the end of the question.
+    // The cue has a phase of its own, from the end of the wait for speech to the recording.
     expect(phasesOf(beni)).toEqual([
       'opening',
       'waiting',
+      'listening',
+      'cueing',
       'listening',
       'transcribing',
       'thinking',
@@ -8391,6 +8393,8 @@ describe('the listening cue: after "Hé Beni"', () => {
     expect(phasesOf(beni)).toEqual([
       'opening',
       'waiting',
+      'listening',
+      'cueing',
       'listening',
       'transcribing',
       'thinking',
@@ -8423,7 +8427,14 @@ describe('the listening cue: after "Hé Beni"', () => {
     await settle();
 
     expect(justBeforeTheEnd).toBe('listening');
-    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'waiting']);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'cueing',
+      'listening',
+      'waiting',
+    ]);
     expect(logsOf(beni, 'question_ended')).toEqual([
       { level: 'info', event: 'question_ended', fields: { how: 'no-speech', listeningMs: 5000 } },
     ]);
@@ -8473,6 +8484,7 @@ describe('the listening cue: through the robot', () => {
       'lightLeds soft-white',
       'phase listening',
       'lightLeds blue',
+      'phase cueing',
       'say',
     ]);
     expect(beni.said).toEqual([LISTENING_CUES.fr]);
@@ -8483,7 +8495,7 @@ describe('the listening cue: through the robot', () => {
     expect(problemsOf(beni)).toEqual([]);
   });
 
-  it("keeps the LEDs blue through the question, then amber and released as an answer's own steps have them", async () => {
+  it("keeps the LEDs blue through the cue and the question, which lights them blue again as the recording begins, then amber and released as an answer's own steps have them", async () => {
     const beni = setUp({ output: 'robot', wakeWord: {}, listeningCue: true });
     await beni.conversation.renderAcknowledgements();
     await wakeBeni(beni);
@@ -8502,7 +8514,10 @@ describe('the listening cue: through the robot', () => {
       'lightLeds soft-white',
       'phase listening',
       'lightLeds blue',
+      'phase cueing',
       'say',
+      'phase listening',
+      'lightLeds blue',
       'phase transcribing',
       'lightLeds amber',
       'phase thinking',
@@ -8664,6 +8679,7 @@ describe('the listening cue: after "Hé Beni" stopped an answer', () => {
       'speech cancelled',
       'phase listening',
       'lightLeds blue',
+      'phase cueing',
       'say',
     ]);
     expect(beni.said).toEqual(['Il était une fois un robot.', LISTENING_CUES.fr]);
@@ -8909,7 +8925,7 @@ describe('the listening cue: when it fails as it is said', () => {
       expect(logsOf(beni, 'listening_cue')).toEqual([
         { level: 'warn', event: 'listening_cue', fields: { outcome: 'failed', reason } },
       ]);
-      expect(beni.timeline.slice(-3)).toEqual(['phase listening', 'lightLeds blue', 'say']);
+      expect(beni.timeline.slice(-3)).toEqual(['lightLeds blue', 'phase cueing', 'say']);
       expect(problemsOf(beni)).toEqual([]);
     },
   );
@@ -8928,7 +8944,7 @@ describe('the listening cue: when the presenter acts as it is said', () => {
     return beni.speaker.filter((event) => typeof event === 'object' && 'stoppedAtMs' in event);
   }
 
-  it('is not stopped by speech over it, nor by Enter: it is said to its end, and the question follows', async () => {
+  it('is not stopped by speech over it: it is said to its end, and the question follows', async () => {
     const saying = Promise.withResolvers<undefined>();
     const beni = setUp({
       wakeWord: {},
@@ -8939,7 +8955,6 @@ describe('the listening cue: when the presenter acts as it is said', () => {
     await beginTheCue(beni);
 
     beni.hear(SPEECH, SPEECH);
-    await beni.conversation.pushToTalk();
     await settle();
     const whileItIsSaid = { phase: phasesOf(beni).at(-1), stops: stopsOfTheSpeaker(beni) };
     saying.resolve(undefined);
@@ -8949,11 +8964,115 @@ describe('the listening cue: when the presenter acts as it is said', () => {
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
-    expect(whileItIsSaid).toEqual({ phase: 'listening', stops: [] });
+    expect(whileItIsSaid).toEqual({ phase: 'cueing', stops: [] });
     expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
       [21, ...END_OF_QUESTION_SAMPLES],
     ]);
     expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('is cut by Enter as it is said: the speaker stops at once, and the question begins as it does after Enter, with none of the frames that came before it', async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
+      playbacks: [{ gate: saying.promise }],
+    });
+    await beginTheCue(beni);
+    beni.hear(SPEECH);
+    await settle();
+
+    await beni.conversation.pushToTalk();
+    await settle();
+    const afterEnter = { phase: phasesOf(beni).at(-1), stops: stopsOfTheSpeaker(beni) };
+    // The recording has begun: there is no margin to wait for.
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(afterEnter).toEqual({ phase: 'listening', stops: [{ stoppedAtMs: 0 }] });
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(phasesOf(beni)).toEqual([
+      'opening',
+      'waiting',
+      'listening',
+      'cueing',
+      'listening',
+      'transcribing',
+      'thinking',
+      'speaking',
+      'waiting',
+    ]);
+    // A cut cue is neither said nor failed, and no other cue follows the question that Enter began.
+    expect(logsOf(beni, 'listening_cue')).toEqual([]);
+    expect(problemsOf(beni)).toEqual([]);
+    expect(beni.microphone).toEqual(['start']);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it('is cut by Enter in the margin that follows it, where nothing is left to stop: the question begins at once', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true, questions: ['Quelle heure est-il ?'] });
+    await beginTheCue(beni);
+
+    await beni.conversation.pushToTalk();
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(stopsOfTheSpeaker(beni)).toEqual([]);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    // The cue was said to its end, which the log tells.
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'said' },
+    ]);
+    expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+    expect(beni.clock.callsToCome).toBe(0);
+  });
+
+  it("is cut by Enter as the robot says it: the robot's speech is cancelled, the LEDs stay blue, and the question begins at once", async () => {
+    const saying = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      output: 'robot',
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Quelle heure est-il ?'],
+      robot: { sayGate: saying.promise },
+    });
+    await beginTheCue(beni);
+
+    await beni.conversation.pushToTalk();
+    await settle();
+    // The body answers the speech that it cancelled once the robot has played what it held.
+    saying.resolve(undefined);
+    beni.hear(makeFrame(21), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+    await settle();
+
+    expect(
+      beni.timeline.slice(
+        beni.timeline.indexOf('phase cueing'),
+        beni.timeline.indexOf('phase transcribing'),
+      ),
+    ).toEqual([
+      'phase cueing',
+      'say',
+      'cancelSpeech',
+      'phase listening',
+      'lightLeds blue',
+      'speech cancelled',
+    ]);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [21, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(beni.said).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
+    expect(logsOf(beni, 'listening_cue')).toEqual([]);
     expect(problemsOf(beni)).toEqual([]);
   });
 
@@ -8968,7 +9087,7 @@ describe('the listening cue: when the presenter acts as it is said', () => {
     beni.clock.advance(CUE_MARGIN_MS);
     await settle();
 
-    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'idle']);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'cueing', 'idle']);
     expect(beni.microphone).toEqual(['start', 'discard']);
     // Only the question that listened for speech after the phrase was ever started.
     expect(beni.detected.questions).toBe(1);
@@ -8989,7 +9108,7 @@ describe('the listening cue: when the presenter acts as it is said', () => {
     beni.clock.advance(CUE_MARGIN_MS);
     await settle();
 
-    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'idle']);
+    expect(phasesOf(beni)).toEqual(['opening', 'waiting', 'listening', 'cueing', 'idle']);
     expect(beni.microphone).toEqual(['start', 'discard']);
     expect(beni.clock.callsToCome).toBe(0);
   });
@@ -9025,27 +9144,6 @@ describe('the listening cue: when the presenter acts as it is said', () => {
     expect(problemsOf(beni)).toEqual([]);
     expect(beni.microphone).toEqual(['start', 'discard']);
     expect(beni.clock.callsToCome).toBe(0);
-  });
-
-  it('is not cut short by Enter in the margin that follows it, where there is no question to end: the recording begins as the margin ends', async () => {
-    const beni = setUp({ wakeWord: {}, listeningCue: true, questions: ['Quelle heure est-il ?'] });
-    await beginTheCue(beni);
-
-    await beni.conversation.pushToTalk();
-    beni.hear(makeFrame(12));
-    beni.clock.advance(CUE_MARGIN_MS - 1);
-    await settle();
-    const justBeforeTheEnd = { questions: beni.detected.questions, phase: phasesOf(beni).at(-1) };
-    beni.clock.advance(1);
-    beni.hear(makeFrame(21), ...END_OF_QUESTION);
-    await settle();
-    await beni.conversation.waitUntilTheTurnEnds();
-
-    expect(justBeforeTheEnd).toEqual({ questions: 1, phase: 'listening' });
-    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
-      [21, ...END_OF_QUESTION_SAMPLES],
-    ]);
-    expect(beni.played).toEqual([LISTENING_CUES.fr, 'Quelle heure est-il ?']);
   });
 
   it('is dropped when the microphone is lost in the margin that follows it: no recording begins', async () => {
@@ -9092,7 +9190,7 @@ describe('the listening cue: when the presenter acts as it is said', () => {
     beni.clock.advance(CUE_MARGIN_MS);
     await settle();
 
-    expect(beni.timeline.slice(-4)).toEqual(['lightLeds blue', 'say', 'phase idle', 'turnLedsOff']);
+    expect(beni.timeline.slice(-4)).toEqual(['phase cueing', 'say', 'phase idle', 'turnLedsOff']);
     expect(phasesOf(beni).at(-1)).toBe('idle');
     expect(beni.clock.callsToCome).toBe(0);
   });
