@@ -739,8 +739,11 @@ function setUp(script: Script = {}): Beni {
       beni.timeline.push('speech cancelled');
       return { ok: true };
     },
-    // Only the startup readies the body, which the conversation does not.
+    // Only the startup readies the body, and pauses and resumes the robot's own wake-up, which the
+    // conversation does not.
     prepare: (): Promise<BodyCommandResult> => Promise.resolve({ ok: true }),
+    pauseOwnWakeUp: (): Promise<BodyCommandResult> => Promise.resolve({ ok: true }),
+    resumeOwnWakeUp: (): Promise<BodyCommandResult> => Promise.resolve({ ok: true }),
     // Like nebi's, renders the audio and has the robot play it, unless the robot refuses at once.
     say: async (text: string): Promise<BodySayResult> => {
       beni.timeline.push('say');

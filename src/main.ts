@@ -59,6 +59,7 @@ import type {
 } from './conversation/ports.ts';
 import { findActiveSources, selectSources } from './conversation/sources.ts';
 import { makeFailureLogger } from './errors.ts';
+import { pauseTheRobotsOwnWakeUp, resumeTheRobotsOwnWakeUp } from './robot-wake-up.ts';
 import {
   describeStartupChecks,
   fetchInboxLookup,
@@ -300,24 +301,35 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  warnAboutSources(
-    [...findSourceWarnings(sourceServers), ...(inboxLookup.ok ? [] : inboxLookup.warnings)],
-    logger,
-  );
-  process.stdout.write(
-    `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
-      `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
-      `${describeOutput(config.output)}\n`,
-  );
-  // Beni waits for its wake word, if it can hear one, and else for the talk key.
-  await conversation.start();
+  const wakeUpWarnings = await pauseTheRobotsOwnWakeUp(output);
+  // Whatever ends the session, the robot's own voice wake-up comes back as beni-voice lets the
+  // robot go, before the session ends, which would cancel the request.
+  try {
+    warnAboutStartup(
+      [
+        ...findSourceWarnings(sourceServers),
+        ...(inboxLookup.ok ? [] : inboxLookup.warnings),
+        ...wakeUpWarnings,
+      ],
+      logger,
+    );
+    process.stdout.write(
+      `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
+        `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
+        `${describeOutput(config.output)}\n`,
+    );
+    // Beni waits for its wake word, if it can hear one, and else for the talk key.
+    await conversation.start();
 
-  await waitUntilTheOperatorQuits(conversation, logger, quitting.signal);
-  // The signals are let go as the exit begins, so that a second Ctrl-C ends an exit that hangs.
-  for (const signal of QUIT_SIGNALS) {
-    process.off(signal, quit);
+    await waitUntilTheOperatorQuits(conversation, logger, quitting.signal);
+    // The signals are let go as the exit begins, so that a second Ctrl-C ends an exit that hangs.
+    for (const signal of QUIT_SIGNALS) {
+      process.off(signal, quit);
+    }
+    await conversation.shutdown();
+  } finally {
+    await resumeTheRobotsOwnWakeUp(output, logger);
   }
-  await conversation.shutdown();
   // Stops Beni's voice, and any request under way, without waiting for the servers to close.
   session.abort();
   // The turn under way, if any, then ends as a quit; one that hangs does not hold up the exit.
@@ -459,11 +471,12 @@ function makeRecorder(
 }
 
 /**
- * Warns of what the startup finds wrong in the sources. Beni starts anyway. As Phonon's warning
- * is, the line is for the presenter, on stderr, and the log event carries the same. Warning cannot
- * fail, so there is nothing to return.
+ * Warns of what the startup finds wrong and goes on with: in the sources, and the robot's own voice
+ * wake-up that could not be paused. Beni starts anyway. As Phonon's warning is, the line is for the
+ * presenter, on stderr, and the log event carries the same. Warning cannot fail, so there is
+ * nothing to return.
  */
-function warnAboutSources(warnings: readonly StartupWarning[], logger: Logger): void {
+function warnAboutStartup(warnings: readonly StartupWarning[], logger: Logger): void {
   for (const warning of warnings) {
     process.stderr.write(`${warning.line}\n`);
     logger.warn(warning.event, warning.fields);

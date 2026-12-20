@@ -437,7 +437,7 @@ export type LedState = LedColor | 'released' | 'off';
 
 /**
  * The robot's body, through nebi-cockpit. It offers only what beni-voice may do with the robot:
- * speak and light its LEDs, never move. While the robot is paused or faulted, its LEDs show it, so
+ * speak, light its LEDs and pause its own voice wake-up, never move. While the robot is paused or faulted, its LEDs show it, so
  * the LED commands leave them alone until it is resumed.
  */
 export interface RobotBody {
@@ -461,6 +461,13 @@ export interface RobotBody {
    * says why, and what the presenter can do about it, in whole sentences.
    */
   prepare(): Promise<BodyCommandResult>;
+  /**
+   * Pauses the robot's own offline voice wake-up while beni-voice drives the robot, as the robot's
+   * own assistant may answer to the same phrase as Beni (#159).
+   */
+  pauseOwnWakeUp(): Promise<BodyCommandResult>;
+  /** Resumes the robot's own voice wake-up, as beni-voice lets the robot go. */
+  resumeOwnWakeUp(): Promise<BodyCommandResult>;
 }
 
 /** Where Beni speaks: on the Mac's speaker, or through the robot's body. */

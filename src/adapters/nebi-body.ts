@@ -86,9 +86,10 @@ const WHAT_TO_DO =
 
 /**
  * The robot's body through nebi-cockpit. Its LEDs go through /api/eyes/color and
- * /api/eyes/release, the robot's mode comes from /api/status, and Beni's voice goes over
- * /ws/intercom: beni-voice renders it, and nebi-cockpit's own text-to-speech is never used. It
- * never calls a route that moves the robot.
+ * /api/eyes/release, the robot's mode comes from /api/status, the robot's own voice wake-up is
+ * paused and resumed through /api/audio/voice_wakeup, and Beni's voice goes over /ws/intercom:
+ * beni-voice renders it, and nebi-cockpit's own text-to-speech is never used. It never calls a
+ * route that moves the robot.
  */
 export function makeNebiBody(options: NebiBodyOptions): RobotBody {
   const fetchAnswer = (
@@ -191,6 +192,10 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
       }
       return { ok: true };
     },
+    // nebi pauses or resumes the robot's offline wake-word session (its set_voice_wakeup); it cannot
+    // read whether the session runs.
+    pauseOwnWakeUp: () => command('api/audio/voice_wakeup', { enabled: false }),
+    resumeOwnWakeUp: () => command('api/audio/voice_wakeup', { enabled: true }),
   };
 }
 
