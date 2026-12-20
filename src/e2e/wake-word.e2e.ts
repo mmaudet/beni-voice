@@ -14,6 +14,8 @@ import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { TurnEvent, VoiceDetector, WakeWordDetector } from '../conversation/ports.ts';
 import {
   BENI_NAME,
+  CUE_MARGIN_MS,
+  CUE_SLACK_MS,
   ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
@@ -27,6 +29,7 @@ import {
   MARGIN_OF_SILENCE_MS,
   parseLogRecords,
   PAUSE_AFTER_PHRASE_MS,
+  PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS,
   phasesOf,
   PRIMER_WORD,
   SILENT_PLAYBACK,
@@ -50,17 +53,16 @@ interface Case {
   /** What wakes Beni, said in the voice of the session's language. */
   readonly phrase: string;
   readonly question: string;
-  /** Said after a pause, or in one breath with the phrase, as one sentence. */
+  /**
+   * Said after a pause, or in one breath with the phrase, as one sentence. A question said in one
+   * breath is run with the listening cue on, and must be heard with no cue, which Beni renders at
+   * startup all the same. The pause, as long as the wait before the cue, is run with the cue off,
+   * where a wake-up begins the question at once.
+   */
   readonly how: 'after a pause' | 'in the same breath';
   /** What Beni must hear of the question: all of them, the question's first word among them. */
   readonly keyWords: readonly string[];
   readonly aside: Aside;
-  /**
-   * Whether Beni has its listening cue on. A question said in one breath with the phrase must be
-   * heard with no cue, which Beni then renders at startup all the same. The pause of the others, as
-   * long as the wait before the cue, is run with no cue, where a wake-up begins the question at once.
-   */
-  readonly listeningCue: boolean;
 }
 
 const FRENCH_ASIDE: Aside = { text: 'Quel temps fait-il à Paris ?', keyWords: ['temps', 'paris'] };
@@ -81,7 +83,6 @@ const CASES: readonly Case[] = [
     how: 'after a pause',
     keyWords: ['agenda', 'aujourd'],
     aside: FRENCH_ASIDE,
-    listeningCue: false,
   },
   {
     language: 'en',
@@ -90,7 +91,6 @@ const CASES: readonly Case[] = [
     how: 'after a pause',
     keyWords: ['calendar', 'today'],
     aside: ENGLISH_ASIDE,
-    listeningCue: false,
   },
   {
     language: 'fr',
@@ -99,7 +99,6 @@ const CASES: readonly Case[] = [
     how: 'in the same breath',
     keyWords: ['quel', 'temps', 'paris'],
     aside: FRENCH_OTHER_ASIDE,
-    listeningCue: true,
   },
   {
     language: 'en',
@@ -108,7 +107,6 @@ const CASES: readonly Case[] = [
     how: 'in the same breath',
     keyWords: ['what', 'calendar', 'today'],
     aside: ENGLISH_ASIDE,
-    listeningCue: true,
   },
 ];
 
@@ -142,7 +140,9 @@ beforeAll(async () => {
 
 describe.each(CASES)(
   'a "$phrase", then "$question" $how, in a $language session, through every real adapter but the microphone',
-  ({ language, phrase, question, how, keyWords, aside, listeningCue }) => {
+  ({ language, phrase, question, how, keyWords, aside }) => {
+    const listeningCue = how === 'in the same breath';
+
     it('is answered without a key press, from what is said after the phrase only', async ({
       skip,
     }) => {
@@ -330,22 +330,8 @@ const CUE_CASES: readonly CueCase[] = [
   },
 ];
 
-/**
- * The silence after the phrase that has Beni say its cue: it outlasts the 0.6 s that Beni listens
- * for speech after the phrase, which count the frames of the recording, so the replayed microphone,
- * which hands them out ten times as fast, needs no more.
- */
-const PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS = 1_200;
-
 /** How long Beni may take to hear the phrase, wait 0.6 s for speech and say its cue. */
 const CUE_LIMIT_MS = 20_000;
-
-/**
- * How long after the end of the cue the test says the question: the 0.5 s after which the recording
- * begins, and a margin for a Mac whose load delays its timers.
- */
-const CUE_MARGIN_MS = 500;
-const CUE_SLACK_MS = 700;
 
 describe.each(CUE_CASES)(
   'a "$phrase", a pause, then "$question", in a $language session, with the listening cue, through every real adapter but the microphone',
@@ -452,10 +438,12 @@ describe.each(CUE_CASES)(
         await conversation.waitUntilTheTurnEnds();
 
         expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
-        // The cue is no phase of its own: Beni listens from the phrase to the end of the question.
+        // Beni listens for the question that follows the phrase, says the cue, and listens again.
         expect(phasesOf(shown), `what was shown: ${JSON.stringify(shown)}`).toEqual([
           'opening',
           'waiting',
+          'listening',
+          'cueing',
           'listening',
           'transcribing',
           'thinking',
