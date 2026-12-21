@@ -557,6 +557,33 @@ describe("the room's silence at the start of a try", () => {
     ]);
     expect(rig.framesAtNotices.slice(-3)).toEqual([0, 31, 31 + ROOM_SILENCE_FRAMES]);
   });
+
+  it.each([
+    { debounceMs: 1000, frames: 63, told: '2 s' },
+    { debounceMs: 2000, frames: 63, told: '2 s' },
+    { debounceMs: 3000, frames: 94, told: '3 s' },
+  ])(
+    "lasts 2 s, or as long as the wake word detector's debounce if that is longer: $told for $debounceMs ms",
+    async ({ debounceMs, frames, told }) => {
+      // The sentence is asked for after the frames of silence that the debounce needs, and the noise
+      // is the level of those frames alone.
+      const rig = new Rig('robot');
+      rig.wakeWord.debounceMs = debounceMs;
+      const script = new Script()
+        .key('enter')
+        .quiet(frames)
+        .listen(PHRASE + '.'.repeat(12) + 'sss' + QUESTION_SILENCE);
+
+      await runScript(script, {}, rig);
+
+      expect(rig.lines[0]).toContain('noise -50.3 dBFS');
+      expect(rig.notices.slice(-2)).toEqual([
+        `Try 1 of 1: stay silent for ${told}, which is the room's noise.`,
+        'Try 1 of 1: say "Hé Beni, quelle heure est-il ?" now, then stay silent.',
+      ]);
+      expect(rig.framesAtNotices.slice(-2)).toEqual([0, frames]);
+    },
+  );
 });
 
 describe('the conditions of a run', () => {

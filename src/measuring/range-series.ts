@@ -26,6 +26,8 @@ export interface RangeSeriesOptions {
   readonly language: SessionLanguage;
   /** The silence that ends a question, from the question's settings. */
   readonly questionSilenceMs: number;
+  /** The time after a wake-up in which the wake word detector wakes Beni no more, by its own rule. */
+  readonly debounceMs: number;
   /** What the tries of each condition are run with: how many, where they print and say. */
   readonly runner: Omit<TryRunnerOptions, 'measurement'>;
 }
@@ -65,13 +67,21 @@ export class RangeSeries implements TriesRun {
   /** The postures at 1 m that are done, with the highest peak that each gave: null for none. */
   readonly #peaks = new Map<Posture, number | null>();
 
-  constructor({ conditions, voice, language, questionSilenceMs, runner }: RangeSeriesOptions) {
+  constructor({
+    conditions,
+    voice,
+    language,
+    questionSilenceMs,
+    debounceMs,
+    runner,
+  }: RangeSeriesOptions) {
     const stages = conditions.map((condition) => {
       const measurement = new WakeRange({
         condition,
         voice,
         language,
         silenceMs: questionSilenceMs,
+        debounceMs,
       });
       return { condition, measurement, runner: new TryRunner({ ...runner, measurement }) };
     });

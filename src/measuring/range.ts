@@ -16,9 +16,11 @@ const QUESTIONS: Readonly<Record<SessionLanguage, string>> = {
   en: 'what time is it?',
 };
 
-/** How long the room is silent at the start of a try, whose level is the noise: 2 s, 63 frames. */
+/**
+ * How long the room is silent at the start of a try, whose level is the noise: 2 s, 63 frames, or
+ * the wake word detector's debounce if that is longer, which the silence must outlast.
+ */
 const ROOM_SILENCE_MS = 2000;
-const ROOM_SILENCE_FRAMES = computeFrameCount(ROOM_SILENCE_MS);
 
 /**
  * How long a try listens after the wake-up, whatever the voice does: the command's own choice. A
@@ -53,6 +55,8 @@ export interface WakeRangeOptions {
   readonly language: SessionLanguage;
   /** The silence that ends a question, from the question's settings: 0.8 s by default. */
   readonly silenceMs: number;
+  /** The time after a wake-up in which the wake word detector wakes Beni no more, by its own rule. */
+  readonly debounceMs: number;
 }
 
 /** The room's silence, whose level is the noise: the frames of it heard so far. */
@@ -100,8 +104,9 @@ type Phase = Room | Listening;
  * frames that the voice detector hears as speech from the asking to the end of the question, with
  * the silence that ends a question counted as the conversation counts it.
  *
- * The 2 s of silence outlast the wake word detector's debounce, so that a try never has to wait for
- * it as the end of the phrase does, and a wake-up in them is not the phrase's: they start over.
+ * The room's silence is 2 s, or as long as the wake word detector's debounce if that is longer, so
+ * that it outlasts the debounce: a try never has to wait for it as the end of the phrase does, and a
+ * wake-up in it is not the phrase's: it starts over.
  */
 export class WakeRange implements TriesMeasurement {
   readonly name: string;
@@ -112,10 +117,16 @@ export class WakeRange implements TriesMeasurement {
   readonly #voice: VoiceMeter;
   readonly #sentence: string;
   readonly #silenceMs: number;
+  /** What the room's silence is told as, such as `2 s`, and the frames that it is. */
+  readonly #roomSilence: string;
+  readonly #roomSilenceFrames: number;
 
-  constructor({ condition, voice, language, silenceMs }: WakeRangeOptions) {
+  constructor({ condition, voice, language, silenceMs, debounceMs }: WakeRangeOptions) {
     this.#voice = voice;
     this.#silenceMs = silenceMs;
+    const roomSilenceMs = Math.max(ROOM_SILENCE_MS, debounceMs);
+    this.#roomSilence = `${String(roomSilenceMs / 1000)} s`;
+    this.#roomSilenceFrames = computeFrameCount(roomSilenceMs);
     this.#sentence = `${WAKE_PHRASES[language]}, ${QUESTIONS[language]}`;
     this.name = `range at ${describeRangeCondition(condition)}`;
     this.asks = `say "${this.#sentence}" once, then stay silent`;
@@ -127,7 +138,7 @@ export class WakeRange implements TriesMeasurement {
   }
 
   start(say: (message: string) => void): Try {
-    say("stay silent for 2 s, which is the room's noise.");
+    say(`stay silent for ${this.#roomSilence}, which is the room's noise.`);
     const state: { phase: Phase } = {
       phase: { kind: 'room', level: new LevelWindow(), frames: 0 },
     };
@@ -151,19 +162,21 @@ export class WakeRange implements TriesMeasurement {
   }
 
   /**
-   * Hears a frame of the room's silence. When the 2 s are over, the sentence is asked for and the
-   * listening begins, which this gives. A wake-up in the silence starts the 2 s over.
+   * Hears a frame of the room's silence. When it is over, the sentence is asked for and the
+   * listening begins, which this gives. A wake-up in the silence starts it over.
    */
   #hearRoom(room: Room, say: (message: string) => void, heard: Hearing): Listening | null {
     if (heard.woke) {
       room.level.take();
       room.frames = 0;
-      say("Beni woke in the room's silence, which starts over: stay silent for 2 s.");
+      say(
+        `Beni woke in the room's silence, which starts over: stay silent for ${this.#roomSilence}.`,
+      );
       return null;
     }
     room.level.add(heard.frame);
     room.frames += 1;
-    if (room.frames < ROOM_SILENCE_FRAMES) {
+    if (room.frames < this.#roomSilenceFrames) {
       return null;
     }
     say(`say "${this.#sentence}" now, then stay silent.`);

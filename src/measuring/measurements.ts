@@ -88,6 +88,7 @@ const MAKERS: Readonly<
       voice: settings.voice,
       language: settings.language,
       questionSilenceMs: settings.questionSilenceMs,
+      debounceMs: settings.wakeWord.debounceMs,
       runner,
     }),
 };
