@@ -599,6 +599,40 @@ describe('the end of a measuring', () => {
     });
     expectPausedAroundTheLines(rig.events);
   });
+
+  it.each([
+    [
+      'a detector cannot tell',
+      (rig: Rig) => {
+        rig.voice.override = (index) =>
+          index === 20 ? Promise.resolve({ ok: false, error: 'the model broke' }) : undefined;
+      },
+    ],
+    [
+      'the microphone is lost',
+      (rig: Rig) => {
+        rig.afterEachLine = (lines) => {
+          if (lines.length === 1) {
+            rig.microphone.lose('the robot disconnected');
+          }
+        };
+      },
+    ],
+  ])(
+    'drops what the microphone holds, before the wake-up is resumed, when %s',
+    async (_, makeItFail) => {
+      const rig = new Rig();
+      rig.microphone.audio = framesOf(1000, 47);
+      makeItFail(rig);
+
+      const result = await rig.run();
+
+      expect(result.ok).toBe(false);
+      const dropped = rig.events.indexOf('microphone is discarded');
+      expect(dropped).toBeGreaterThan(-1);
+      expect(dropped).toBeLessThan(rig.events.indexOf('resume'));
+    },
+  );
 });
 
 describe('refusing to start', () => {
