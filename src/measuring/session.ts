@@ -11,7 +11,7 @@ import { formatMeasurement, type Measurement } from './line.ts';
 import { type MeasurementName, makeMeasurement } from './measurements.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
 import type { TryKey } from './tries.ts';
-import { type RunStep, type TriesMeasurement, TryRunner } from './try-runner.ts';
+import { type InOrder, type RunStep, type TriesMeasurement, TryRunner } from './try-runner.ts';
 
 /** What the session is given to hear with, to print with, and to keep the robot quiet with. */
 export interface MeasuringPorts {
@@ -98,7 +98,8 @@ const BEHIND_LIMIT_FRAMES = Math.ceil(
  * With `tries`, it measures one thing at a time instead, in tries that the operator's keys drive:
  * a line of figures for each try as it ends, and a summary after the last (see try-runner.ts).
  * Only the wake word detector reads every frame then, and what a try needs of the voice detector it
- * asks for itself. The gain, the privacy and the robot's wake-up are the same.
+ * asks for itself. A try is told of what happens outside the audio in its place among the frames,
+ * as it is told of the keys. The gain, the privacy and the robot's wake-up are the same.
  *
  * With the robot's output, the robot's own voice wake-up is paused before the first line and
  * resumed on every way out: a stop, an interrupt, a failure, a refusal. The session refuses to
@@ -174,11 +175,19 @@ export async function runMeasuringSession(
 interface MeasuringMode {
   /** What the operator is told as the measuring begins. */
   readonly description: string;
+  /** What the operator is told after it, such as why a figure is not given: one notice for each. */
+  readonly notes: readonly string[];
   /** Hears the next frame, and says how the session goes on, which a failure of a detector ends. */
   hear(frame: AudioFrame): Promise<RunStep>;
   /** Hears a key, if keys drive what is measured; null for a measuring that reads none. */
   readonly press: ((key: TryKey) => void) | null;
 }
+
+/**
+ * Something that happened outside the audio, which takes its place among the frames: the end of a
+ * cue that Beni said, for one. It is run once the frames that came before it have been read.
+ */
+type Occurrence = () => void;
 
 const GO_ON: RunStep = { kind: 'go-on' };
 
@@ -192,7 +201,7 @@ async function listenAndPrint(
 ): Promise<MeasuringResult> {
   const { recorder, say } = ports;
   const { gainDb, signal } = options;
-  const heard = new WaitingQueue<AudioFrame | TryKey>(BEHIND_LIMIT_FRAMES);
+  const heard = new WaitingQueue<AudioFrame | TryKey | Occurrence>(BEHIND_LIMIT_FRAMES);
   /** What the session comes to, as soon as it ends: a stop, a loss or a failure, the first. */
   const ending = Promise.withResolvers<MeasuringResult>();
   let isOver = false;
@@ -212,17 +221,20 @@ async function listenAndPrint(
     end({ ok: true });
   };
   const keysEnding = new AbortController();
-  /** Takes in a frame or a key, and fails the session if the detectors are too far behind. */
-  const push = (sound: AudioFrame | TryKey): void => {
+  /**
+   * Takes in a frame, a key or an occurrence, and fails the session if the detectors are too far
+   * behind.
+   */
+  const push = (sound: AudioFrame | TryKey | Occurrence): void => {
     if (!heard.push(sound)) {
       fail(`the detectors are ${String(BEHIND_LIMIT_MS / 1000)} s behind the microphone`);
     }
   };
 
   /**
-   * Reads the frames and the keys in turn, in the order that they came, until the session is over.
-   * Nobody waits for it, so a detector that hangs holds up nothing: the end does not wait for the
-   * reading in flight, and what the reading gives after the end is dropped.
+   * Reads the frames, the keys and the occurrences in turn, in the order that they came, until the
+   * session is over. Nobody waits for it, so a detector that hangs holds up nothing: the end does
+   * not wait for the reading in flight, and what the reading gives after the end is dropped.
    */
   const readAll = async (mode: MeasuringMode): Promise<void> => {
     for (;;) {
@@ -232,6 +244,10 @@ async function listenAndPrint(
       }
       if (typeof sound === 'string') {
         mode.press?.(sound);
+        continue;
+      }
+      if (typeof sound === 'function') {
+        sound();
         continue;
       }
       const step = await mode.hear(applyGain(sound, gainDb));
@@ -280,8 +296,11 @@ async function listenAndPrint(
         const mode =
           options.tries === undefined
             ? makeLinesMode(ports, options, hasEnded)
-            : makeTriesMode(ports, options, options.tries, hasEnded);
+            : makeTriesMode(ports, options, options.tries, { hasEnded, inOrder: push });
         say(mode.description);
+        for (const note of mode.notes) {
+          say(note);
+        }
         readAll(mode).catch((error: unknown) => {
           fail(describeError(error));
         });
@@ -310,6 +329,7 @@ function makeLinesMode(
   const halfSeconds = new HalfSeconds();
   return {
     description: describeMeasuring(options),
+    notes: [],
     press: null,
     hear: async (frame) => {
       const voiceFigures = await voiceMetering.read(frame);
@@ -342,12 +362,13 @@ function makeLinesMode(
 /**
  * Makes the mode that reads the wake word detector's figures for each frame, in one stretch for
  * the whole run, and hands them with the frame to the runner of the tries, which the keys drive.
+ * What happens outside the audio, which a try is told of, comes among the frames by `inOrder`.
  */
 function makeTriesMode(
   { voice, wakeWord, print, say }: MeasuringPorts,
   options: MeasuringOptions,
   tries: TriesOptions,
-  hasEnded: () => boolean,
+  { hasEnded, inOrder }: { hasEnded: () => boolean; inOrder: InOrder },
 ): MeasuringMode {
   const triesMeasurement = makeMeasurement(tries.measurement, {
     voice,
@@ -363,11 +384,13 @@ function makeTriesMode(
     gainDb: options.gainDb,
     print,
     say,
+    inOrder,
     hasEnded,
   });
   const wakeWordMetering = wakeWord.start();
   return {
     description: describeTries(options, tries, triesMeasurement),
+    notes: triesMeasurement.notes,
     press: (key) => {
       runner.press(key);
     },
