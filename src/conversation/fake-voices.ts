@@ -38,6 +38,47 @@ export function makeThrowingVoice(name: string, message: string): VoiceProvider 
   };
 }
 
+/** A voice that speaks the given pieces, and then fails, with the reason as one more piece. */
+export function makeFailingAfterVoice(
+  name: string,
+  pieces: readonly Uint8Array[],
+  error: string,
+): VoiceProvider {
+  return {
+    name,
+    synthesize: () =>
+      ReadableStream.from<SpeechPiece>([
+        ...pieces.map((bytes): SpeechPiece => ({ ok: true, bytes })),
+        { ok: false, error },
+      ]),
+  };
+}
+
+/** A voice that speaks the given pieces, and then breaks its contract: its pieces end in a throw. */
+export function makeThrowingAfterVoice(
+  name: string,
+  pieces: readonly Uint8Array[],
+  message: string,
+): VoiceProvider {
+  return {
+    name,
+    synthesize: () => {
+      let next = 0;
+      return new ReadableStream<SpeechPiece>({
+        pull: (controller) => {
+          const bytes = pieces[next];
+          next += 1;
+          if (bytes === undefined) {
+            return Promise.reject(new Error(message));
+          }
+          controller.enqueue({ ok: true, bytes });
+          return Promise.resolve();
+        },
+      });
+    },
+  };
+}
+
 /** A voice that ends without a single piece. */
 export function makeSilentVoice(name: string): VoiceProvider {
   return {

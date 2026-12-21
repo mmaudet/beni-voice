@@ -1,3 +1,4 @@
+import { SilentEndCutter } from '../audio/silent-end.ts';
 import { isPlayableWav } from '../audio/wav.ts';
 import { describeError } from '../errors.ts';
 import type { SessionLanguage } from './language.ts';
@@ -7,9 +8,15 @@ import type { Clock, SpeechPiece, Synthesis, VoiceProvider } from './ports.ts';
 export const NO_AUDIO = 'gave no audio';
 
 /**
- * Asks the voice for the text's audio, until the signal, if given, aborts the request. A voice that
- * throws breaks its contract: its throw ends its pieces as a failure, so that the next voice still
- * gets its turn.
+ * Asks the voice for the text's audio, until the signal, if given, aborts the request. The pieces
+ * that this gives end 50 ms after the voice's last sound: Phonon ends what it says with 0.3 to 1.1
+ * s of silence, and say with 0.2 s, which the Mac would play and the robot would wait through. The
+ * silence before the voice and between its sounds is left as it is, and so is the audio of a voice
+ * with no sound at all. A run of silence goes on once a sound follows it, so that a voice that
+ * streams has its sounds go on as they come.
+ *
+ * A voice that throws breaks its contract: its throw ends its pieces as a failure, so that the next
+ * voice still gets its turn. What the voice said before it failed or threw is all given, as it came.
  */
 export async function* askForSpeech(
   voice: VoiceProvider,
@@ -17,10 +24,27 @@ export async function* askForSpeech(
   language: SessionLanguage,
   signal?: AbortSignal,
 ): AsyncGenerator<SpeechPiece> {
+  const cutter = new SilentEndCutter();
   try {
-    yield* voice.synthesize(text, language, signal);
+    for await (const piece of voice.synthesize(text, language, signal)) {
+      if (piece.ok) {
+        yield* asPieces(cutter.push(piece.bytes));
+      } else {
+        yield* asPieces(cutter.release());
+        yield piece;
+      }
+    }
+    yield* asPieces(cutter.end());
   } catch (error: unknown) {
+    yield* asPieces(cutter.release());
     yield { ok: false, error: describeError(error) };
+  }
+}
+
+/** The bytes as a piece of speech, or none when there are none. */
+function* asPieces(bytes: Uint8Array): Generator<SpeechPiece> {
+  if (bytes.length > 0) {
+    yield { ok: true, bytes };
   }
 }
 
