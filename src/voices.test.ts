@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
+import { describeHowToAddKey, GRADIUM_API_KEY_ITEM } from './adapters/keychain.ts';
+import type { PhononProblem } from './adapters/phonon-voice.ts';
 import type { VoiceSettings } from './config.ts';
-import { makeVoiceLimits, makeVoices, PHONON_FIXES, type VoiceDependencies } from './voices.ts';
+import {
+  makeVoiceLimits,
+  makeVoices,
+  PHONON_FIXES,
+  startVoices,
+  type VoiceDependencies,
+  type VoiceStartupPorts,
+  type VoiceStartupSettings,
+} from './voices.ts';
 
 const SETTINGS: VoiceSettings = {
   order: ['phonon', 'gradium', 'say'],
@@ -86,5 +96,189 @@ describe('what the presenter can do about each thing that keeps Phonon from spea
     ]);
     expect(PHONON_FIXES['no answer']).toContain('scripts/phonon.sh start');
     expect(PHONON_FIXES.language).toContain('BENI_VOICES=gradium,say');
+  });
+});
+
+const STARTUP_SETTINGS: VoiceStartupSettings = {
+  voices: SETTINGS,
+  language: 'fr',
+  output: { kind: 'mac' },
+};
+
+const GRADIUM_KEY_FIX = describeHowToAddKey(GRADIUM_API_KEY_ITEM);
+
+/** The ports of the startup, which a test scripts and reads back what the startup did with. */
+function makeStartupPorts(overrides: Partial<VoiceStartupPorts> = {}): {
+  readonly ports: VoiceStartupPorts;
+  readonly notices: string[];
+  readonly keysAskedFor: string[];
+  readonly phononChecks: number[];
+  readonly tempDirs: string[];
+} {
+  const notices: string[] = [];
+  const keysAskedFor: string[] = [];
+  const phononChecks: number[] = [];
+  const tempDirs: string[] = [];
+  const ports: VoiceStartupPorts = {
+    fetchKey: (item) => {
+      keysAskedFor.push(item.account);
+      return Promise.resolve({ ok: true, secret: 'a-key-that-the-test-made-up' });
+    },
+    fetchPhononProblem: () => {
+      phononChecks.push(phononChecks.length + 1);
+      return Promise.resolve(null);
+    },
+    tell: (notice) => {
+      notices.push(notice);
+    },
+    makeTempDir: () => {
+      tempDirs.push('/nowhere');
+      return '/nowhere';
+    },
+    ...overrides,
+  };
+  return { ports, notices, keysAskedFor, phononChecks, tempDirs };
+}
+
+describe('the start of the voice chain, which beni-voice and the command that measures share', () => {
+  it('has each voice of the order once Gradium has its key and Phonon speaks, and tells nothing', async () => {
+    const { ports, notices, keysAskedFor, phononChecks } = makeStartupPorts();
+
+    const started = await startVoices(STARTUP_SETTINGS, new AbortController().signal, ports);
+
+    expect(started?.voices.map((voice) => voice.name)).toEqual(['phonon', 'gradium', 'say']);
+    expect(started?.remedies).toEqual([]);
+    expect(notices).toEqual([]);
+    expect(keysAskedFor).toEqual(['gradium.ai']);
+    expect(phononChecks).toHaveLength(1);
+  });
+
+  it('leaves Gradium out, and tells why and how to bring it back, when its key cannot be read from the Keychain', async () => {
+    const { ports, notices } = makeStartupPorts({
+      fetchKey: () => Promise.resolve({ ok: false, error: 'the item could not be found' }),
+    });
+
+    const started = await startVoices(STARTUP_SETTINGS, new AbortController().signal, ports);
+
+    expect(started?.voices.map((voice) => voice.name)).toEqual(['phonon', 'say']);
+    expect(started?.remedies).toEqual([`Gradium: ${GRADIUM_KEY_FIX}`]);
+    expect(notices).toEqual([
+      'Gradium is off, as its key could not be read from the Keychain: the item could not be found\n' +
+        `${GRADIUM_KEY_FIX}\n`,
+    ]);
+  });
+
+  it('leaves Phonon out, and tells why and how to bring it back, when it cannot speak', async () => {
+    const problem: PhononProblem = {
+      kind: 'no answer',
+      reason: 'its server at http://127.0.0.1:8880/v1 did not answer: fetch failed',
+    };
+    const { ports, notices } = makeStartupPorts({
+      fetchPhononProblem: () => Promise.resolve(problem),
+    });
+
+    const started = await startVoices(STARTUP_SETTINGS, new AbortController().signal, ports);
+
+    expect(started?.voices.map((voice) => voice.name)).toEqual(['gradium', 'say']);
+    expect(started?.remedies).toEqual([`Phonon: ${PHONON_FIXES['no answer']}`]);
+    expect(notices).toEqual([
+      `Phonon is off, as ${problem.reason}.\n${PHONON_FIXES['no answer']}\n`,
+    ]);
+  });
+
+  it('has no voice, and the way to bring back each, Gradium first, when each voice of the order is off', async () => {
+    const { ports, notices } = makeStartupPorts({
+      fetchKey: () => Promise.resolve({ ok: false, error: 'no key' }),
+      fetchPhononProblem: () => Promise.resolve({ kind: 'language', reason: 'it speaks French' }),
+    });
+
+    const started = await startVoices(
+      { ...STARTUP_SETTINGS, voices: { ...SETTINGS, order: ['phonon', 'gradium'] } },
+      new AbortController().signal,
+      ports,
+    );
+
+    expect(started?.voices).toEqual([]);
+    expect(started?.remedies).toEqual([
+      `Gradium: ${GRADIUM_KEY_FIX}`,
+      `Phonon: ${PHONON_FIXES.language}`,
+    ]);
+    expect(notices).toHaveLength(2);
+  });
+
+  it('asks for no key and checks no server of a voice that the order leaves out', async () => {
+    const { ports, keysAskedFor, phononChecks } = makeStartupPorts();
+
+    const started = await startVoices(
+      { ...STARTUP_SETTINGS, voices: { ...SETTINGS, order: ['say'] } },
+      new AbortController().signal,
+      ports,
+    );
+
+    expect(started?.voices.map((voice) => voice.name)).toEqual(['say']);
+    expect(keysAskedFor).toEqual([]);
+    expect(phononChecks).toEqual([]);
+  });
+
+  it('makes the folder of the voice that says once, after the checks', async () => {
+    const { ports, tempDirs } = makeStartupPorts();
+
+    await startVoices(STARTUP_SETTINGS, new AbortController().signal, ports);
+
+    expect(tempDirs).toHaveLength(1);
+  });
+
+  it('is given up, with nothing told and no folder made, when the signal aborts as the key is read', async () => {
+    const quit = new AbortController();
+    const { ports, notices, phononChecks, tempDirs } = makeStartupPorts({
+      fetchKey: () => {
+        quit.abort();
+        return Promise.resolve({ ok: false, error: 'the read was aborted' });
+      },
+    });
+
+    const started = await startVoices(STARTUP_SETTINGS, quit.signal, ports);
+
+    expect(started).toBeNull();
+    expect(notices).toEqual([]);
+    expect(phononChecks).toEqual([]);
+    expect(tempDirs).toEqual([]);
+  });
+
+  it('is given up, with the notice of Gradium told and none of Phonon, when the signal aborts as Phonon is checked', async () => {
+    const quit = new AbortController();
+    const { ports, notices, tempDirs } = makeStartupPorts({
+      fetchKey: () => Promise.resolve({ ok: false, error: 'no key' }),
+      fetchPhononProblem: () => {
+        quit.abort();
+        return Promise.resolve({ kind: 'no answer', reason: 'the check was aborted' });
+      },
+    });
+
+    const started = await startVoices(STARTUP_SETTINGS, quit.signal, ports);
+
+    expect(started).toBeNull();
+    expect(notices).toEqual([
+      expect.stringContaining('Gradium is off, as its key could not be read from the Keychain'),
+    ]);
+    expect(tempDirs).toEqual([]);
+  });
+
+  it('limits the voices as the output does', async () => {
+    const seen: (number | null)[] = [];
+    const { ports } = makeStartupPorts({
+      fetchPhononProblem: (options) => {
+        seen.push(options.limits.wholeLimitMs);
+        return Promise.resolve(null);
+      },
+    });
+
+    await startVoices(
+      { ...STARTUP_SETTINGS, output: { kind: 'robot' } },
+      new AbortController().signal,
+      ports,
+    );
+
+    expect(seen).toEqual([10_000]);
   });
 });

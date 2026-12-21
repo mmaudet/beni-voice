@@ -1,22 +1,13 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { makeFfmpegRecorder } from './adapters/ffmpeg-recorder.ts';
 import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
-import {
-  describeHowToAddKey,
-  fetchKeychainSecret,
-  GRADIUM_API_KEY_ITEM,
-} from './adapters/keychain.ts';
 import {
   startLivekitWakeWordDetector,
   WAKE_WORD_MODEL_PATH,
 } from './adapters/livekit-wake-word.ts';
 import { makeNebiBodyWithMeter, SETUP_WIFI_HINT } from './adapters/nebi-body.ts';
 import { makeNebiIntercom } from './adapters/nebi-intercom.ts';
-import { fetchPhononProblem, type PhononVoiceOptions } from './adapters/phonon-voice.ts';
 import { makeRobotRecorder } from './adapters/robot-recorder.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
@@ -28,7 +19,7 @@ import { MEASURE_USAGE, parseMeasureArguments } from './measuring/arguments.ts';
 import { makeMacCueOutput, makeRobotCueOutput } from './measuring/cue.ts';
 import { type CueRendering, renderListeningCue, type RenderedCue } from './measuring/render-cue.ts';
 import { type MeasuringPorts, runMeasuringSession } from './measuring/session.ts';
-import { makeVoiceLimits, makeVoices, PHONON_FIXES } from './voices.ts';
+import { startVoices } from './voices.ts';
 
 // `npm run measure` prints what Beni's ears hear, as numbers, every half second, through the
 // microphone that Beni's service uses, until Ctrl-C. With the name of a measurement, as
@@ -159,52 +150,16 @@ function refuse(reason: string): number {
 }
 
 /**
- * Renders the listening cue with the voice chain as beni-voice starts it: Gradium's key from the
- * Keychain, a check that Phonon can speak, and the chain in the order of the settings, whose voices
- * that are off are told on stderr as beni-voice tells them. The startup of beni-voice is main.ts's;
- * what the two share is voices.ts and the rendering of a phrase.
+ * Renders the listening cue with the voice chain as beni-voice starts it, which voices.ts does for
+ * both: the voices that are off are told on stderr as beni-voice tells them. A stop during the
+ * start renders nothing, and the command ends as it stops.
  */
 async function renderTheCue(config: Config, signal: AbortSignal): Promise<CueRendering> {
-  const remedies: string[] = [];
-  const gradiumKey = config.voices.order.includes('gradium')
-    ? await fetchKeychainSecret(GRADIUM_API_KEY_ITEM, signal)
-    : null;
-  if (gradiumKey !== null && !gradiumKey.ok) {
-    const fix = describeHowToAddKey(GRADIUM_API_KEY_ITEM);
-    process.stderr.write(
-      `Gradium is off, as its key could not be read from the Keychain: ${gradiumKey.error}\n${fix}\n`,
-    );
-    remedies.push(`Gradium: ${fix}`);
+  const started = await startVoices(config, signal);
+  if (started === null) {
+    return { ok: false, error: 'Measuring was stopped before the listening cue was rendered.' };
   }
-  const limits = makeVoiceLimits(config.output.kind);
-  const phononOptions: PhononVoiceOptions = {
-    url: config.voices.phononUrl,
-    voices: config.voices.phonon,
-    limits,
-    signal,
-  };
-  const phononProblem = config.voices.order.includes('phonon')
-    ? await fetchPhononProblem(phononOptions, config.language)
-    : null;
-  if (phononProblem !== null) {
-    const fix = PHONON_FIXES[phononProblem.kind];
-    process.stderr.write(`Phonon is off, as ${phononProblem.reason}.\n${fix}\n`);
-    remedies.push(`Phonon: ${fix}`);
-  }
-  // The voice that says needs a file, which it deletes right after it has rendered: the directory
-  // goes at the exit, as beni-voice's does.
-  const tempDir = mkdtempSync(join(tmpdir(), 'beni-voice-'));
-  process.on('exit', () => {
-    rmSync(tempDir, { recursive: true, force: true });
-  });
-  const voices = makeVoices(config.voices, {
-    phonon: phononProblem === null ? phononOptions : null,
-    gradiumKey: gradiumKey?.ok ? gradiumKey.secret : null,
-    limits,
-    tempDir,
-    signal,
-  });
-  return renderListeningCue({ voices, remedies, language: config.language });
+  return renderListeningCue({ ...started, language: config.language });
 }
 
 /**

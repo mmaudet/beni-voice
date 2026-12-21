@@ -1,18 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { makeFfmpegRecorder } from './adapters/ffmpeg-recorder.ts';
 import { makeFfplaySpeaker } from './adapters/ffplay-speaker.ts';
 import { makeJsonLogger } from './adapters/json-logger.ts';
-import {
-  describeHowToAddKey,
-  fetchKeychainSecret,
-  GRADIUM_API_KEY_ITEM,
-  LLM_API_KEY_ITEM,
-} from './adapters/keychain.ts';
+import { describeHowToAddKey, fetchKeychainSecret, LLM_API_KEY_ITEM } from './adapters/keychain.ts';
 import {
   startLivekitWakeWordDetector,
   WAKE_WORD_MODEL_PATH,
@@ -20,7 +12,6 @@ import {
 import { makeNebiBody, SETUP_WIFI_HINT } from './adapters/nebi-body.ts';
 import { type IntercomSession, makeNebiIntercom } from './adapters/nebi-intercom.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
-import { fetchPhononProblem, type PhononVoiceOptions } from './adapters/phonon-voice.ts';
 import { makeRobotRecorder } from './adapters/robot-recorder.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
@@ -56,7 +47,7 @@ import {
   findStartupProblems,
   type StartupWarning,
 } from './startup.ts';
-import { makeVoiceLimits, makeVoices, PHONON_FIXES } from './voices.ts';
+import { startVoices } from './voices.ts';
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
@@ -124,50 +115,12 @@ async function main(): Promise<number> {
     apiKey: apiKey.secret,
     timeoutMs: LLM_TIMEOUT_MS,
   });
-  /** How to bring back each voice of the order that is off, as its warning says. */
-  const remedies: string[] = [];
-  const gradiumKey = config.voices.order.includes('gradium')
-    ? await fetchKeychainSecret(GRADIUM_API_KEY_ITEM, session.signal)
-    : null;
-  if (hasQuit()) {
+  // The voices that are off are told of as they are found, and a quit during the start ends it.
+  const startedVoices = await startVoices(config, session.signal);
+  if (startedVoices === null) {
     return endAsAQuit();
   }
-  if (gradiumKey !== null && !gradiumKey.ok) {
-    const fix = describeHowToAddKey(GRADIUM_API_KEY_ITEM);
-    process.stderr.write(
-      `Gradium is off, as its key could not be read from the Keychain: ${gradiumKey.error}\n${fix}\n`,
-    );
-    remedies.push(`Gradium: ${fix}`);
-  }
-  const voiceLimits = makeVoiceLimits(config.output.kind);
-  const phononOptions: PhononVoiceOptions = {
-    url: config.voices.phononUrl,
-    voices: config.voices.phonon,
-    limits: voiceLimits,
-    signal: session.signal,
-  };
-  const phononProblem = config.voices.order.includes('phonon')
-    ? await fetchPhononProblem(phononOptions, config.language)
-    : null;
-  if (hasQuit()) {
-    return endAsAQuit();
-  }
-  if (phononProblem !== null) {
-    const fix = PHONON_FIXES[phononProblem.kind];
-    process.stderr.write(`Phonon is off, as ${phononProblem.reason}.\n${fix}\n`);
-    remedies.push(`Phonon: ${fix}`);
-  }
-  const tempDir = mkdtempSync(join(tmpdir(), 'beni-voice-'));
-  process.on('exit', () => {
-    rmSync(tempDir, { recursive: true, force: true });
-  });
-  const voices = makeVoices(config.voices, {
-    phonon: phononProblem === null ? phononOptions : null,
-    gradiumKey: gradiumKey?.ok ? gradiumKey.secret : null,
-    limits: voiceLimits,
-    tempDir,
-    signal: session.signal,
-  });
+  const { voices, remedies } = startedVoices;
   if (voices.length === 0) {
     process.stderr.write(
       'beni-voice has no voice left to speak with. Bring one back, or add "say" to voices.order ' +
