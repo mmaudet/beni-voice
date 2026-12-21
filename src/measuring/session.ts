@@ -111,16 +111,19 @@ const BEHIND_LIMIT_FRAMES = Math.ceil(
  * With `tries`, it measures one thing at a time instead, in tries that the operator's keys drive:
  * a line of figures for each try as it ends, and a summary after the last try of a run (see
  * try-runner.ts), which the range gives for each of its conditions, and then the line of the
- * largest gain (see range-series.ts). Only the wake word detector reads every frame then, and what a try needs of the voice detector it
- * asks for itself. A try may ask the output for what it measures, as the echo of the cue does by
- * having Beni say the cue, and is told what the output does in its place among the frames, as it
- * is told of the keys. The gain, the privacy and the robot's wake-up are the same.
+ * largest gain (see range-series.ts). Only the wake word detector reads every frame then, and what
+ * a try needs of the voice detector it asks for itself. A try may ask the output for what it
+ * measures, as the echo of the cue does by having Beni say the cue, and is told what the output
+ * does in its place among the frames, as it is told of the keys. The gain, the privacy and the
+ * robot's wake-up are the same.
  *
  * With the robot's output, the robot's own voice wake-up is paused before the first line and
  * resumed on every way out: a stop, an interrupt, a failure, a refusal. The session refuses to
- * start, with why, when the microphone is not ready, or the wake-up cannot be paused: the robot's
- * own assistant may answer to "Hé Beni" too, as next to the real robot, on 2026-12-20, it changed
- * its posture by itself once with the wake-up on (#159, see robot-wake-up.ts).
+ * start, with why, when the Mac's microphone is asked to measure what only the robot's can, as the
+ * range, before it touches anything; when the microphone is not ready; or when the wake-up cannot
+ * be paused: the robot's own assistant may answer to "Hé Beni" too, as next to the real robot, on
+ * 2026-12-20, it changed its posture by itself once with the wake-up on (#159, see
+ * robot-wake-up.ts).
  */
 export async function runMeasuringSession(
   ports: MeasuringPorts,
