@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from './frames.ts';
-import { applyGain, isGainDb } from './gain.ts';
+import { applyGain, isGainDb, largestGainDb } from './gain.ts';
 
-// The expected values are the ticket's (#180, and #188 for the negative one), worked out by hand: 20
-// dB is a factor of 10, 6 dB about 2 and 24 dB about 15.85, which a calculator gives.
+// The expected values are the ticket's (#180, #183 for the largest gain, and #188 for the negative
+// one), worked out by hand: 20 dB is a factor of 10, 6 dB about 2 and 24 dB about 15.85, which a
+// calculator gives.
 
 /** A frame whose first samples are the given ones, and whose others are 0. */
 function frameOf(...samples: readonly number[]): AudioFrame {
@@ -69,5 +70,59 @@ describe('the gains that a trial may ask for', () => {
 
   it.each([-1, 25, 0.5, Number.NaN, Number.POSITIVE_INFINITY])('refuses %s dB', (gainDb) => {
     expect(isGainDb(gainDb)).toBe(false);
+  });
+});
+
+describe('the largest gain that keeps a peak under full scale', () => {
+  it('is 9 dB for a peak of -9.5 dBFS, which 10 dB would take 0.5 dB over', () => {
+    expect(largestGainDb(-9.5)).toBe(9);
+  });
+
+  it('is 24 dB, the most that a gain may be, for a peak far below full scale', () => {
+    expect(largestGainDb(-60)).toBe(24);
+  });
+
+  it('is 0 dB for a peak at 0 dBFS, which no gain keeps under full scale', () => {
+    expect(largestGainDb(0)).toBe(0);
+  });
+
+  it.each([
+    { peakDbfs: -0.1, gainDb: 0 },
+    { peakDbfs: -1, gainDb: 0 },
+    { peakDbfs: -1.5, gainDb: 1 },
+    { peakDbfs: -9, gainDb: 8 },
+    { peakDbfs: -23.9, gainDb: 23 },
+    { peakDbfs: -24, gainDb: 23 },
+    { peakDbfs: -24.1, gainDb: 24 },
+  ])(
+    'is $gainDb dB for a peak of $peakDbfs dBFS, as a gain that reaches 0 dBFS is not under it',
+    ({ peakDbfs, gainDb }) => {
+      expect(largestGainDb(peakDbfs)).toBe(gainDb);
+    },
+  );
+
+  it('is 0 dB for a peak over full scale, which only a figure that was not measured can be', () => {
+    expect(largestGainDb(3)).toBe(0);
+  });
+
+  it('is 24 dB for audio with no sound, whose peak is minus infinity', () => {
+    expect(largestGainDb(Number.NEGATIVE_INFINITY)).toBe(24);
+  });
+
+  it('keeps a peak that a trial gain leaves in 16 bits under full scale, so that applyGain does not cut it', () => {
+    // A frame whose peak is 10000 is -10.3 dBFS: the largest gain is 10 dB, and 10000 at 10 dB is
+    // 31623, under 32768, where 11 dB would give 35 000 and be cut.
+    const frame = new Int16Array(512);
+    frame[0] = 10_000;
+
+    const gainDb = largestGainDb(20 * Math.log10(10_000 / 32_768));
+
+    expect(gainDb).toBe(10);
+    expect(applyGain(frame, gainDb)[0]).toBe(31_623);
+    expect(applyGain(frame, gainDb + 1)[0]).toBe(32_767);
+  });
+
+  it('refuses a peak that is no number, which only a bug can give', () => {
+    expect(() => largestGainDb(Number.NaN)).toThrow(RangeError);
   });
 });
