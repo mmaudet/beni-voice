@@ -11,10 +11,11 @@ export const GAP_LIMIT_MS = 2000;
 /**
  * The longest that the first stretch of voice after the wake frame may last to be the tail of "Hé
  * Beni", which a pause follows: 0.5 s. A first stretch that lasts more than that is the question
- * itself, said with no pause that the voice detector hears, and its gap is 0 ms. The bound was
- * settled for #183 from what the grilling of #172 found: the wake word fires up to about 0.32 s
- * before the phrase ends, so a tail past the wake frame is shorter than that, and 0.5 s leaves room
- * above it. #181's figures check it at #184's session, on the robot.
+ * itself, said with no pause that the voice detector hears, and its gap is 0 ms. The bound comes
+ * from the tests of the wake word detector (MAX_FRAMES_BEFORE_THE_END, in
+ * src/adapters/livekit-wake-word.test.ts), which accept its wake-up up to 10 frames, 0.32 s, before
+ * the end of "Hé Beni" as `say` says it: a tail past the wake frame may be as long as that there,
+ * and 0.5 s leaves room above it. #181's figures check it at #184's session, on the robot.
  *
  * The stretch is counted in the frames after the wake frame. 0.5 s is 15.6 frames of 32 ms, so a
  * first stretch of 15 frames, 480 ms, is within the bound, and one of 16, 512 ms, is over it.
