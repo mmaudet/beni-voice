@@ -21,6 +21,11 @@ export interface MeasuredLine {
 const LINE_PATTERN =
   /^ *(\d+\.\d) s {2}rms +(-inf|-?\d+\.\d) dBFS {2}peak +(-inf|-?\d+\.\d) dBFS {2}voice (\d\.\d\d) {2}wake (\d\.\d\d)$/;
 
+/** Reads a figure as a line writes it, which is a number, or `-inf`, `inf` or `nan`. */
+function readNumber(text: string): number {
+  return Number(text.replace('inf', 'Infinity'));
+}
+
 /** Reads a line of figures, or gives null for a line that is no such line. */
 export function parseMeasuredLine(line: string): MeasuredLine | null {
   const match = LINE_PATTERN.exec(line);
@@ -30,8 +35,8 @@ export function parseMeasuredLine(line: string): MeasuredLine | null {
   const [, seconds = '', rms = '', peak = '', voice = '', wake = ''] = match;
   return {
     seconds: Number(seconds),
-    rmsDbfs: Number(rms.replace('inf', 'Infinity')),
-    peakDbfs: Number(peak.replace('inf', 'Infinity')),
+    rmsDbfs: readNumber(rms),
+    peakDbfs: readNumber(peak),
     voice: Number(voice),
     wake: Number(wake),
   };
@@ -144,16 +149,20 @@ const CUE_TRY_LINE_PATTERN = new RegExp(
   `^${LABEL_PATTERN} {2}try +(?<number>\\d+) {2}` +
     '(?:echo (?<echo>-?\\d+) ms(?: {2}take (?<take>\\d+) ms)?|(?<noEcho>no echo)|(?<cut>cut))$',
 );
-/** What the summary says of a figure: its median and its maximum, each a figure in ms or "none". */
-function describeFigureSummary(name: string): string {
-  return (
-    `${name} median (?:(?<${name}Median>-?\\d+) ms|none) {2}` +
-    `maximum (?:(?<${name}Maximum>-?\\d+) ms|none)`
-  );
+/**
+ * What the summary says of a figure: its median and its maximum, each a figure in its unit or
+ * "none", in the groups `<name>Median` and `<name>Maximum`. The figure is a whole number, which may
+ * be negative, unless its measurement says what else it may be.
+ */
+function describeFigureSummary(name: string, unit: string, figure = '-?\\d+'): string {
+  const read = (kind: 'Median' | 'Maximum'): string =>
+    `(?:(?<${name}${kind}>${figure})${unit}|none)`;
+  return `${name} median ${read('Median')} {2}maximum ${read('Maximum')}`;
 }
 const CUE_SUMMARY_LINE_PATTERN = new RegExp(
   `^${LABEL_PATTERN} {2}echoes (?<echoes>\\d+) of (?<tries>\\d+) {2}` +
-    `${describeFigureSummary('echo')}(?: {2}(?<hasTake>)${describeFigureSummary('take')})?$`,
+    describeFigureSummary('echo', ' ms') +
+    `(?: {2}(?<hasTake>)${describeFigureSummary('take', ' ms')})?$`,
 );
 
 /** Reads the line of a try of the echo of the cue, or gives null for a line that is not one. */
@@ -242,30 +251,18 @@ const RANGE_TRY_LINE_PATTERN = new RegExp(
     '|(?<cut>cut))$',
 );
 
-/** What the summary says of a figure: its median and its maximum, each in its unit or "none". */
-function describeRangeFigureSummary(name: string, unit: string): string {
-  const figure = (kind: 'Median' | 'Maximum'): string =>
-    `(?:(?<${name}${kind}>${NUMBER_PATTERN})${unit}|none)`;
-  return `${name} median ${figure('Median')} {2}maximum ${figure('Maximum')}`;
-}
-
 const RANGE_SUMMARY_LINE_PATTERN = new RegExp(
   `^${LABEL_PATTERN} {2}wake-ups (?<wakeUps>\\d+) of (?<tries>\\d+) {2}` +
     [
-      describeRangeFigureSummary('noise', ' dBFS'),
-      describeRangeFigureSummary('rms', ' dBFS'),
-      describeRangeFigureSummary('peak', ' dBFS'),
-      describeRangeFigureSummary('voice', ''),
-      describeRangeFigureSummary('wake', ''),
-      describeRangeFigureSummary('gap', ' ms'),
+      describeFigureSummary('noise', ' dBFS', NUMBER_PATTERN),
+      describeFigureSummary('rms', ' dBFS', NUMBER_PATTERN),
+      describeFigureSummary('peak', ' dBFS', NUMBER_PATTERN),
+      describeFigureSummary('voice', '', NUMBER_PATTERN),
+      describeFigureSummary('wake', '', NUMBER_PATTERN),
+      describeFigureSummary('gap', ' ms', NUMBER_PATTERN),
     ].join(' {2}') +
     '$',
 );
-
-/** Reads a figure as a line writes it, which is a number, or `-inf`, `inf` or `nan`. */
-function readNumber(text: string): number {
-  return Number(text.replace('inf', 'Infinity'));
-}
 
 /** Reads the line of a try of the range, or gives null for a line that is not one. */
 export function parseRangeTryLine(line: string): RangeTryLine | null {
