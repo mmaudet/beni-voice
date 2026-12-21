@@ -1,15 +1,25 @@
 import { readdirSync, rmSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { LEAD_MS } from '../adapters/nebi-intercom.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
+import { SILERO_MODEL_PATH } from '../adapters/silero-model.ts';
+import { startSileroVoiceDetector } from '../adapters/silero-vad.ts';
 import { findWakeWordSkipReason } from '../adapters/test-speech.ts';
-import { encodeIntercomFrames } from '../audio/intercom-frames.ts';
+import { MicrophoneDownsampler } from '../audio/downsample.ts';
+import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
+import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
+import { renderPhrase } from '../conversation/speech.ts';
+import { FRAME_MS } from '../measuring/speech-end.ts';
 import { type Cockpit, startCockpit, talkOnTheIntercom } from './cockpit.ts';
 import {
   MeasureProcess,
+  parseCueSummaryLine,
+  parseCueTryLine,
   parseMeasuredLine,
   parseSummaryLine,
   parseTryLine,
@@ -37,6 +47,9 @@ import {
 // which the simulator keeps to itself. Nothing is written but the voice's WAV of say, in a folder
 // of the test's. The measurement in tries is driven as a person drives it: a line on its input is
 // the Enter that starts a try, and the phrase is said on the intercom once it says that it is open.
+// The echo of the listening cue is measured with no second client: the command says the cue itself,
+// through the intercom, with say's voice (BENI_VOICES=say, so that no paid voice speaks), and the
+// simulator plays it back on its microphone as it plays the phrase.
 
 const WAKE_PHRASE = 'Hé Beni';
 
@@ -45,6 +58,22 @@ const TRIES = 3;
 
 /** The most that a figure of the end of "Hé Beni" may be for the simulator's echo of the phrase. */
 const MOST_TAIL_MS = 2_000;
+
+/** How many tries the echo of the cue is measured in; an odd number, whose median is a figure. */
+const CUE_TRIES = 5;
+
+/**
+ * How long, in ms, the test waits before it presses Enter for each try of the echo of the cue.
+ * Each try lasts about as long as the one before, and the simulator's chirp, 200 ms of loud sound
+ * every 3 s, comes at a phase of each try that depends on how long they last: tries of 3 s would
+ * all meet it at the same place. A chirp that comes up to 0.8 s after the echo (or 0.2 s before it
+ * ends) starts the 0.8 s of silence again, and adds up to 1 s to the figure. These waits stagger
+ * the tries so that, whatever the length of a try, at least one of the five is clear of the chirp,
+ * even with 0.3 s to spare (the arc of 1.3 s where a chirp would touch a try, of the 3 s of its
+ * cycle): they were found by trying every length of a try, and every place of the chirp in its
+ * cycle, in steps of 25 ms.
+ */
+const CUE_TRY_WAITS_MS = [0, 0, 0, 1_500, 1_500];
 
 /** How long the command may take to start: it loads two models and listens to the microphone. */
 const STARTUP_LIMIT_MS = 60_000;
@@ -75,6 +104,61 @@ const TRIES_TEST_LIMIT_MS =
   TRIES * (TRY_OPENS_LIMIT_MS + TALK_LIMIT_MS + HEARD_LIMIT_MS) +
   EXIT_LIMIT_MS;
 
+/**
+ * How long a try of the echo of the cue may take to end: the take, the cue of about a second, its
+ * echo 0.3 s behind, the 0.8 s of silence, and a chirp of 0.2 s that may start the silence again.
+ */
+const CUE_TRY_LIMIT_MS = 15_000;
+
+/** What the test of the echo of the cue may take: the waits of each try, one after the other. */
+const CUE_TEST_LIMIT_MS =
+  RENDER_LIMIT_MS +
+  STARTUP_LIMIT_MS +
+  CUE_TRY_WAITS_MS.reduce((sum, wait) => sum + wait, 0) +
+  CUE_TRIES * CUE_TRY_LIMIT_MS +
+  EXIT_LIMIT_MS;
+
+/**
+ * What nebi's simulated intercom does with the audio that it is played, from its code
+ * (nebi/sim/intercom.py, at the commit that robot/ pins, 2bc9cec): it holds the frames until 18 of
+ * them, of 20 ms, are buffered, which it calls a "~360 ms room round trip", and then replays one
+ * frame in each of its 20 ms ticks, mixed in at 0.6 of the level.
+ */
+const SIMULATOR_ECHO_DELAY_MS = 360;
+const SIMULATOR_ECHO_LEVEL = 0.6;
+
+/**
+ * Where the simulator replays the end of the cue, counted from the moment that Beni says the cue is
+ * said. beni-voice sends each frame of the cue LEAD_MS (80 ms) before it plays it, so the simulator
+ * has each frame that much sooner, and its replay of the cue's last frame comes (360 − 80) ms after
+ * the end of the cue, which is when the cue is said.
+ */
+const SIMULATOR_ECHO_AFTER_SAID_MS = SIMULATOR_ECHO_DELAY_MS - LEAD_MS;
+
+/**
+ * How far a figure may be from the value that is worked out, in ms, on either side: the sum of what
+ * the value leaves out, none of which is more than a few frames, and each of which can go either
+ * way. The simulator's 20 ms ticks (up to 20 ms, as it buffers 18 frames, 5 of which came at once
+ * where the lead is 4); the frames of 32 ms that the command counts in (32 ms); the time that the
+ * replay takes to reach the command, through Opus, the robot's 48 kHz and the downsampler (about
+ * 40 ms, which the figures of a first run showed); the voice detector's verdict at the end of the
+ * cue, which hovers around its threshold there (two frames, 64 ms, in the probabilities of the
+ * cue); and the order in which a busy command takes the end of the cue and the frames that came
+ * about as the cue was said (a few frames when the machine is loaded, as a timer is taken before the
+ * data that came first). The value that is worked out takes the cue's unheard tail off, as the
+ * detector at 0.6 of the level hears the cue end before its audio does.
+ */
+const ECHO_TOLERANCE_MS = 300;
+
+/**
+ * The most that the simulator's chirp adds to the figure of a try that it touches: the 0.8 s of
+ * silence that it starts again, its own 0.2 s, and 0.1 s for the voice detector's lag at its end.
+ */
+const CHIRP_EXTENSION_MS = 1_100;
+
+/** The most that a take may be for the simulator, which the cockpit answers at once: a number. */
+const MOST_TAKE_MS = 2_000;
+
 /** What the command says to the person who runs it, which holds no figure. */
 const STARTING_WORDS =
   "Measuring what Beni hears through the robot's microphone, with no trial gain.";
@@ -102,6 +186,9 @@ let skipReason: string | null = null;
 function makeRobotSettings(cockpitUrl: string): Record<string, string> {
   return { BENI_OUTPUT: 'robot', BENI_COCKPIT_URL: cockpitUrl, BENI_INPUT: 'robot' };
 }
+
+/** The command's voice for the cue: say's, which is free and local, and no Phonon or Gradium. */
+const CUE_VOICE_SETTINGS = { BENI_VOICES: 'say' };
 
 describe("the measuring command, through nebi-cockpit's simulator", () => {
   beforeAll(async () => {
@@ -276,6 +363,153 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
     },
   );
 
+  it(
+    "measures how long Beni's listening cue keeps coming back, and how long the robot takes to hand " +
+      'over its speaker, in five tries that Enter starts, against the echo of the simulator',
+    { timeout: CUE_TEST_LIMIT_MS },
+    async ({ skip }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      await inTemporaryFolders(async ({ say, commandTempDir }) => {
+        // The cue, rendered once more here, as the command renders it with the same voice, to find
+        // how much of its end the voice detector does not hear at the simulator's level.
+        const unheardTailMs = await findUnheardTail(say);
+        const expectedEchoMs = SIMULATOR_ECHO_AFTER_SAID_MS - unheardTailMs;
+        const measure = startTheCommand(
+          ['cue-echo', '--tries', String(CUE_TRIES)],
+          commandTempDir,
+          CUE_VOICE_SETTINGS,
+        );
+
+        await measure.until(
+          () => measure.stderr.includes('Press Enter to start a try'),
+          STARTUP_LIMIT_MS + RENDER_LIMIT_MS,
+        );
+        for (const [index, waitMs] of CUE_TRY_WAITS_MS.entries()) {
+          await sleep(waitMs);
+          measure.pressEnter();
+          await measure.until(() => measure.lines.length >= index + 1, CUE_TRY_LIMIT_MS);
+        }
+
+        // The command ends by itself after the summary of the last try: nobody interrupts it.
+        expect(await measure.exited, `its output:\n${measure.stdout}${measure.stderr}`).toBe(0);
+        const label = {
+          measurement: 'echo of the listening cue',
+          output: 'robot',
+          microphone: 'robot',
+          gainDb: 0,
+        };
+        // Nothing but the figures is printed: the line of each try, then the summary.
+        expect(measure.lines, `its output:\n${measure.stdout}`).toHaveLength(CUE_TRIES + 1);
+        const tries = measure.lines.slice(0, CUE_TRIES).map((line) => parseCueTryLine(line));
+        // Every try ended with figures, and is numbered in turn, under the label of how it was measured.
+        expect(
+          tries.map((line) => [line?.number, line?.outcome]),
+          `its output:\n${measure.stdout}`,
+        ).toEqual(Array.from({ length: CUE_TRIES }, (_, index) => [index + 1, 'measured']));
+        for (const line of tries) {
+          expect(line).toMatchObject(label);
+        }
+        const echoes = tries.map((line) => line?.echoMs ?? Number.NaN);
+        const takes = tries.map((line) => line?.takeMs ?? Number.NaN);
+        // The take is a number: how long the robot took to hand over its speaker.
+        for (const take of takes) {
+          expect(take, `its output:\n${measure.stdout}`).toBeGreaterThanOrEqual(0);
+          expect(take, `its output:\n${measure.stdout}`).toBeLessThanOrEqual(MOST_TAKE_MS);
+        }
+        expectTheEchoesToBeTheSimulators(
+          echoes,
+          expectedEchoMs,
+          `its output:\n${measure.stdout}(the cue's unheard tail: ${String(unheardTailMs)} ms)`,
+        );
+        const middleOf = (figures: readonly number[]): number =>
+          [...figures].sort((a, b) => a - b)[Math.floor(figures.length / 2)] ?? Number.NaN;
+        expect(parseCueSummaryLine(measure.lines[CUE_TRIES] ?? '')).toEqual({
+          ...label,
+          echoes: CUE_TRIES,
+          tries: CUE_TRIES,
+          echo: { medianMs: middleOf(echoes), maximumMs: Math.max(...echoes) },
+          take: { medianMs: middleOf(takes), maximumMs: Math.max(...takes) },
+        });
+        // What is not a figure is for the person, on stderr: what is measured, which voice rendered
+        // the cue, and each try's turn.
+        expect(measure.stderr).toContain(
+          "Measuring the echo of the listening cue through the robot's microphone, with no trial gain, in 5 tries.",
+        );
+        expect(measure.stderr).toContain('The listening cue is rendered with the say voice.');
+        expect(measure.stderr).toContain(
+          `Try 1 of ${String(CUE_TRIES)}: Beni says its cue now: stay silent.`,
+        );
+        expect(parseLogRecords(measure.stderr)).toEqual([]);
+        expectTheWakeUpPausedAroundTheLines(measure);
+        // It asked nebi-cockpit for its intercom and for the pause of the robot's own wake-up and
+        // its resume, nothing else: no LED is lit, nothing moves, and nebi-cockpit's own voice is
+        // not used.
+        expect(cockpitProxy.requests.map(({ route }) => route)).toEqual([
+          'GET /ws/intercom',
+          WAKE_UP_ROUTE,
+          WAKE_UP_ROUTE,
+        ]);
+        expectNothingKept(commandTempDir);
+      });
+    },
+  );
+
+  it('refuses to measure the echo of the cue, with why, and touches nothing, when no voice can render it', async ({
+    skip,
+  }) => {
+    if (skipReason !== null) {
+      skip(skipReason);
+    }
+    await inTemporaryFolders(async ({ commandTempDir }) => {
+      // With nothing on its path, say cannot be run: the only voice of the chain fails.
+      const nothingOnThePath = makeTestTempDir();
+      try {
+        const measure = startTheCommand(['cue-echo'], commandTempDir, {
+          ...CUE_VOICE_SETTINGS,
+          PATH: nothingOnThePath,
+        });
+
+        const exitCode = await measure.exited;
+
+        expect(exitCode, `its output:\n${measure.stdout}${measure.stderr}`).toBe(1);
+        expect(measure.stdout).toBe('');
+        expect(measure.stderr).toContain('No voice could render the listening cue: say: ');
+        expectNothingTouched();
+        expectNothingKept(commandTempDir);
+      } finally {
+        rmSync(nothingOnThePath, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it('refuses to measure the echo of the cue, with how to bring a voice back, and touches nothing, when no voice is left', async ({
+    skip,
+  }) => {
+    if (skipReason !== null) {
+      skip(skipReason);
+    }
+    await inTemporaryFolders(async ({ commandTempDir }) => {
+      // The only voice of the order is Phonon, and nothing listens where it is looked for.
+      const nobodyListensThere = `http://127.0.0.1:${String(await findFreePort())}/v1`;
+      const measure = startTheCommand(['cue-echo'], commandTempDir, {
+        BENI_VOICES: 'phonon',
+        BENI_PHONON_URL: nobodyListensThere,
+      });
+
+      const exitCode = await measure.exited;
+
+      expect(exitCode, `its output:\n${measure.stdout}${measure.stderr}`).toBe(1);
+      expect(measure.stdout).toBe('');
+      expect(measure.stderr).toContain('Phonon is off, as ');
+      expect(measure.stderr).toContain('No voice is left to render the listening cue with.');
+      expect(measure.stderr).toContain('- Phonon: Start it with: scripts/phonon.sh start');
+      expectNothingTouched();
+      expectNothingKept(commandTempDir);
+    });
+  });
+
   // `npm run --silent measure | head -n 2`: the reader goes away, and the next write to the pipe
   // fails. The command must stop as it does at Ctrl-C, so that the robot's own wake-up is resumed.
   for (const stream of ['stdout', 'stderr'] as const) {
@@ -378,14 +612,103 @@ async function inTemporaryFolders(
 
 /**
  * Starts the command for the robot of the proxy, in the folder for its temporary files, once the
- * proxy has forgotten the requests of the tests before.
+ * proxy has forgotten the requests of the tests before. The settings of the test, if any, come on
+ * top of those of the robot.
  */
-function startTheCommand(args: readonly string[], commandTempDir: string): MeasureProcess {
+function startTheCommand(
+  args: readonly string[],
+  commandTempDir: string,
+  settings: Readonly<Record<string, string>> = {},
+): MeasureProcess {
   cockpitProxy.requests.length = 0;
   return new MeasureProcess(args, {
     ...makeRobotSettings(cockpitProxy.url),
     TMPDIR: commandTempDir,
+    ...settings,
   });
+}
+
+/**
+ * How long, in ms, the end of the cue's audio is not heard as speech once the simulator plays it
+ * back, which the figure of a try does not count: the voice detector hears the cue end before its
+ * audio does, as the last syllable fades. The cue is rendered with the voice of the command, cut
+ * into the 20 ms frames that the command sends, scaled to the simulator's level and filtered down
+ * to the command's 16 kHz frames of 32 ms, as the command hears them, and the detector reads them.
+ * It is the length of the audio less the end of the last frame that it hears as speech.
+ */
+async function findUnheardTail(say: VoiceProvider): Promise<number> {
+  const { language } = config;
+  const rendered = await renderPhrase([say], SPOKEN_MESSAGES[language].listeningCue, language);
+  if (!rendered.ok) {
+    throw new Error(`the cue could not be rendered: ${rendered.error}`);
+  }
+  const audio = encodeIntercomFrames(rendered.wav);
+  if (!audio.ok) {
+    throw new Error(audio.error);
+  }
+  const downsampler = new MicrophoneDownsampler();
+  const heard = audio.frames.flatMap((frame) =>
+    downsampler.push(scaleSamples(frame, SIMULATOR_ECHO_LEVEL)),
+  );
+  heard.push(...downsampler.flush());
+  const started = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
+  if (!started.ok) {
+    throw new Error(`the voice detector could not start: ${started.error}`);
+  }
+  const reading = started.meter.start();
+  let lastSpeechFrame = 0;
+  for (const [index, frame] of heard.entries()) {
+    const figures = await reading.read(frame);
+    if (!figures.ok) {
+      throw new Error(figures.error);
+    }
+    if (figures.activity === 'speech') {
+      lastSpeechFrame = index + 1;
+    }
+  }
+  return audio.frames.length * INTERCOM_FRAME_MS - lastSpeechFrame * FRAME_MS;
+}
+
+/** The 16-bit little-endian samples of a frame of the intercom, each times the factor. */
+function scaleSamples(frame: Uint8Array, factor: number): Uint8Array {
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  const scaled = new DataView(new ArrayBuffer(frame.byteLength));
+  for (let offset = 0; offset < frame.byteLength; offset += 2) {
+    scaled.setInt16(offset, Math.round(view.getInt16(offset, true) * factor), true);
+  }
+  return new Uint8Array(scaled.buffer);
+}
+
+/**
+ * The echoes of the tries, in ms, are the simulator's: the echo of the cue ends, counted from the
+ * moment that the cue is said, about where the simulator replays it, which the value that is worked
+ * out says (SIMULATOR_ECHO_AFTER_SAID_MS less the cue's unheard tail), within ECHO_TOLERANCE_MS.
+ * The chirp may come after the echo and start the silence again, which adds up to
+ * CHIRP_EXTENSION_MS to the figure of a try that it touches. So every figure is held to the wide
+ * band, none being before the echo or after the chirp, and at least one to the narrow band: as
+ * CUE_TRY_WAITS_MS leaves one try clear of the chirp at least, a command that counts from the
+ * wrong moment has no try in the band.
+ */
+function expectTheEchoesToBeTheSimulators(
+  echoes: readonly number[],
+  expectedMs: number,
+  message: string,
+): void {
+  const lowest = expectedMs - ECHO_TOLERANCE_MS;
+  const highest = expectedMs + ECHO_TOLERANCE_MS;
+  for (const echo of echoes) {
+    expect(echo, message).toBeGreaterThanOrEqual(lowest);
+    expect(echo, message).toBeLessThanOrEqual(highest + CHIRP_EXTENSION_MS);
+  }
+  expect(
+    echoes.filter((echo) => echo <= highest),
+    message,
+  ).not.toEqual([]);
+}
+
+/** The command refused before it connected: nebi-cockpit was asked for nothing. */
+function expectNothingTouched(): void {
+  expect(cockpitProxy.requests.map(({ route }) => route)).toEqual([]);
 }
 
 /**
