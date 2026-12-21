@@ -17,6 +17,7 @@ import { type Config, fetchConfig, listensThroughTheRobot, type OutputSettings }
 import type { Logger, Recorder } from './conversation/ports.ts';
 import { MEASURE_USAGE, parseMeasureArguments } from './measuring/arguments.ts';
 import { makeMacCueOutput, makeRobotCueOutput } from './measuring/cue.ts';
+import { findMicrophoneRefusal } from './measuring/measurements.ts';
 import { type CueRendering, renderListeningCue, type RenderedCue } from './measuring/render-cue.ts';
 import { type MeasuringPorts, runMeasuringSession } from './measuring/session.ts';
 import { startVoices } from './voices.ts';
@@ -28,20 +29,27 @@ import { startVoices } from './voices.ts';
 // settings (the config file and BENI_OUTPUT, BENI_INPUT and BENI_COCKPIT_URL), and with the
 // robot's output it pauses the robot's own voice wake-up as beni-voice does, and resumes it as it
 // ends. The echo of the listening cue, `cue-echo`, also has Beni say the cue through its output,
-// once for each try, with the voice chain's audio that it renders before anything starts. Numbers
-// only: nothing that the microphone hears is written or kept, and nothing is logged. What the
-// command holds beside is Beni's own cue, which `cue-echo` renders at the start: the `say` voice
-// writes it to a file in a private folder and deletes the file as soon as it has read it, and the
-// command keeps the audio in memory for the run and removes the folder as it ends. The figures go
-// to stdout; what is not a figure, such as what is measured, what a try waits for, and why a
-// measuring could not start, goes to stderr.
+// once for each try, with the voice chain's audio that it renders before anything starts. The range
+// of the wake phrase, `range`, is run at the conditions that are named after it, as `range
+// 1m-seated 3m-standing`, one after the other, and listens through the robot's microphone only: it
+// refuses the Mac's before it loads a detector or starts anything else. Numbers only: nothing that
+// the microphone hears is written or kept, and nothing is logged. What the command holds beside is
+// Beni's own cue, which `cue-echo` renders at the start: the `say` voice writes it to a file in a
+// private folder and deletes the file as soon as it has read it, and the command keeps the audio in
+// memory for the run and removes the folder as it ends. The figures go to stdout; what is not a
+// figure, such as what is measured, what a try waits for, and why a measuring could not start, goes
+// to stderr.
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 /** As beni-voice's, how long a microphone has to start. */
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
 const USAGE_EXIT_CODE = 2;
-/** What stops the measuring from outside the terminal, as Ctrl-C does from inside it. */
-const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+/**
+ * What stops the measuring from outside the terminal, as Ctrl-C does from inside it: closing the
+ * terminal sends SIGHUP, which would otherwise end the command before the robot's own wake-up is
+ * resumed.
+ */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 /** Nothing is logged: the command prints figures, and what it says is for the person who runs it. */
 const NO_LOGGER: Logger = {
@@ -66,6 +74,15 @@ async function main(args: readonly string[]): Promise<number> {
     return 1;
   }
   const { output } = loaded.config;
+  const microphone = listensThroughTheRobot(output) ? 'robot' : 'mac';
+  // A measurement that this microphone cannot measure is refused before anything starts: no
+  // detector is loaded, nothing is rendered, and nothing connects. The session refuses it too, for
+  // whoever else runs a session.
+  const refusal =
+    parsed.tries === null ? null : findMicrophoneRefusal(parsed.tries.measurement, microphone);
+  if (refusal !== null) {
+    return refuse(refusal);
+  }
   // Ctrl-C, or a signal that stops, is heard from the start, and each is heard once, so that a
   // second Ctrl-C ends a stop that hangs. During the startup it stops the measuring before it begins.
   const stopping = new AbortController();
@@ -122,7 +139,7 @@ async function main(args: readonly string[]): Promise<number> {
         keys: (onKey, signal) => readTryKeys({ input: process.stdin, onKey, signal }),
       },
       {
-        microphone: listensThroughTheRobot(output) ? 'robot' : 'mac',
+        microphone,
         gainDb: parsed.gainDb,
         signal: stopping.signal,
         ...(parsed.tries === null

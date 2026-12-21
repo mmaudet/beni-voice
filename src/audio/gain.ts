@@ -13,6 +13,23 @@ export function isGainDb(value: number): boolean {
 }
 
 /**
+ * The largest gain, in whole dB from 0 to 24, that keeps a peak under full scale: the largest whole
+ * number of dB that is less than the room between the peak, in dBFS, and 0 dBFS. A gain that brings
+ * the peak to 0 dBFS exactly is not under it, as it would give a sample of 32768, which 16 bits
+ * cannot hold, so a peak of -9 dBFS gives 8 dB and one of -9.5 dBFS gives 9 dB. A peak at or over 0
+ * dBFS leaves no room, and gives 0 dB, the lowest gain there is. A peak of minus infinity, which no
+ * sound has, gives 24 dB. It throws a RangeError for a peak that is no number, which only a bug in
+ * the caller can give.
+ */
+export function largestGainDb(peakDbfs: number): number {
+  if (Number.isNaN(peakDbfs)) {
+    throw new RangeError('a peak is a number of dBFS');
+  }
+  const roomDb = -peakDbfs;
+  return Math.max(0, Math.min(MAX_GAIN_DB, Math.ceil(roomDb) - 1));
+}
+
+/**
  * The frame with each of its samples made louder by the gain, in whole dB from 0 to 24: each is
  * multiplied by 10 to the gain over 20, rounded to the nearest whole number, and cut at the 16-bit
  * range if it falls outside it. That clamp is all there is: no limiter, no compression, no

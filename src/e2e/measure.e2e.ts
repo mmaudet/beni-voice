@@ -21,8 +21,12 @@ import {
   parseCueSummaryLine,
   parseCueTryLine,
   parseMeasuredLine,
+  parseRangeSummaryLine,
+  parseRangeTryLine,
   parseSummaryLine,
   parseTryLine,
+  type RangeFigures,
+  type RangeFigureSummary,
 } from './measure-command.ts';
 import {
   type RecordedRequest,
@@ -50,6 +54,8 @@ import {
 // The echo of the listening cue is measured with no second client: the command says the cue itself,
 // through the intercom, with say's voice (BENI_VOICES=say, so that no paid voice speaks), and the
 // simulator plays it back on its microphone as it plays the phrase.
+// The range of "Hé Beni" is measured at one condition, as a run that is given one: the second client
+// says the whole sentence, "Hé Beni", a pause and the question, once each try asks for it.
 
 const WAKE_PHRASE = 'Hé Beni';
 
@@ -118,20 +124,54 @@ const CUE_TEST_LIMIT_MS =
   CUE_TRIES * CUE_TRY_LIMIT_MS +
   EXIT_LIMIT_MS;
 
+/** How many tries the range is measured in, at the one condition that the test states. */
+const RANGE_TRIES = 3;
+
+/** The condition that the test states; the simulator has no distance, and its robot is folded. */
+const RANGE_CONDITION = '1m-seated';
+const RANGE_CONDITION_WORDS = '1 m, robot seated';
+
+/** The question that the second client says after "Hé Beni", and the whole sentence as the notices say it. */
+const RANGE_QUESTION = 'Quelle heure est-il ?';
+const RANGE_SENTENCE = 'Hé Beni, quelle heure est-il ?';
+
+/** The silence that the second client leaves between "Hé Beni" and the question, which the gap measures. */
+const RANGE_PAUSE_MS = 400;
+
+/** How long a try may take to ask for the sentence: the 2 s of the room's silence, and the load's slack. */
+const RANGE_TRY_OPENS_LIMIT_MS = 15_000;
+
+/** What the test of the range may take: the waits of each try, one after the other. */
+const RANGE_TEST_LIMIT_MS =
+  RENDER_LIMIT_MS +
+  STARTUP_LIMIT_MS +
+  RANGE_TRIES * (RANGE_TRY_OPENS_LIMIT_MS + TALK_LIMIT_MS + HEARD_LIMIT_MS) +
+  EXIT_LIMIT_MS;
+
 /**
- * What nebi's simulated intercom does with the audio that it is played, from its code
- * (nebi/sim/intercom.py, at the commit that robot/ pins, 2bc9cec): it holds the frames until 18 of
- * them, of 20 ms, are buffered, which it calls a "~360 ms room round trip", and then replays one
- * frame in each of its 20 ms ticks, mixed in at 0.6 of the level.
+ * What the figures of a try of the range may be against the simulator, whose room tone, chirp and
+ * echo bear on them: the README says what they are and what each does to the figures (Checks, "The
+ * simulator's echo and chirp"), and each bound says only what it needs of that. The noise is held
+ * to a range, from the room tone to a window of 2 s that holds a chirp, and not to a figure, as a
+ * try's window may or may not hold one.
+ */
+const RANGE_NOISE_DBFS = { lowest: -65, highest: -25 };
+/** The voice's levels, which the sentence gives at the echo's 0.6 of its level: well inside these. */
+const RANGE_VOICE_DBFS = { lowest: -40, highest: 0 };
+/** How far the gap may be from the pause that the second client leaves: the echo delays all of it, so a few frames. */
+const RANGE_GAP_TOLERANCE_MS = 350;
+
+/**
+ * What nebi's simulated intercom does to the audio that it is played, from its code (README,
+ * Checks): it replays it 360 ms later, which is 18 frames of 20 ms, at 0.6 of its level.
  */
 const SIMULATOR_ECHO_DELAY_MS = 360;
 const SIMULATOR_ECHO_LEVEL = 0.6;
 
 /**
  * Where the simulator replays the end of the cue, counted from the moment that Beni says the cue is
- * said. beni-voice sends each frame of the cue LEAD_MS (80 ms) before it plays it, so the simulator
- * has each frame that much sooner, and its replay of the cue's last frame comes (360 − 80) ms after
- * the end of the cue, which is when the cue is said.
+ * said: its echo's delay, less the LEAD_MS by which beni-voice sends each frame before it plays it
+ * (README, Checks).
  */
 const SIMULATOR_ECHO_AFTER_SAID_MS = SIMULATOR_ECHO_DELAY_MS - LEAD_MS;
 
@@ -428,8 +468,6 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
           expectedEchoMs,
           `its output:\n${measure.stdout}(the cue's unheard tail: ${String(unheardTailMs)} ms)`,
         );
-        const middleOf = (figures: readonly number[]): number =>
-          [...figures].sort((a, b) => a - b)[Math.floor(figures.length / 2)] ?? Number.NaN;
         expect(parseCueSummaryLine(measure.lines[CUE_TRIES] ?? '')).toEqual({
           ...label,
           echoes: CUE_TRIES,
@@ -460,6 +498,166 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
       });
     },
   );
+
+  it(
+    'measures the range of "Hé Beni, quelle heure est-il ?" at one condition, in three tries that Enter ' +
+      "starts, against the simulator's echo and chirp, and sums them up",
+    { timeout: RANGE_TEST_LIMIT_MS },
+    async ({ skip }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      await inTemporaryFolders(async ({ say, commandTempDir }) => {
+        // What each try has said once it asks for the sentence: "Hé Beni", a pause that the gap
+        // measures, and the question, then a silence that outlasts the one that ends it.
+        const speech = encodeIntercomFrames(
+          joinWavs([
+            await fetchSaidQuestion(say, WAKE_PHRASE, 'fr'),
+            makeSilentWav(RANGE_PAUSE_MS),
+            await fetchSaidQuestion(say, RANGE_QUESTION, 'fr'),
+            makeSilentWav(1_500),
+          ]),
+        );
+        if (!speech.ok) {
+          throw new Error(speech.error);
+        }
+        const measure = startTheCommand(
+          ['range', RANGE_CONDITION, '--tries', String(RANGE_TRIES)],
+          commandTempDir,
+        );
+
+        await measure.until(
+          () => measure.stderr.includes('Press Enter to start a try'),
+          STARTUP_LIMIT_MS,
+        );
+        for (let number = 1; number <= RANGE_TRIES; number += 1) {
+          measure.pressEnter();
+          // The try is silent for 2 s, which is the room's noise, and then asks for the sentence.
+          await measure.until(
+            () =>
+              measure.stderr.includes(
+                `Try ${String(number)} of ${String(RANGE_TRIES)}: say "${RANGE_SENTENCE}" now`,
+              ),
+            RANGE_TRY_OPENS_LIMIT_MS,
+          );
+          await talkOnTheIntercom(cockpit.url, speech.frames);
+          await measure.until(() => measure.lines.length >= number, HEARD_LIMIT_MS);
+        }
+
+        // The command ends by itself after the summary of the last try: nobody interrupts it.
+        expect(await measure.exited, `its output:\n${measure.stdout}${measure.stderr}`).toBe(0);
+        const label = {
+          measurement: `range at ${RANGE_CONDITION_WORDS}`,
+          output: 'robot',
+          microphone: 'robot',
+          gainDb: 0,
+        };
+        // Nothing but the figures is printed: the line of each try, then the summary, and no line
+        // of the largest gain, which both 1 m conditions are needed for.
+        expect(measure.lines, `its output:\n${measure.stdout}`).toHaveLength(RANGE_TRIES + 1);
+        const tries = measure.lines.slice(0, RANGE_TRIES).map((line) => parseRangeTryLine(line));
+        // Every try woke Beni, and is numbered in turn, under the label of the condition.
+        expect(
+          tries.map((line) => [line?.number, line?.outcome]),
+          `its output:\n${measure.stdout}`,
+        ).toEqual(Array.from({ length: RANGE_TRIES }, (_, index) => [index + 1, 'woke']));
+        for (const line of tries) {
+          expect(line).toMatchObject(label);
+        }
+        const figures = tries.map((line) => line?.figures ?? null);
+        for (const figure of figures) {
+          expectTheFiguresToBeInTheirRanges(figure, `its output:\n${measure.stdout}`);
+        }
+        const heardFigures = figures.flatMap((figure) => (figure === null ? [] : [figure]));
+        const summarize = (values: readonly number[]): RangeFigureSummary =>
+          values.length === 0
+            ? { median: null, maximum: null }
+            : { median: middleOf(values), maximum: Math.max(...values) };
+        expect(parseRangeSummaryLine(measure.lines[RANGE_TRIES] ?? '')).toEqual({
+          ...label,
+          wakeUps: RANGE_TRIES,
+          tries: RANGE_TRIES,
+          noise: summarize(heardFigures.map((figure) => figure.noiseDbfs)),
+          rms: summarize(heardFigures.map((figure) => figure.rmsDbfs)),
+          peak: summarize(heardFigures.map((figure) => figure.peakDbfs)),
+          voice: summarize(heardFigures.map((figure) => figure.voice)),
+          wake: summarize(heardFigures.map((figure) => figure.wake)),
+          gap: summarize(heardFigures.flatMap((figure) => figure.gapMs ?? [])),
+        });
+        // What is not a figure is for the person, on stderr: what is measured, where the person and
+        // the robot are to be, why no largest gain comes, and each try's turn.
+        expect(measure.stderr).toContain(
+          `Measuring the range of "${WAKE_PHRASE}" through the robot's microphone, with no trial gain, ` +
+            `in 3 tries at ${RANGE_CONDITION_WORDS}.`,
+        );
+        expect(measure.stderr).toContain('The command moves nothing and reads no posture');
+        expect(measure.stderr).toContain(`Condition 1 of 1: ${RANGE_CONDITION_WORDS}.`);
+        expect(measure.stderr).toContain('No largest gain is printed');
+        expect(measure.stderr).toContain(
+          `Try 1 of ${String(RANGE_TRIES)}: stay silent for 2 s, which is the room's noise.`,
+        );
+        expect(parseLogRecords(measure.stderr)).toEqual([]);
+        expectTheWakeUpPausedAroundTheLines(measure);
+        // It asked nebi-cockpit for its intercom and for the pause of the robot's own wake-up and
+        // its resume, nothing else: the robot is not moved, and its posture is neither set nor read.
+        expect(cockpitProxy.requests.map(({ route }) => route)).toEqual([
+          'GET /ws/intercom',
+          WAKE_UP_ROUTE,
+          WAKE_UP_ROUTE,
+        ]);
+        expectNothingKept(commandTempDir);
+      });
+    },
+  );
+
+  it("refuses to measure the range through the Mac's microphone, with why, and touches nothing", async ({
+    skip,
+  }) => {
+    if (skipReason !== null) {
+      skip(skipReason);
+    }
+    await inTemporaryFolders(async ({ commandTempDir }) => {
+      // The robot is the output, and the microphone that Beni listens through is the Mac's.
+      const measure = startTheCommand(['range', RANGE_CONDITION], commandTempDir, {
+        BENI_INPUT: 'mac',
+      });
+
+      const exitCode = await measure.exited;
+
+      expect(exitCode, `its output:\n${measure.stdout}${measure.stderr}`).toBe(1);
+      expect(measure.stdout).toBe('');
+      expect(measure.stderr).toContain("The range is measured through the robot's microphone only");
+      expect(measure.stderr).toContain("Beni listens through the Mac's microphone now");
+      // Nothing was started: no measuring was said to begin, and the robot was asked for nothing.
+      expect(measure.stderr).not.toContain('Measuring the range');
+      expectNothingTouched();
+      expectNothingKept(commandTempDir);
+    });
+  });
+
+  it('refuses to measure the range with no condition, and with one that it does not know, and says which there are', async ({
+    skip,
+  }) => {
+    if (skipReason !== null) {
+      skip(skipReason);
+    }
+    await inTemporaryFolders(async ({ commandTempDir }) => {
+      for (const [args, reason] of [
+        [['range'], 'The range is run at the conditions that you name after it'],
+        [['range', '2m-seated'], '"2m-seated" is no condition of the range'],
+      ] as const) {
+        const measure = startTheCommand(args, commandTempDir);
+
+        const exitCode = await measure.exited;
+
+        expect(exitCode, `its output:\n${measure.stdout}${measure.stderr}`).toBe(2);
+        expect(measure.stdout).toBe('');
+        expect(measure.stderr).toContain(reason);
+        expect(measure.stderr).toContain('1m-seated, 1m-standing, 3m-seated, 3m-standing');
+        expectNothingTouched();
+      }
+    });
+  });
 
   it('refuses to measure the echo of the cue, with why, and touches nothing, when no voice can render it', async ({
     skip,
@@ -709,6 +907,43 @@ function expectTheEchoesToBeTheSimulators(
     echoes.filter((echo) => echo <= highest),
     message,
   ).not.toEqual([]);
+}
+
+/** The middle of an odd number of figures, which is the median that a summary gives of them. */
+function middleOf(figures: readonly number[]): number {
+  return [...figures].sort((a, b) => a - b)[Math.floor(figures.length / 2)] ?? Number.NaN;
+}
+
+/**
+ * The figures of a try of the range that woke Beni are numbers, each in the range that it is held to
+ * against the simulator (RANGE_NOISE_DBFS and the README say what they are, and why the noise has a
+ * range and not a figure): the noise and the levels of the voice in dBFS, the probability of speech
+ * and the score for "Hé Beni" from 0.5, which they have if the voice was heard and Beni woke, to 1,
+ * and the gap about the pause that the second client leaves, which no chirp or echo of the
+ * simulator moves by more than a few frames of 32 ms.
+ */
+function expectTheFiguresToBeInTheirRanges(figures: RangeFigures | null, message: string): void {
+  expect(figures, message).not.toBeNull();
+  if (figures === null) {
+    return;
+  }
+  const { noiseDbfs, rmsDbfs, peakDbfs, voice, wake, gapMs } = figures;
+  expect(noiseDbfs, message).toBeGreaterThanOrEqual(RANGE_NOISE_DBFS.lowest);
+  expect(noiseDbfs, message).toBeLessThanOrEqual(RANGE_NOISE_DBFS.highest);
+  for (const level of [rmsDbfs, peakDbfs]) {
+    expect(level, message).toBeGreaterThanOrEqual(RANGE_VOICE_DBFS.lowest);
+    expect(level, message).toBeLessThanOrEqual(RANGE_VOICE_DBFS.highest);
+  }
+  expect(peakDbfs, message).toBeGreaterThanOrEqual(rmsDbfs);
+  for (const probability of [voice, wake]) {
+    expect(probability, message).toBeGreaterThanOrEqual(0.5);
+    expect(probability, message).toBeLessThanOrEqual(1);
+  }
+  expect(gapMs, message).not.toBeNull();
+  expect(gapMs ?? Number.NaN, message).toBeGreaterThanOrEqual(
+    RANGE_PAUSE_MS - RANGE_GAP_TOLERANCE_MS,
+  );
+  expect(gapMs ?? Number.NaN, message).toBeLessThanOrEqual(RANGE_PAUSE_MS + RANGE_GAP_TOLERANCE_MS);
 }
 
 /** The command refused before it connected: nebi-cockpit was asked for nothing. */

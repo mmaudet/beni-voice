@@ -1,4 +1,5 @@
 import type { Level } from '../audio/level.ts';
+import { cutFigure } from './cut-figure.ts';
 
 /** What the audio of one half second gave, as a line prints it. */
 export interface Measurement {
@@ -30,15 +31,7 @@ function formatDbfs(dbfs: number): string {
   return (Number.isFinite(dbfs) ? dbfs.toFixed(1) : '-inf').padStart(6);
 }
 
-/**
- * A figure from 0 to 1 cut after its second decimal. It is written with ten decimals first: the
- * detectors' figures are single-precision numbers, which hold fewer digits than that, so the cut
- * falls where their digits say and not where the floating point of a product would put it.
- */
+/** A figure from 0 to 1 cut after its second decimal, which `nan` stands for when it is no number. */
 function truncateToTwoDecimals(figure: number): string {
-  if (!Number.isFinite(figure)) {
-    return 'nan';
-  }
-  const written = figure.toFixed(10);
-  return written.slice(0, written.indexOf('.') + 3);
+  return Number.isFinite(figure) ? cutFigure(figure, 2) : 'nan';
 }

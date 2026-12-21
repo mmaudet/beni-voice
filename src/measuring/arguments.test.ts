@@ -119,18 +119,18 @@ describe('the arguments of a measurement run in tries', () => {
   it('refuse a number of tries with no measurement to run in tries', () => {
     expect(parseMeasureArguments(['--tries', '3'])).toEqual({
       kind: 'invalid',
-      error: '--tries needs a measurement to run in tries: phrase-end, cue-echo.',
+      error: '--tries needs a measurement to run in tries: phrase-end, cue-echo, range.',
     });
   });
 
-  it.each(['5', 'range', 'Phrase-End', 'cue'])(
+  it.each(['5', 'ranges', 'Phrase-End', 'cue'])(
     'refuse "%s", which is no measurement, and name those that there are',
     (name) => {
       expect(parseMeasureArguments([name])).toEqual({
         kind: 'invalid',
         error:
           `The measuring command does not take "${name}": ` +
-          'its measurements are phrase-end, cue-echo.',
+          'its measurements are phrase-end, cue-echo, range.',
       });
     },
   );
@@ -156,7 +156,7 @@ describe('the arguments of the echo of the cue, which is run in tries as the end
     });
   });
 
-  it('take the number of tries and the trial gain as the other measurement does', () => {
+  it('take the number of tries and the trial gain as the end of the phrase does', () => {
     expect(parseMeasureArguments(['--gain', '12', 'cue-echo', '--tries=4'])).toEqual({
       kind: 'run',
       gainDb: 12,
@@ -169,10 +169,114 @@ describe('the arguments of the echo of the cue, which is run in tries as the end
   });
 });
 
+describe('the arguments of the range, which is run at the conditions that are stated', () => {
+  const ONE_METER_SEATED = { distanceM: 1, posture: 'seated' };
+  const ONE_METER_STANDING = { distanceM: 1, posture: 'standing' };
+  const THREE_METERS_SEATED = { distanceM: 3, posture: 'seated' };
+  const THREE_METERS_STANDING = { distanceM: 3, posture: 'standing' };
+  const CONDITIONS = '1m-seated, 1m-standing, 3m-seated, 3m-standing';
+
+  it('ask for ten tries at each condition that is named, in the order that they are named', () => {
+    expect(
+      parseMeasureArguments(['range', '1m-seated', '1m-standing', '3m-seated', '3m-standing']),
+    ).toEqual({
+      kind: 'run',
+      gainDb: 0,
+      tries: {
+        measurement: 'range',
+        count: 10,
+        conditions: [
+          ONE_METER_SEATED,
+          ONE_METER_STANDING,
+          THREE_METERS_SEATED,
+          THREE_METERS_STANDING,
+        ],
+      },
+    });
+    expect(parseMeasureArguments(['range', '3m-standing', '1m-seated'])).toEqual({
+      kind: 'run',
+      gainDb: 0,
+      tries: {
+        measurement: 'range',
+        count: 10,
+        conditions: [THREE_METERS_STANDING, ONE_METER_SEATED],
+      },
+    });
+  });
+
+  it('take the number of tries, which is for each condition, and the trial gain, whatever the order', () => {
+    expect(
+      parseMeasureArguments(['--gain', '12', 'range', '--tries=3', '1m-seated', '3m-seated']),
+    ).toEqual({
+      kind: 'run',
+      gainDb: 12,
+      tries: {
+        measurement: 'range',
+        count: 3,
+        conditions: [ONE_METER_SEATED, THREE_METERS_SEATED],
+      },
+    });
+  });
+
+  it('refuse the range with no condition, and name those that there are', () => {
+    expect(parseMeasureArguments(['range'])).toEqual({
+      kind: 'invalid',
+      error:
+        'The range is run at the conditions that you name after it, in the order to measure ' +
+        `them: ${CONDITIONS}.`,
+    });
+    expect(parseMeasureArguments(['range', '--tries', '3'])).toMatchObject({ kind: 'invalid' });
+  });
+
+  it.each(['2m-seated', '1m', 'seated', '1m-sitting', '1M-seated', '1m-seated,1m-standing'])(
+    'refuse "%s", which is no condition of the range, and name those that there are',
+    (name) => {
+      expect(parseMeasureArguments(['range', '1m-seated', name])).toEqual({
+        kind: 'invalid',
+        error: `"${name}" is no condition of the range: its conditions are ${CONDITIONS}.`,
+      });
+    },
+  );
+
+  it('refuse a measurement named after the range as a condition', () => {
+    expect(parseMeasureArguments(['range', 'phrase-end'])).toEqual({
+      kind: 'invalid',
+      error: `"phrase-end" is no condition of the range: its conditions are ${CONDITIONS}.`,
+    });
+  });
+
+  it('refuse a condition that is named twice, as the range is run once at each', () => {
+    expect(parseMeasureArguments(['range', '1m-seated', '3m-seated', '1m-seated'])).toEqual({
+      kind: 'invalid',
+      error: 'The range is run once at each condition, and "1m-seated" is given twice.',
+    });
+  });
+
+  it('refuse a condition after a measurement that is run at none', () => {
+    expect(parseMeasureArguments(['phrase-end', '1m-seated'])).toEqual({
+      kind: 'invalid',
+      error: '"1m-seated" is a condition of the range, and "phrase-end" is run at none.',
+    });
+  });
+
+  it('refuse the conditions before the name of the range, which no measurement is named by', () => {
+    expect(parseMeasureArguments(['1m-seated', 'range'])).toEqual({
+      kind: 'invalid',
+      error:
+        'The measuring command does not take "1m-seated": ' +
+        'its measurements are phrase-end, cue-echo, range.',
+    });
+  });
+
+  it('give the usage', () => {
+    expect(parseMeasureArguments(['range', '--help'])).toEqual({ kind: 'help' });
+  });
+});
+
 describe('the usage of the measuring command', () => {
-  it('names the command, the measurements and the options', () => {
+  it('names the command, the measurements, the conditions and the options', () => {
     expect(MEASURE_USAGE).toContain(
-      'npm run measure -- [<measurement>] [--tries <n>] [--gain <dB>]',
+      'npm run measure -- [<measurement> [<condition>...]] [--tries <n>] [--gain <dB>]',
     );
     expect(MEASURE_USAGE).toContain('phrase-end');
     expect(MEASURE_USAGE).toContain('whole number from 1 to 100');
@@ -183,6 +287,14 @@ describe('the usage of the measuring command', () => {
     expect(MEASURE_USAGE).toContain('how long the end of "Hé Beni" keeps sounding');
     expect(MEASURE_USAGE).toContain("cue-echo: how long Beni's listening cue keeps coming back");
     expect(MEASURE_USAGE).toContain('how long the robot takes to hand over its speaker');
+  });
+
+  it('says what the range measures, through which microphone, and at which conditions', () => {
+    expect(MEASURE_USAGE).toContain('range: how well "Hé Beni, quelle heure est-il ?" is heard');
+    expect(MEASURE_USAGE).toContain("through the robot's");
+    expect(MEASURE_USAGE).toContain('microphone only');
+    expect(MEASURE_USAGE).toContain('1m-seated, 1m-standing, 3m-seated, 3m-standing');
+    expect(MEASURE_USAGE).toContain('--tries <n>    how many tries the measurement is run in');
   });
 
   it('says which key starts a try and which cuts it', () => {

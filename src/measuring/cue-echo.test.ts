@@ -2,8 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from '../audio/frames.ts';
 import type { CueSaid } from './cue.ts';
-import { type CueSounding, frameOf, reads, Rig } from './test-rig.ts';
-import type { TryKey } from './tries.ts';
+import {
+  type CueSounding,
+  frameOf,
+  QUESTION_SILENCE,
+  reads,
+  Rig,
+  ScriptedAudio,
+} from './test-rig.ts';
 
 // The measurement of the echo of Beni's listening cue, driven through the measuring session's
 // ports, as the end of "Hé Beni" is: the audio is the clock, so each frame of a script is 32 ms,
@@ -12,9 +18,6 @@ import type { TryKey } from './tries.ts';
 // script says it.
 
 const LABEL = 'echo of the listening cue  output robot  microphone robot  gain 0 dB';
-
-/** The silence that ends a question, 0.8 s, which is 25 frames. */
-const QUESTION_SILENCE = '.'.repeat(25);
 
 /** Frames that are enough for a try to give up on an echo, which it does 5 s after the cue, or 157. */
 const TIME_TO_GIVE_UP = 160;
@@ -26,10 +29,8 @@ const TIME_TO_GIVE_UP = 160;
  * speech, and any other for one that it hears as silence. Each frame holds a sample of its own, the
  * number of the frame from 1, so that a test can tell which frames a detector was given.
  */
-class Script {
-  readonly audio: (AudioFrame | TryKey | CueSounding | CueSaid)[] = [];
+class Script extends ScriptedAudio<CueSounding | CueSaid> {
   readonly frames: AudioFrame[] = [];
-  readonly stretches: number[][] = [];
 
   /**
    * The operator starts a try: Beni is asked for its cue, which begins to sound at once, and the
@@ -87,11 +88,6 @@ class Script {
       .room(beforeSaid)
       .said(takeMs)
       .room(afterSaid + QUESTION_SILENCE);
-  }
-
-  play(rig: Rig): void {
-    rig.microphone.audio = this.audio;
-    rig.voice.stretches = this.stretches;
   }
 }
 

@@ -47,6 +47,9 @@ export function reads(pattern: string): number[] {
   return Array.from(pattern, (character) => (character === 's' ? 0.9 : 0));
 }
 
+/** The silence that ends a question, 0.8 s, which is 25 frames, written as a stretch of frames is. */
+export const QUESTION_SILENCE = '.'.repeat(25);
+
 /**
  * The operator's keys, which the session reads as they are pressed. The microphone presses them
  * between the frames of its audio, so that each comes where the audio is when it is pressed.
@@ -346,6 +349,32 @@ export class ScriptedWakeWord implements WakeWordMeter {
         return this.override(index) ?? Promise.resolve({ ok: true, score, woke: score >= 0.5 });
       },
     };
+  }
+}
+
+/**
+ * What the script of a measurement's tests holds, which it hands to the rig to play: the audio that
+ * the microphone plays, with the operator's keys between its frames, the score that the wake word
+ * detector reads for each frame, and the probabilities that the voice detector reads in each of its
+ * stretches. A script adds what is its measurement's: the frames of a try, and the sounds of the
+ * cue, which `Sound` names, among them.
+ */
+export class ScriptedAudio<Sound extends CueSounding | CueSaid = never> {
+  readonly audio: (AudioFrame | TryKey | Sound)[] = [];
+  readonly scores: number[] = [];
+  readonly stretches: number[][] = [];
+
+  /** The operator presses a key, where the audio is. */
+  key(key: TryKey): this {
+    this.audio.push(key);
+    return this;
+  }
+
+  /** Hands the script to the rig, which plays it when it runs. */
+  play(rig: Rig): void {
+    rig.microphone.audio = this.audio;
+    rig.wakeWord.scores = this.scores;
+    rig.voice.stretches = this.stretches;
   }
 }
 

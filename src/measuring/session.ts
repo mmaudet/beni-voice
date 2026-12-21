@@ -9,10 +9,11 @@ import { findMicrophoneProblem } from '../startup.ts';
 import { ensureFullStop } from '../text.ts';
 import type { CueOutput } from './cue.ts';
 import { formatMeasurement, type Measurement } from './line.ts';
-import { type MeasurementName, makeMeasurement } from './measurements.ts';
+import { findMicrophoneRefusal, type MeasurementName, makeTriesRun } from './measurements.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
+import type { RangeCondition } from './range-condition.ts';
 import type { TryKey } from './tries.ts';
-import { type InOrder, type RunStep, type TriesMeasurement, TryRunner } from './try-runner.ts';
+import type { InOrder, RunStep, TriesRun } from './try-runner.ts';
 
 /** What the session is given to hear with, to print with, and to keep the robot quiet with. */
 export interface MeasuringPorts {
@@ -61,6 +62,11 @@ export interface TriesOptions {
   readonly language: SessionLanguage;
   /** How much silence ends a question, as the question's settings have it. */
   readonly questionSilenceMs: number;
+  /**
+   * For the range, the conditions that it is run at, in order, which the operator states: `count`
+   * tries at each. The other measurements have none.
+   */
+  readonly conditions?: readonly RangeCondition[];
 }
 
 export interface MeasuringOptions {
@@ -103,17 +109,21 @@ const BEHIND_LIMIT_FRAMES = Math.ceil(
  * detectors run, and are the same for the same audio.
  *
  * With `tries`, it measures one thing at a time instead, in tries that the operator's keys drive:
- * a line of figures for each try as it ends, and a summary after the last (see try-runner.ts).
- * Only the wake word detector reads every frame then, and what a try needs of the voice detector it
- * asks for itself. A try may ask the output for what it measures, as the echo of the cue does by
- * having Beni say the cue, and is told what the output does in its place among the frames, as it
- * is told of the keys. The gain, the privacy and the robot's wake-up are the same.
+ * a line of figures for each try as it ends, and a summary after the last try of a run (see
+ * try-runner.ts), which the range gives for each of its conditions, and then the line of the
+ * largest gain (see range-series.ts). Only the wake word detector reads every frame then, and what
+ * a try needs of the voice detector it asks for itself. A try may ask the output for what it
+ * measures, as the echo of the cue does by having Beni say the cue, and is told what the output
+ * does in its place among the frames, as it is told of the keys. The gain, the privacy and the
+ * robot's wake-up are the same.
  *
  * With the robot's output, the robot's own voice wake-up is paused before the first line and
  * resumed on every way out: a stop, an interrupt, a failure, a refusal. The session refuses to
- * start, with why, when the microphone is not ready, or the wake-up cannot be paused: the robot's
- * own assistant may answer to "Hé Beni" too, as next to the real robot, on 2026-12-20, it changed
- * its posture by itself once with the wake-up on (#159, see robot-wake-up.ts).
+ * start, with why, when the Mac's microphone is asked to measure what only the robot's can, as the
+ * range, before it touches anything; when the microphone is not ready; or when the wake-up cannot
+ * be paused: the robot's own assistant may answer to "Hé Beni" too, as next to the real robot, on
+ * 2026-12-20, it changed its posture by itself once with the wake-up on (#159, see
+ * robot-wake-up.ts).
  */
 export async function runMeasuringSession(
   ports: MeasuringPorts,
@@ -130,6 +140,15 @@ export async function runMeasuringSession(
         `The trial gain is a whole number of dB from 0 to ${String(MAX_GAIN_DB)}, ` +
         `not ${String(gainDb)}.`,
     };
+  }
+  // A measurement that is not run through this microphone is refused before anything is touched:
+  // the microphone is not started, and the robot is not asked for anything.
+  const refusal =
+    options.tries === undefined
+      ? null
+      : findMicrophoneRefusal(options.tries.measurement, options.microphone);
+  if (refusal !== null) {
+    return { ok: false, error: refusal };
   }
   if (wasStopped()) {
     return { ok: true };
@@ -378,30 +397,33 @@ function makeTriesMode(
   tries: TriesOptions,
   { hasEnded, inOrder }: { hasEnded: () => boolean; inOrder: InOrder },
 ): MeasuringMode {
-  const triesMeasurement = makeMeasurement(tries.measurement, {
-    voice,
-    wakeWord,
-    cue,
-    language: tries.language,
-    questionSilenceMs: tries.questionSilenceMs,
-  });
-  const runner = new TryRunner({
-    measurement: triesMeasurement,
-    count: tries.count,
-    output: tries.output,
-    microphone: options.microphone,
-    gainDb: options.gainDb,
-    print,
-    say,
-    inOrder,
-    hasEnded,
-  });
+  const run = makeTriesRun(
+    tries.measurement,
+    {
+      voice,
+      wakeWord,
+      cue,
+      language: tries.language,
+      questionSilenceMs: tries.questionSilenceMs,
+      conditions: tries.conditions ?? [],
+    },
+    {
+      count: tries.count,
+      output: tries.output,
+      microphone: options.microphone,
+      gainDb: options.gainDb,
+      print,
+      say,
+      inOrder,
+      hasEnded,
+    },
+  );
   const wakeWordMetering = wakeWord.start();
   return {
-    description: describeTries(options, tries, triesMeasurement),
-    notes: triesMeasurement.notes,
+    description: describeTries(options, run),
+    notes: run.notes,
     press: (key) => {
-      runner.press(key);
+      run.press(key);
     },
     hear: async (frame) => {
       const figures = await wakeWordMetering.read(frame);
@@ -411,7 +433,7 @@ function makeTriesMode(
       if (!figures.ok) {
         return { kind: 'failed', error: figures.error };
       }
-      return runner.hear({ frame, woke: figures.woke });
+      return run.hear({ frame, woke: figures.woke, score: figures.score });
     },
   };
 }
@@ -432,15 +454,10 @@ function describeMeasuring(options: MeasuringOptions): string {
 }
 
 /** What the operator is told as the tries begin: what is measured, and which keys drive it. */
-function describeTries(
-  options: MeasuringOptions,
-  { count }: TriesOptions,
-  { name, asks }: TriesMeasurement,
-): string {
+function describeTries(options: MeasuringOptions, { name, extent, asks }: TriesRun): string {
   return (
-    `Measuring the ${name} ${describeListening(options)}, in ${String(count)} ` +
-    `${count === 1 ? 'try' : 'tries'}. Press Enter to start a try, and ${asks}; ` +
-    'Space cuts the try under way; Ctrl-C stops.'
+    `Measuring the ${name} ${describeListening(options)}, ${extent}. ` +
+    `Press Enter to start a try, and ${asks}; Space cuts the try under way; Ctrl-C stops.`
   );
 }
 
