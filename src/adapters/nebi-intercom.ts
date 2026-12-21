@@ -71,9 +71,10 @@ const REPLY_TIMEOUT_MS = 5_000;
 
 /**
  * How long before it plays a frame is sent: the robot buffers 100 to 300 ms of audio, and nebi's
- * own speech keeps about four frames ahead (nebi's speaker.py, STREAM_LEAD_S).
+ * own speech keeps about four frames ahead (nebi's speaker.py, STREAM_LEAD_S). The end-to-end test
+ * of the cue's echo works out where nebi-cockpit's simulator echoes the end of the cue from it.
  */
-const LEAD_MS = 80;
+export const LEAD_MS = 80;
 
 /**
  * How long the intercom stays started once nothing needs it, as nebi keeps it after its own speech
