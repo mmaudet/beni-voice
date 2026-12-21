@@ -44,8 +44,12 @@ const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.me
 /** As beni-voice's, how long a microphone has to start. */
 const MICROPHONE_START_TIMEOUT_MS = 5_000;
 const USAGE_EXIT_CODE = 2;
-/** What stops the measuring from outside the terminal, as Ctrl-C does from inside it. */
-const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+/**
+ * What stops the measuring from outside the terminal, as Ctrl-C does from inside it: closing the
+ * terminal sends SIGHUP, which would otherwise end the command before the robot's own wake-up is
+ * resumed.
+ */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 /** Nothing is logged: the command prints figures, and what it says is for the person who runs it. */
 const NO_LOGGER: Logger = {
