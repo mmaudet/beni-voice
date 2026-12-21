@@ -201,7 +201,7 @@ export function formatSummary(listing: Listing, summary: Summary): string {
  * `-inf`, `inf` and `nan` are those that are beyond measure: the level of a stretch with no sound in
  * it is minus infinity.
  */
-function writeFigure(kind: FigureKind, figure: TryFigure): string {
+export function writeFigure(kind: FigureKind, figure: TryFigure): string {
   if (figure === null) {
     return 'none';
   }

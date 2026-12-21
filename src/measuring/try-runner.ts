@@ -93,8 +93,8 @@ export type RunStep =
 
 /**
  * What the session drives of a measurement in tries: the keys and the frames, and what it tells the
- * operator as the run begins. A runner drives the tries of one measurement; a measurement that is
- * run at several conditions drives one runner after the other, one for each condition.
+ * operator as the run begins. A runner drives the tries of one measurement; the range of "Hé Beni"
+ * drives one runner after the other, one for each condition that it is run at.
  */
 export interface TriesRun {
   /** What is measured, as the line that opens the run says it, such as `end of "Hé Beni"`. */
