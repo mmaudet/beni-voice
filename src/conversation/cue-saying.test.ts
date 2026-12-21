@@ -6,6 +6,7 @@ import {
   LISTENING_CUE_DELAY_MS,
   LISTENING_CUE_MARGIN_MS,
   logListeningCue,
+  makeRobotCuePlayback,
 } from './cue-saying.ts';
 import type { LogFields } from './ports.ts';
 
@@ -219,5 +220,24 @@ describe('the log of the listening cue', () => {
         fields: { outcome: 'failed', reason: 'ffplay was killed' },
       },
     ]);
+  });
+});
+
+describe("the listening cue, as the robot's body reports that it said it", () => {
+  it('is said when the robot said all of it', () => {
+    expect(makeRobotCuePlayback({ ok: true, completed: true })).toEqual({ ok: true });
+  });
+
+  it("is not said when the robot's voice was cut before its end, whatever the body answered to the request", () => {
+    expect(makeRobotCuePlayback({ ok: true, completed: false })).toEqual({
+      ok: false,
+      error: "the robot's voice was cut before its end",
+    });
+  });
+
+  it('is not said, for the reason of the body, when the body could not say it', () => {
+    expect(
+      makeRobotCuePlayback({ ok: false, error: 'Robot refused intercom (ret_code=3)' }),
+    ).toEqual({ ok: false, error: 'Robot refused intercom (ret_code=3)' });
   });
 });

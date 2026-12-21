@@ -3,6 +3,7 @@
 // the conversation's own: that the cue is said to its end, and how long the robot took to hand over
 // its speaker. The conversation's ports are not these and do not change.
 
+import { makeRobotCuePlayback } from '../conversation/cue-saying.ts';
 import type { BodyCommandResult, PlayingAudio, Speaker } from '../conversation/ports.ts';
 import type { SpeechMeter } from './meters.ts';
 
@@ -41,9 +42,6 @@ export interface CueOutput {
 /** What the Mac gives for its output having no take: the robot's speaker is handed over, the Mac's is not. */
 export const NO_TAKE_ON_THE_MAC =
   'the Mac plays the cue on its own speaker, with no request to talk to hand it over';
-
-/** What the cue says of a robot whose voice was cut before its end, as the conversation tells it. */
-const ROBOT_VOICE_CUT = "the robot's voice was cut before its end";
 
 export interface MacCueOptions {
   /** The Mac's speaker, which the conversation plays Beni's voice on when its output is the Mac. */
@@ -109,10 +107,8 @@ export function makeRobotCueOutput(options: RobotCueOptions): CueOutput {
     noTakeBecause: null,
     say: async (onSounding): Promise<CueSaid> => {
       const { said, takeMs } = await options.speech.say(options.text, onSounding);
-      if (!said.ok) {
-        return said;
-      }
-      return said.completed ? { ok: true, takeMs } : { ok: false, error: ROBOT_VOICE_CUT };
+      const playback = makeRobotCuePlayback(said);
+      return playback.ok ? { ok: true, takeMs } : playback;
     },
     cut: (): void => {
       void cancelSpeech();

@@ -2,7 +2,12 @@ import { type AudioFrame, encodeFramesAsWav } from '../audio/frames.ts';
 import { computeWavAudioMs, isPlayableWav } from '../audio/wav.ts';
 import { describeError, makeFailureLogger } from '../errors.ts';
 import { hasWords } from '../text.ts';
-import { CueSaying, LISTENING_CUE_DELAY_MS, logListeningCue } from './cue-saying.ts';
+import {
+  CueSaying,
+  LISTENING_CUE_DELAY_MS,
+  logListeningCue,
+  makeRobotCuePlayback,
+} from './cue-saying.ts';
 import { computeDurationMs, computeTotalMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
@@ -1509,12 +1514,7 @@ export class Conversation {
       return CUT_SHORT;
     }
     const { said } = await this.#haveTheRobotSay(this.#listeningCueText(), body, whenAborted(cut));
-    if (!said.ok) {
-      return said;
-    }
-    return said.completed
-      ? { ok: true }
-      : { ok: false, error: "the robot's voice was cut before its end" };
+    return makeRobotCuePlayback(said);
   }
 
   /** There is no turn to tell of a failure, so it is logged here. */
