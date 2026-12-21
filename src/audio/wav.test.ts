@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { encodeWav, findWavPcm } from './wav.ts';
+import { makeStreamedWav } from './streamed-wav.ts';
+import { encodeWav, findWavLayout, findWavPcm, WAV_HEADER_BYTES } from './wav.ts';
 
 /** 16-bit little-endian PCM of the samples 0, 1, 2 and 3. */
 const PCM = new Uint8Array([0, 0, 1, 0, 2, 0, 3, 0]);
@@ -54,5 +55,51 @@ describe('the PCM found in a WAV', () => {
 
   it('is none for bytes that are no WAV', () => {
     expect(findWavPcm(new TextEncoder().encode('Not a WAV, but long enough'), 16_000)).toBeNull();
+  });
+});
+
+describe('the layout of a WAV', () => {
+  it('is what the format chunk says, where the samples begin and how many bytes the data chunk declares', () => {
+    expect(findWavLayout(encodeWav(PCM, 16_000))).toEqual({
+      format: {
+        code: 1,
+        channels: 1,
+        sampleRate: 16_000,
+        bytesPerSecond: 32_000,
+        bitsPerSample: 16,
+      },
+      dataOffset: WAV_HEADER_BYTES,
+      dataBytes: PCM.length,
+    });
+  });
+
+  it('is found whatever chunks come before the samples', () => {
+    const wav = encodeWav(PCM, 16_000);
+    const filler = [...new TextEncoder().encode('FLLR'), 4, 0, 0, 0, 0, 0, 0, 0];
+    const withFiller = new Uint8Array([...wav.subarray(0, 36), ...filler, ...wav.subarray(36)]);
+
+    expect(findWavLayout(withFiller)?.dataOffset).toBe(WAV_HEADER_BYTES + filler.length);
+  });
+
+  it('says that the size of the samples is open when the header of a streamed WAV leaves it so', () => {
+    expect(findWavLayout(makeStreamedWav(PCM, 24_000))?.dataBytes).toBe(0xff_ff_ff_ff);
+  });
+
+  it('is found once the header of the data chunk is whole, before any sample', () => {
+    const wav = encodeWav(PCM, 16_000);
+
+    expect(findWavLayout(wav.subarray(0, WAV_HEADER_BYTES - 1))).toBeNull();
+    expect(findWavLayout(wav.subarray(0, WAV_HEADER_BYTES))?.dataOffset).toBe(WAV_HEADER_BYTES);
+  });
+
+  it('has no format when the WAV has no format chunk before its data', () => {
+    const wav = encodeWav(PCM, 16_000);
+    const withoutFormat = new Uint8Array([...wav.subarray(0, 12), ...wav.subarray(36)]);
+
+    expect(findWavLayout(withoutFormat)).toEqual({ format: null, dataOffset: 20, dataBytes: 8 });
+  });
+
+  it('is none for bytes that are no WAV', () => {
+    expect(findWavLayout(new TextEncoder().encode('Not a WAV, but long enough'))).toBeNull();
   });
 });
