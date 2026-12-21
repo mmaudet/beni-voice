@@ -6,7 +6,7 @@ import {
   WAKE_WORD_MODEL_PATH,
 } from './adapters/livekit-wake-word.ts';
 import { makeNebiBody, SETUP_WIFI_HINT } from './adapters/nebi-body.ts';
-import { type IntercomSession, makeNebiIntercom } from './adapters/nebi-intercom.ts';
+import { makeNebiIntercom } from './adapters/nebi-intercom.ts';
 import { makeRobotRecorder } from './adapters/robot-recorder.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
@@ -14,7 +14,7 @@ import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { fetchConfig, listensThroughTheRobot, type OutputSettings } from './config.ts';
 import type { Logger, Recorder } from './conversation/ports.ts';
 import { MEASURE_USAGE, parseMeasureArguments } from './measuring/arguments.ts';
-import { runMeasuringSession } from './measuring/session.ts';
+import { type MeasuringPorts, runMeasuringSession } from './measuring/session.ts';
 
 // `npm run measure` prints what Beni's ears hear, as numbers, every half second, through the
 // microphone that Beni's service uses, until Ctrl-C. It reads the same settings (the config file
@@ -70,32 +70,15 @@ async function main(args: readonly string[]): Promise<number> {
   if (!wakeWord.ok) {
     return refuse(`The wake word detector could not start: ${wakeWord.error}`);
   }
-  // What talks to nebi-cockpit stays up until the robot's own wake-up is resumed, which the stop
-  // would cancel: it is closed once the session is over.
+  // What talks to the microphone and to nebi-cockpit stays up until the robot's own wake-up is
+  // resumed, which the stop would cancel: it is closed once the session is over.
   const closing = new AbortController();
   try {
-    const intercom =
-      output.kind === 'robot'
-        ? makeNebiIntercom({ url: output.cockpitUrl, signal: closing.signal, clock: SYSTEM_CLOCK })
-        : null;
     const result = await runMeasuringSession(
       {
-        recorder: makeRecorder(output, intercom, closing.signal),
+        ...connect(output, closing.signal),
         voice: voice.meter,
         wakeWord: wakeWord.meter,
-        robot:
-          output.kind === 'robot' && intercom !== null
-            ? makeNebiBody({
-                url: output.cockpitUrl,
-                signal: closing.signal,
-                logger: NO_LOGGER,
-                // The session only pauses and resumes the robot's own wake-up: it never speaks.
-                renderSpeech: () =>
-                  Promise.resolve({ ok: false, error: 'the measuring command does not speak' }),
-                clock: SYSTEM_CLOCK,
-                intercom,
-              })
-            : null,
         print: (line) => {
           process.stdout.write(`${line}\n`);
         },
@@ -122,34 +105,56 @@ function refuse(reason: string): number {
 }
 
 /**
- * The recorder of the microphone that Beni's service uses: the robot's, through its intercom, with
- * the robot's output unless the input is the Mac's, and else the Mac's, through ffmpeg. It tells the
- * person who runs the command when the robot's microphone is gone, and when it is back.
+ * What the measuring listens through, and what it drives: the microphone that Beni's service
+ * listens through, and, with the robot's output, the robot, for its own voice wake-up alone.
+ * Nothing connects before the session asks for it: the intercom opens when the microphone starts.
  */
-function makeRecorder(
+function connect(
   output: OutputSettings,
-  intercom: IntercomSession | null,
   signal: AbortSignal,
-): Recorder {
-  if (intercom !== null && listensThroughTheRobot(output)) {
-    return makeRobotRecorder({
-      intercom,
-      clock: SYSTEM_CLOCK,
-      startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
-      onPresence: (present) => {
-        process.stderr.write(
-          present
-            ? "The robot's microphone is back.\n"
-            : `The robot's microphone is gone: nothing is heard until it is back. ${SETUP_WIFI_HINT}\n`,
-        );
-      },
-    });
+): Pick<MeasuringPorts, 'recorder' | 'robot'> {
+  if (output.kind === 'mac') {
+    return { recorder: makeMacRecorder(signal), robot: null };
   }
+  const intercom = makeNebiIntercom({ url: output.cockpitUrl, signal, clock: SYSTEM_CLOCK });
+  const robot = makeNebiBody({
+    url: output.cockpitUrl,
+    signal,
+    logger: NO_LOGGER,
+    // The session only pauses and resumes the robot's own wake-up: it never speaks.
+    renderSpeech: () =>
+      Promise.resolve({ ok: false, error: 'the measuring command does not speak' }),
+    clock: SYSTEM_CLOCK,
+    intercom,
+  });
+  return {
+    recorder: listensThroughTheRobot(output)
+      ? makeRobotRecorder({
+          intercom,
+          clock: SYSTEM_CLOCK,
+          startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
+          onPresence: reportTheRobotsMicrophone,
+        })
+      : makeMacRecorder(signal),
+    robot,
+  };
+}
+
+function makeMacRecorder(signal: AbortSignal): Recorder {
   return makeFfmpegRecorder({
     signal,
     startTimeoutMs: MICROPHONE_START_TIMEOUT_MS,
     logger: NO_LOGGER,
   });
+}
+
+/** Tells the person who runs the command that the robot's microphone is gone, or back. */
+function reportTheRobotsMicrophone(isPresent: boolean): void {
+  process.stderr.write(
+    isPresent
+      ? "The robot's microphone is back.\n"
+      : `The robot's microphone is gone: nothing is heard until it is back. ${SETUP_WIFI_HINT}\n`,
+  );
 }
 
 /** Settles once what was written to the stream before has been handed to the system. */
