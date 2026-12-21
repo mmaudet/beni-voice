@@ -9,10 +9,10 @@ import { findMicrophoneProblem } from '../startup.ts';
 import { ensureFullStop } from '../text.ts';
 import type { CueOutput } from './cue.ts';
 import { formatMeasurement, type Measurement } from './line.ts';
-import { type MeasurementName, makeMeasurement } from './measurements.ts';
+import { type MeasurementName, makeTriesRun } from './measurements.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
 import type { TryKey } from './tries.ts';
-import { type InOrder, type RunStep, type TriesMeasurement, TryRunner } from './try-runner.ts';
+import type { InOrder, RunStep, TriesRun } from './try-runner.ts';
 
 /** What the session is given to hear with, to print with, and to keep the robot quiet with. */
 export interface MeasuringPorts {
@@ -378,30 +378,32 @@ function makeTriesMode(
   tries: TriesOptions,
   { hasEnded, inOrder }: { hasEnded: () => boolean; inOrder: InOrder },
 ): MeasuringMode {
-  const triesMeasurement = makeMeasurement(tries.measurement, {
-    voice,
-    wakeWord,
-    cue,
-    language: tries.language,
-    questionSilenceMs: tries.questionSilenceMs,
-  });
-  const runner = new TryRunner({
-    measurement: triesMeasurement,
-    count: tries.count,
-    output: tries.output,
-    microphone: options.microphone,
-    gainDb: options.gainDb,
-    print,
-    say,
-    inOrder,
-    hasEnded,
-  });
+  const run = makeTriesRun(
+    tries.measurement,
+    {
+      voice,
+      wakeWord,
+      cue,
+      language: tries.language,
+      questionSilenceMs: tries.questionSilenceMs,
+    },
+    {
+      count: tries.count,
+      output: tries.output,
+      microphone: options.microphone,
+      gainDb: options.gainDb,
+      print,
+      say,
+      inOrder,
+      hasEnded,
+    },
+  );
   const wakeWordMetering = wakeWord.start();
   return {
-    description: describeTries(options, tries, triesMeasurement),
-    notes: triesMeasurement.notes,
+    description: describeTries(options, run),
+    notes: run.notes,
     press: (key) => {
-      runner.press(key);
+      run.press(key);
     },
     hear: async (frame) => {
       const figures = await wakeWordMetering.read(frame);
@@ -411,7 +413,7 @@ function makeTriesMode(
       if (!figures.ok) {
         return { kind: 'failed', error: figures.error };
       }
-      return runner.hear({ frame, woke: figures.woke, score: figures.score });
+      return run.hear({ frame, woke: figures.woke, score: figures.score });
     },
   };
 }
@@ -432,15 +434,10 @@ function describeMeasuring(options: MeasuringOptions): string {
 }
 
 /** What the operator is told as the tries begin: what is measured, and which keys drive it. */
-function describeTries(
-  options: MeasuringOptions,
-  { count }: TriesOptions,
-  { name, asks }: TriesMeasurement,
-): string {
+function describeTries(options: MeasuringOptions, { name, extent, asks }: TriesRun): string {
   return (
-    `Measuring the ${name} ${describeListening(options)}, in ${String(count)} ` +
-    `${count === 1 ? 'try' : 'tries'}. Press Enter to start a try, and ${asks}; ` +
-    'Space cuts the try under way; Ctrl-C stops.'
+    `Measuring the ${name} ${describeListening(options)}, ${extent}. ` +
+    `Press Enter to start a try, and ${asks}; Space cuts the try under way; Ctrl-C stops.`
   );
 }
 

@@ -3,7 +3,8 @@ import type { CueOutput } from './cue.ts';
 import { CueEcho } from './cue-echo.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
 import { PhraseEnd, WAKE_PHRASES } from './phrase-end.ts';
-import type { TriesMeasurement } from './try-runner.ts';
+import type { TriesMeasurement, TriesRun, TryRunnerOptions } from './try-runner.ts';
+import { TryRunner } from './try-runner.ts';
 
 /**
  * The measurements that the operator runs in tries, by the name that the command takes them by. A
@@ -22,6 +23,10 @@ import type { TriesMeasurement } from './try-runner.ts';
  * and a try that gave none says so in them too, as `no wake-up` or `no echo`. A measurement whose
  * tries wait for what happens outside the audio, such as a cue that Beni says, is told of it in the
  * order of the audio by the runner, as it is told of the keys.
+ *
+ * What `MAKERS` makes is the run that the session drives: a runner of the measurement's tries for
+ * most, and, for a measurement that is run at several conditions one after the other, a run of its
+ * own that has a runner for each condition.
  */
 export const MEASUREMENTS = ['phrase-end', 'cue-echo'] as const;
 
@@ -39,17 +44,29 @@ export interface MeasurementSettings {
   readonly questionSilenceMs: number;
 }
 
+/** What a run of tries is made with, beside the measurement: its count, its output, how it prints. */
+export type RunnerSettings = Omit<TryRunnerOptions, 'measurement'>;
+
+/** Makes the run of a measurement whose tries are all of one kind: a runner of them. */
+function runnerOf(
+  make: (settings: MeasurementSettings) => TriesMeasurement,
+): (settings: MeasurementSettings, runner: RunnerSettings) => TriesRun {
+  return (settings, runner) => new TryRunner({ ...runner, measurement: make(settings) });
+}
+
 const MAKERS: Readonly<
-  Record<MeasurementName, (settings: MeasurementSettings) => TriesMeasurement>
+  Record<MeasurementName, (settings: MeasurementSettings, runner: RunnerSettings) => TriesRun>
 > = {
-  'phrase-end': (settings) =>
-    new PhraseEnd({
-      voice: settings.voice,
-      phrase: WAKE_PHRASES[settings.language],
-      silenceMs: settings.questionSilenceMs,
-      debounceMs: settings.wakeWord.debounceMs,
-    }),
-  'cue-echo': (settings) => {
+  'phrase-end': runnerOf(
+    (settings) =>
+      new PhraseEnd({
+        voice: settings.voice,
+        phrase: WAKE_PHRASES[settings.language],
+        silenceMs: settings.questionSilenceMs,
+        debounceMs: settings.wakeWord.debounceMs,
+      }),
+  ),
+  'cue-echo': runnerOf((settings) => {
     if (settings.cue === null) {
       // The command renders the cue, or refuses, before it runs this measurement: only a bug gets here.
       throw new Error('the echo of the cue is measured through an output that says the cue');
@@ -59,12 +76,14 @@ const MAKERS: Readonly<
       cue: settings.cue,
       silenceMs: settings.questionSilenceMs,
     });
-  },
+  }),
 };
 
-export function makeMeasurement(
+/** Makes the run that the session drives for a measurement, from what it is made from and run with. */
+export function makeTriesRun(
   name: MeasurementName,
   settings: MeasurementSettings,
-): TriesMeasurement {
-  return MAKERS[name](settings);
+  runner: RunnerSettings,
+): TriesRun {
+  return MAKERS[name](settings, runner);
 }

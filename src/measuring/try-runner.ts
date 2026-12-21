@@ -5,6 +5,7 @@ import {
   formatSummary,
   formatTry,
   type Listing,
+  type Summary,
   summarizeTries,
   type TryKey,
   type TryOutcome,
@@ -90,6 +91,26 @@ export type RunStep =
   | { readonly kind: 'done' }
   | { readonly kind: 'failed'; readonly error: string };
 
+/**
+ * What the session drives of a measurement in tries: the keys and the frames, and what it tells the
+ * operator as the run begins. A runner drives the tries of one measurement; a measurement that is
+ * run at several conditions drives one runner after the other, one for each condition.
+ */
+export interface TriesRun {
+  /** What is measured, as the line that opens the run says it, such as `end of "Hé Beni"`. */
+  readonly name: string;
+  /** How many tries the run is of, as that line says it, such as `in 10 tries`. */
+  readonly extent: string;
+  /** What the operator does in a try, which the line says after Enter. */
+  readonly asks: string;
+  /** What the operator is told after that line, such as why a figure is not given: one notice each. */
+  readonly notes: readonly string[];
+  /** The operator presses a key: Enter starts a try, and Space cuts the one under way. */
+  press(key: TryKey): void;
+  /** Hears the next frame of the run, and says how the run goes on. */
+  hear(heard: Hearing): Promise<RunStep>;
+}
+
 export interface TryRunnerOptions {
   readonly measurement: TriesMeasurement;
   /** How many tries the run is of: tries that are cut are not among them. */
@@ -109,7 +130,11 @@ export interface TryRunnerOptions {
 
 const GO_ON: RunStep = { kind: 'go-on' };
 
-export class TryRunner {
+export class TryRunner implements TriesRun {
+  readonly name: string;
+  readonly extent: string;
+  readonly asks: string;
+  readonly notes: readonly string[];
   readonly #measurement: TriesMeasurement;
   readonly #listing: Listing;
   readonly #count: number;
@@ -125,6 +150,10 @@ export class TryRunner {
 
   constructor(options: TryRunnerOptions) {
     const { measurement, count, output, microphone, gainDb } = options;
+    this.name = measurement.name;
+    this.extent = `in ${String(count)} ${count === 1 ? 'try' : 'tries'}`;
+    this.asks = measurement.asks;
+    this.notes = measurement.notes;
     this.#measurement = measurement;
     this.#count = count;
     this.#print = options.print;
@@ -139,13 +168,17 @@ export class TryRunner {
     };
   }
 
-  /** The operator presses a key: Enter starts a try, and Space cuts the one under way. */
   press(key: TryKey): void {
     if (key === 'enter') {
       this.#start();
     } else {
       this.#cut();
     }
+  }
+
+  /** The tries made so far summed up, as the summary line sums them: a try that was cut is none. */
+  summary(): Summary {
+    return summarizeTries(this.#listing.figures, this.#outcomes);
   }
 
   /**
@@ -201,9 +234,7 @@ export class TryRunner {
     if (this.#countMade() < this.#count) {
       return GO_ON;
     }
-    this.#print(
-      formatSummary(this.#listing, summarizeTries(this.#listing.figures, this.#outcomes)),
-    );
+    this.#print(formatSummary(this.#listing, this.summary()));
     return { kind: 'done' };
   }
 
