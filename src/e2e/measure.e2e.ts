@@ -224,12 +224,18 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
         // word after a pause that is shorter than the silence that ends a question, which the voice
         // detector hears as the end of the phrase going on: without it, the figures would be about
         // 0, which a voice detector that hears nothing gives too.
+        // A figure stays under MOST_TAIL_MS even when the simulator's chirp comes in its tail. The
+        // chirp is a loud sound of 200 ms every 3 s (see robot-ear.e2e.ts), which the voice detector
+        // may hear as speech, and one that comes in the 0.8 s of silence that ends the tail starts
+        // those 0.8 s again. The largest figure that the words give is about 0.7 s: the longest
+        // pause, 0.3 s, and the word, 0.4 s. A chirp adds 0.8 s and its own 0.2 s to it at most, so
+        // no figure goes past 1.7 s, under the 2 s of MOST_TAIL_MS. A longer pause would leave less.
         const phrase = await fetchSaidQuestion(say, WAKE_PHRASE, 'fr');
         const word = await fetchSaidQuestion(say, 'oui', 'fr');
         const saidInTurn = [
           [phrase, makeSilentWav(1_500)],
           [phrase, makeSilentWav(200), word, makeSilentWav(1_500)],
-          [phrase, makeSilentWav(400), word, makeSilentWav(1_500)],
+          [phrase, makeSilentWav(300), word, makeSilentWav(1_500)],
         ].map((wavs) => {
           const speech = encodeIntercomFrames(joinWavs(wavs));
           if (!speech.ok) {
