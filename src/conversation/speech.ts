@@ -59,6 +59,31 @@ export async function gatherSpeech(pieces: AsyncIterable<SpeechPiece>): Promise<
   return isPlayableWav(wav) ? { ok: true, wav } : { ok: false, error: NO_AUDIO };
 }
 
+/** A phrase rendered by the first voice of a chain that could, or why none could. */
+export type RenderedPhrase =
+  | { readonly ok: true; readonly voice: string; readonly wav: Uint8Array }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Renders the text in one WAV with the first voice of the chain that can speak it, and names that
+ * voice. When none can, it says why in one line: each voice of the chain, and what it said.
+ */
+export async function renderPhrase(
+  voices: readonly VoiceProvider[],
+  text: string,
+  language: SessionLanguage,
+): Promise<RenderedPhrase> {
+  const reasons: string[] = [];
+  for (const voice of voices) {
+    const speech = await gatherSpeech(askForSpeech(voice, text, language));
+    if (speech.ok) {
+      return { ok: true, voice: voice.name, wav: speech.wav };
+    }
+    reasons.push(`${voice.name}: ${speech.error}`);
+  }
+  return { ok: false, error: reasons.join('; ') };
+}
+
 /** Joins a voice's pieces, in order, into one run of bytes. */
 export function joinPieces(pieces: readonly Uint8Array[]): Uint8Array {
   const whole = new Uint8Array(pieces.reduce((length, piece) => length + piece.length, 0));

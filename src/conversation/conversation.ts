@@ -47,7 +47,14 @@ import {
   type QuestionSettings,
 } from './question-listening.ts';
 import { SOURCES, type SourceName } from './sources.ts';
-import { askForSpeech, gatherSpeech, joinPieces, NO_AUDIO, takeUntil } from './speech.ts';
+import {
+  askForSpeech,
+  gatherSpeech,
+  joinPieces,
+  NO_AUDIO,
+  renderPhrase,
+  takeUntil,
+} from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
 import { WakeListening } from './wake-listening.ts';
 
@@ -761,16 +768,12 @@ export class Conversation {
 
   /** Renders the text with the first voice of the chain that can, and keeps its audio for the session. */
   async #renderThePhrase(text: string): Promise<Rendered> {
-    const reasons: string[] = [];
-    for (const voice of this.#ports.voices) {
-      const speech = await gatherSpeech(askForSpeech(voice, text, this.#settings.language));
-      if (speech.ok) {
-        this.#acknowledgementAudio.set(text, speech.wav);
-        return { ok: true, voice: voice.name };
-      }
-      reasons.push(`${voice.name}: ${speech.error}`);
+    const rendered = await renderPhrase(this.#ports.voices, text, this.#settings.language);
+    if (!rendered.ok) {
+      return rendered;
     }
-    return { ok: false, error: reasons.join('; ') };
+    this.#acknowledgementAudio.set(text, rendered.wav);
+    return { ok: true, voice: rendered.voice };
   }
 
   /**
