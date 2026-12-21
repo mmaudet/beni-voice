@@ -1,5 +1,7 @@
 import { createInterface, emitKeypressEvents, type Key as Keypress } from 'node:readline';
 
+import type { TryKey } from '../measuring/tries.ts';
+
 /**
  * A key that Beni acts on: Enter talks, and M, in either case, mutes hands-free listening, or turns
  * it back on. Ctrl-C and Ctrl-D are not, as they quit. To add one, name it here and in decodeKey,
@@ -36,8 +38,41 @@ export interface ReadKeysOptions {
  * input, such as the pipe of the end-to-end tests, is read by lines: each is Enter, whatever it
  * holds, so M is for a terminal.
  */
-export async function readKeys(options: ReadKeysOptions): Promise<void> {
-  const { input, onKey, signal } = options;
+export function readKeys(options: ReadKeysOptions): Promise<void> {
+  return readInput({ ...options, decode: decodeKey, lineKey: 'enter' });
+}
+
+export interface ReadTryKeysOptions {
+  readonly input: KeyInput;
+  /** Called for each key, in order. */
+  readonly onKey: (key: TryKey) => void;
+  /** Aborting it ends the reading, as the signals that quit do. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Reads the keys that drive the tries of the command that measures: Enter starts a try, and Space
+ * cuts the one under way. It reads as `readKeys` does, with its own keys: M is not one, and every
+ * line of an input that is not a terminal is Enter, as the pipe of the end-to-end tests starts its
+ * tries.
+ */
+export function readTryKeys(options: ReadTryKeysOptions): Promise<void> {
+  return readInput({ ...options, decode: decodeTryKey, lineKey: 'enter' });
+}
+
+interface ReadInputOptions<K extends string> {
+  readonly input: KeyInput;
+  readonly onKey: (key: K) => void;
+  readonly signal: AbortSignal;
+  /** The key that a keypress of a terminal is, or null for any other, which is ignored. */
+  readonly decode: (keypress: Keypress) => K | null;
+  /** The key that each line of an input that is not a terminal is. */
+  readonly lineKey: K;
+}
+
+/** Reads the keys that `decode` knows, as `readKeys` says. */
+async function readInput<K extends string>(options: ReadInputOptions<K>): Promise<void> {
+  const { input, onKey, signal, decode, lineKey } = options;
   if (signal.aborted) {
     return;
   }
@@ -47,7 +82,7 @@ export async function readKeys(options: ReadKeysOptions): Promise<void> {
     hasEnded = true;
     reading.resolve(undefined);
   };
-  const report = (key: Key): void => {
+  const report = (key: K): void => {
     if (hasEnded) {
       return;
     }
@@ -60,8 +95,14 @@ export async function readKeys(options: ReadKeysOptions): Promise<void> {
   };
   const stopReading =
     input.isTTY === true
-      ? startReadingTerminal(input, report, end)
-      : startReadingLines(input, report, end);
+      ? startReadingTerminal(input, decode, report, end)
+      : startReadingLines(
+          input,
+          () => {
+            report(lineKey);
+          },
+          end,
+        );
   signal.addEventListener('abort', end, { once: true });
   try {
     await reading.promise;
@@ -75,9 +116,10 @@ export async function readKeys(options: ReadKeysOptions): Promise<void> {
 type StopReading = () => void;
 
 /** Starts reading a terminal key by key, in raw mode, and returns what stops it. */
-function startReadingTerminal(
+function startReadingTerminal<K extends string>(
   input: KeyInput,
-  report: (key: Key) => void,
+  decode: (keypress: Keypress) => K | null,
+  report: (key: K) => void,
   end: () => void,
 ): StopReading {
   // First, so that nothing is left to undo if the terminal refuses.
@@ -87,7 +129,7 @@ function startReadingTerminal(
       end();
       return;
     }
-    const key = decodeKey(keypress);
+    const key = decode(keypress);
     if (key !== null) {
       report(key);
     }
@@ -104,15 +146,9 @@ function startReadingTerminal(
 }
 
 /** Starts reading a pipe or a file line by line, and returns what stops it. */
-function startReadingLines(
-  input: KeyInput,
-  report: (key: Key) => void,
-  end: () => void,
-): StopReading {
+function startReadingLines(input: KeyInput, report: () => void, end: () => void): StopReading {
   const lines = createInterface({ input, terminal: false });
-  lines.on('line', () => {
-    report('enter');
-  });
+  lines.on('line', report);
   lines.once('close', end);
   return () => {
     lines.close();
@@ -127,17 +163,29 @@ function isQuitKey(keypress: Keypress): boolean {
   return keypress.ctrl === true && (keypress.name === 'c' || keypress.name === 'd');
 }
 
+/** Raw mode sends a carriage return for Enter, and Ctrl-J sends a line feed: both are Enter. */
+function isEnter(keypress: Keypress): boolean {
+  return keypress.name === 'return' || keypress.name === 'enter';
+}
+
+/** A key that Ctrl or Alt is held with is a shortcut of the terminal, not the key itself. */
+function isPlain(keypress: Keypress): boolean {
+  return keypress.ctrl !== true && keypress.meta !== true;
+}
+
 /** The key that a keypress is, or null for any other, which Beni ignores. */
 function decodeKey(keypress: Keypress): Key | null {
-  switch (keypress.name) {
-    // Raw mode sends a carriage return for Enter, and Ctrl-J sends a line feed: both are Enter.
-    case 'return':
-    case 'enter':
-      return 'enter';
-    // Shift gives the capital, which has the same name. Ctrl and Alt give shortcuts, not M.
-    case 'm':
-      return keypress.ctrl === true || keypress.meta === true ? null : 'm';
-    default:
-      return null;
+  if (isEnter(keypress)) {
+    return 'enter';
   }
+  // Shift gives the capital, which has the same name.
+  return keypress.name === 'm' && isPlain(keypress) ? 'm' : null;
+}
+
+/** The key of the tries that a keypress is, or null for any other, which is ignored. */
+function decodeTryKey(keypress: Keypress): TryKey | null {
+  if (isEnter(keypress)) {
+    return 'enter';
+  }
+  return keypress.name === 'space' && isPlain(keypress) ? 'space' : null;
 }

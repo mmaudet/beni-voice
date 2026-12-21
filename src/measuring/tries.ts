@@ -6,6 +6,9 @@ import { maximum, median } from './statistics.ts';
 // maxima. A measurement is what a try measures: it gives the figures of a try, and these pages
 // give them their lines.
 
+/** The keys that drive the tries: Enter starts a try, and Space cuts the try under way. */
+export type TryKey = 'enter' | 'space';
+
 /** What a line of figures says about how they were measured, so that it can be copied alone. */
 export interface Label {
   /** What is measured, such as `end of "Hé Beni"`. */
