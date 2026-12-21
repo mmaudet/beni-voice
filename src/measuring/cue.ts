@@ -1,11 +1,11 @@
+import { makeRobotCuePlayback } from '../conversation/cue-saying.ts';
+import type { BodyCommandResult, PlayingAudio, Speaker } from '../conversation/ports.ts';
+import type { SpeechMeter } from './meters.ts';
+
 // What the measurement of Beni's listening cue says the cue through: the output of the session, which
 // the conversation says it through too, and the few things that the measurement reads of it beside
 // the conversation's own: that the cue is said to its end, and how long the robot took to hand over
 // its speaker. The conversation's ports are not these and do not change.
-
-import { makeRobotCuePlayback } from '../conversation/cue-saying.ts';
-import type { BodyCommandResult, PlayingAudio, Speaker } from '../conversation/ports.ts';
-import type { SpeechMeter } from './meters.ts';
 
 /** How the cue went when Beni said it through the output: said to its end, or why it was not. */
 export type CueSaid =
