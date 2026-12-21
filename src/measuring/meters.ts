@@ -3,8 +3,9 @@ import type { VoiceActivity } from '../conversation/ports.ts';
 
 // The second, narrower interface of the two detectors, for the command that measures what Beni's
 // ears hear. It gives what a detector reads in a frame beside the verdict that it gives the
-// conversation core, and nothing else: the core's ports, verdicts and thresholds are not these and
-// do not change. The core calls what a detector says of a frame its reading; here a reading is the
+// conversation core, and, of the wake word detector, the debounce that its verdicts go by, which a
+// measuring counts its waits with: the core's ports, verdicts and thresholds are not these and do
+// not change. The core calls what a detector says of a frame its reading; here a reading is the
 // figure that the verdict comes from, which the figures of these types hold.
 
 /** What the voice detector reads in a frame, beside the verdict that it gives from it. */
