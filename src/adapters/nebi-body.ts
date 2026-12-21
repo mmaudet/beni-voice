@@ -240,10 +240,11 @@ export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
   };
 
   const speech: SpeechMeter = {
-    say: async (text) => {
+    say: async (text, onTalking) => {
       let takeMs: number | null = null;
       const said = await say(text, (take) => {
         takeMs = take;
+        onTalking?.();
       });
       return { said, takeMs };
     },

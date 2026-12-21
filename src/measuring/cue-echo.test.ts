@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from '../audio/frames.ts';
 import type { CueSaid } from './cue.ts';
-import { frameOf, reads, Rig } from './test-rig.ts';
+import { type CueSounding, frameOf, reads, Rig } from './test-rig.ts';
 import type { TryKey } from './tries.ts';
 
 // The measurement of the echo of Beni's listening cue, driven through the measuring session's
 // ports, as the end of "Hé Beni" is: the audio is the clock, so each frame of a script is 32 ms,
 // the operator's keys come between the frames, each where the audio is when it is pressed, and so
-// does the cue's being said, which the scripted output does where the script says it.
+// do the cue's beginning to sound and its being said, which the scripted output does where the
+// script says it.
 
 const LABEL = 'echo of the listening cue  output robot  microphone robot  gain 0 dB';
 
@@ -26,14 +27,28 @@ const TIME_TO_GIVE_UP = 160;
  * number of the frame from 1, so that a test can tell which frames a detector was given.
  */
 class Script {
-  readonly audio: (AudioFrame | TryKey | CueSaid)[] = [];
+  readonly audio: (AudioFrame | TryKey | CueSounding | CueSaid)[] = [];
   readonly frames: AudioFrame[] = [];
   readonly stretches: number[][] = [];
 
-  /** The operator starts a try: Beni is asked for its cue, and the voice detector starts afresh. */
+  /**
+   * The operator starts a try: Beni is asked for its cue, which begins to sound at once, and the
+   * voice detector starts afresh.
+   */
   enter(): this {
+    return this.enterBeforeTheCueSounds().sounding();
+  }
+
+  /** The operator starts a try, and the cue does not sound yet: what comes is the room's. */
+  enterBeforeTheCueSounds(): this {
     this.audio.push('enter');
     this.stretches.push([]);
+    return this;
+  }
+
+  /** The cue begins to sound. */
+  sounding(): this {
+    this.audio.push({ sounding: true });
     return this;
   }
 
@@ -197,6 +212,22 @@ describe('the echo of a try, which is how long the cue keeps coming back after i
     expect(rig.lines[0]).toBe(line('try 1  echo -960 ms  take 100 ms'));
   });
 
+  it('is not told by a sound that comes before the cue sounds, however long the silence after it', async () => {
+    // A cough, then 0.8 s of silence, before the cue begins to sound: the silence that ends the try
+    // counts from the speech that comes after, which is the cue's echo, 2 frames past its saying.
+    const script = new Script()
+      .enterBeforeTheCueSounds()
+      .room('ss' + QUESTION_SILENCE)
+      .sounding()
+      .room('sss')
+      .said()
+      .room('ss' + QUESTION_SILENCE);
+
+    const rig = await runScript(script);
+
+    expect(rig.lines[0]).toBe(line('try 1  echo 64 ms  take 100 ms'));
+  });
+
   it('starts the voice detector afresh for each try, with the frames after its Enter', async () => {
     const script = new Script().try('s', 'ss').try('ss', 's');
 
@@ -234,6 +265,21 @@ describe('the tries that hear no echo', () => {
       line('try 1  no echo'),
       line('echoes 0 of 1  echo median none  maximum none  take median none  maximum none'),
     ]);
+  });
+
+  it('lists a try with no echo when only a sound that came before the cue sounds was heard', async () => {
+    // The speech of the room is over before the cue begins to sound, and nothing is heard after it.
+    const script = new Script()
+      .enterBeforeTheCueSounds()
+      .room('sssss')
+      .sounding()
+      .room('...')
+      .said()
+      .room('.'.repeat(TIME_TO_GIVE_UP));
+
+    const rig = await runScript(script);
+
+    expect(rig.lines[0]).toBe(line('try 1  no echo'));
   });
 
   it('counts the 5 s from the cue being said, and not from the request, which the take and the saying come first', async () => {
@@ -402,6 +448,19 @@ describe('the cue, which each try asks the output for, and the operator is told 
       error: 'Measuring stopped: the output said the cue and gave no take.',
     });
   });
+
+  it('fails when the output says the cue and never told that it sounds, which only a bug can give', async () => {
+    const script = new Script().enterBeforeTheCueSounds().room('ss').said().room('.');
+
+    const rig = new Rig();
+    script.play(rig);
+    const result = await rig.run({ tries: { measurement: 'cue-echo', count: 1 } });
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'Measuring stopped: the output said the cue and did not tell when it began to sound.',
+    });
+  });
 });
 
 describe("the robot's own wake-up, the microphone and the detectors, in tries of the cue", () => {
@@ -463,6 +522,7 @@ describe("the robot's own wake-up, the microphone and the detectors, in tries of
     const rig = new Rig();
     rig.microphone.audio = [
       'enter',
+      { sounding: true },
       ...Array.from({ length: 2 }, () => frameOf(1000)),
       { ok: true, takeMs: 100 },
       ...Array.from({ length: 26 }, () => frameOf(1000)),

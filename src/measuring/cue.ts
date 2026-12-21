@@ -28,9 +28,12 @@ export interface CueOutput {
   /**
    * Says the cue as the conversation says it, and resolves once it is said: that is the moment
    * that the cue's margins count from. It resolves with why when the cue was not said to its end,
-   * as when it was cut, and never rejects.
+   * as when it was cut, and never rejects. It calls `onSounding` once, as the cue begins to sound
+   * and before it resolves: on the robot, as the cockpit reports that Beni is talking, on the Mac,
+   * as the speaker has the audio. What the microphone hears before is the room's, and not the
+   * cue's echo.
    */
-  say(): Promise<CueSaid>;
+  say(onSounding: () => void): Promise<CueSaid>;
   /** Silences the cue, if it is being said, so that what it says resolves at once. */
   cut(): void;
 }
@@ -51,17 +54,19 @@ export interface MacCueOptions {
 
 /**
  * The cue said on the Mac as the conversation says it there: the speaker starts, plays the whole
- * WAV, and the cue is said once the speaker has played it. It has no take.
+ * WAV, and the cue is said once the speaker has played it. It begins to sound as the speaker has
+ * the audio. It has no take.
  */
 export function makeMacCueOutput(options: MacCueOptions): CueOutput {
   let playing: PlayingAudio | null = null;
   return {
     noTakeBecause: NO_TAKE_ON_THE_MAC,
-    say: async (): Promise<CueSaid> => {
+    say: async (onSounding): Promise<CueSaid> => {
       const audio = options.speaker.start();
       playing = audio;
       try {
         audio.write(options.wav);
+        onSounding();
         const played = await audio.finish();
         return played.ok ? { ok: true, takeMs: null } : played;
       } finally {
@@ -87,7 +92,8 @@ export interface RobotCueOptions {
 /**
  * The cue said through the robot as the conversation says it: the body has the robot say the text,
  * whose audio the startup rendered, and the cue is said once the robot has played it to its end. The
- * take is read as the robot is asked to talk.
+ * take is read as the robot is asked to talk, and the cue begins to sound as the cockpit reports
+ * that Beni is talking.
  */
 export function makeRobotCueOutput(options: RobotCueOptions): CueOutput {
   // As the conversation does, a failure to cancel is no matter, even from a body that throws: the
@@ -101,8 +107,8 @@ export function makeRobotCueOutput(options: RobotCueOptions): CueOutput {
   };
   return {
     noTakeBecause: null,
-    say: async (): Promise<CueSaid> => {
-      const { said, takeMs } = await options.speech.say(options.text);
+    say: async (onSounding): Promise<CueSaid> => {
+      const { said, takeMs } = await options.speech.say(options.text, onSounding);
       if (!said.ok) {
         return said;
       }

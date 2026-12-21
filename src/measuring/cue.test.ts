@@ -51,16 +51,25 @@ class FakePlaying implements PlayingAudio {
   }
 }
 
-/** A speech meter whose sayings end when the test says so. */
+/** A speech meter whose sayings are told that the robot talks, and end, when the test says so. */
 class FakeSpeechMeter implements SpeechMeter {
   readonly texts: string[] = [];
   readonly #waiting: ((saying: MeteredSaying) => void)[] = [];
+  readonly #untold: (() => void)[] = [];
 
-  say(text: string): Promise<MeteredSaying> {
+  say(text: string, onTalking?: () => void): Promise<MeteredSaying> {
     this.texts.push(text);
+    if (onTalking !== undefined) {
+      this.#untold.push(onTalking);
+    }
     return new Promise((resolve) => {
       this.#waiting.push(resolve);
     });
+  }
+
+  /** The robot reports that Beni is talking, to the oldest saying that was not told. */
+  reportsTalking(): void {
+    this.#untold.shift()?.();
   }
 
   /** The oldest saying that waits ends as given. */
@@ -68,6 +77,9 @@ class FakeSpeechMeter implements SpeechMeter {
     this.#waiting.shift()?.(saying);
   }
 }
+
+/** What the cue is told of: the sound starting, which the tests of the output do not look at. */
+const NOBODY_LISTENS = (): void => undefined;
 
 /** A body that notes the cancels of the speech, and whether each succeeds. */
 class FakeBody {
@@ -86,7 +98,7 @@ describe('the cue said through the Mac', () => {
     const output = makeMacCueOutput({ speaker, wav: CUE_WAV });
     let said: unknown = null;
 
-    void output.say().then((result) => {
+    void output.say(NOBODY_LISTENS).then((result) => {
       said = result;
     });
     await Promise.resolve();
@@ -104,6 +116,44 @@ describe('the cue said through the Mac', () => {
     expect(said).toEqual({ ok: true, takeMs: null });
   });
 
+  it('tells that the cue sounds once the speaker has the audio, and before the audio has played', async () => {
+    const speaker = new FakeSpeaker();
+    const output = makeMacCueOutput({ speaker, wav: CUE_WAV });
+    const writtenWhenTold: number[] = [];
+    let said = false;
+
+    const saying = output.say(() => {
+      writtenWhenTold.push(speaker.started[0]?.written.length ?? -1);
+    });
+    void saying.then(() => {
+      said = true;
+    });
+    await Promise.resolve();
+
+    expect(writtenWhenTold).toEqual([1]);
+    expect(said).toBe(false);
+    speaker.started[0]?.ends();
+    await saying;
+  });
+
+  it('tells that the cue sounds once for each time that it is said', async () => {
+    const speaker = new FakeSpeaker();
+    const output = makeMacCueOutput({ speaker, wav: CUE_WAV });
+    let told = 0;
+    const tell = (): void => {
+      told += 1;
+    };
+
+    const first = output.say(tell);
+    speaker.started[0]?.ends();
+    await first;
+    const second = output.say(tell);
+    speaker.started[1]?.ends();
+    await second;
+
+    expect(told).toBe(2);
+  });
+
   it('has no take, and says why in a line that the command prints', () => {
     const output = makeMacCueOutput({ speaker: new FakeSpeaker(), wav: CUE_WAV });
 
@@ -116,7 +166,7 @@ describe('the cue said through the Mac', () => {
     const speaker = new FakeSpeaker();
     const output = makeMacCueOutput({ speaker, wav: CUE_WAV });
 
-    const saying = output.say();
+    const saying = output.say(NOBODY_LISTENS);
     speaker.started[0]?.ends({ ok: false, error: 'ffplay exited with code 1' });
 
     expect(await saying).toEqual({ ok: false, error: 'ffplay exited with code 1' });
@@ -126,7 +176,7 @@ describe('the cue said through the Mac', () => {
     const speaker = new FakeSpeaker();
     const output = makeMacCueOutput({ speaker, wav: CUE_WAV });
 
-    const saying = output.say();
+    const saying = output.say(NOBODY_LISTENS);
     output.cut();
 
     expect(speaker.started[0]?.stopCalls).toBe(1);
@@ -146,7 +196,7 @@ describe('the cue said through the Mac', () => {
   it('does not stop the audio of an earlier say that is over when it is cut again', async () => {
     const speaker = new FakeSpeaker();
     const output = makeMacCueOutput({ speaker, wav: CUE_WAV });
-    const first = output.say();
+    const first = output.say(NOBODY_LISTENS);
     speaker.started[0]?.ends();
     await first;
 
@@ -158,7 +208,7 @@ describe('the cue said through the Mac', () => {
   it('survives a speaker that cannot stop', async () => {
     const speaker = new FakeSpeaker();
     const output = makeMacCueOutput({ speaker, wav: CUE_WAV });
-    const saying = output.say();
+    const saying = output.say(NOBODY_LISTENS);
     const playing = speaker.started[0];
     if (playing !== undefined) {
       playing.stopFails = true;
@@ -175,10 +225,10 @@ describe('the cue said through the Mac', () => {
     const speaker = new FakeSpeaker();
     const output = makeMacCueOutput({ speaker, wav: CUE_WAV });
 
-    const first = output.say();
+    const first = output.say(NOBODY_LISTENS);
     speaker.started[0]?.ends();
     await first;
-    const second = output.say();
+    const second = output.say(NOBODY_LISTENS);
     speaker.started[1]?.ends();
     await second;
 
@@ -192,11 +242,34 @@ describe('the cue said through the robot', () => {
     const speech = new FakeSpeechMeter();
     const output = makeRobotCueOutput({ speech, body: new FakeBody(), text: "Je t'écoute." });
 
-    const saying = output.say();
+    const saying = output.say(NOBODY_LISTENS);
     speech.ends({ said: { ok: true, completed: true }, takeMs: 112 });
 
     expect(speech.texts).toEqual(["Je t'écoute."]);
     expect(await saying).toEqual({ ok: true, takeMs: 112 });
+  });
+
+  it('tells that the cue sounds as the robot reports that Beni is talking, before the cue is said', async () => {
+    const speech = new FakeSpeechMeter();
+    const output = makeRobotCueOutput({ speech, body: new FakeBody(), text: "Je t'écoute." });
+    const told: string[] = [];
+    let said = false;
+
+    const saying = output.say(() => {
+      told.push('the cue sounds');
+    });
+    void saying.then(() => {
+      said = true;
+    });
+    const toldBeforeTheReport = [...told];
+    speech.reportsTalking();
+    await Promise.resolve();
+
+    expect(toldBeforeTheReport).toEqual([]);
+    expect(told).toEqual(['the cue sounds']);
+    expect(said).toBe(false);
+    speech.ends({ said: { ok: true, completed: true }, takeMs: 40 });
+    expect(await saying).toEqual({ ok: true, takeMs: 40 });
   });
 
   it('has a take, so it has no reason for none', () => {
@@ -213,7 +286,7 @@ describe('the cue said through the robot', () => {
     const speech = new FakeSpeechMeter();
     const output = makeRobotCueOutput({ speech, body: new FakeBody(), text: "I'm listening." });
 
-    const saying = output.say();
+    const saying = output.say(NOBODY_LISTENS);
     speech.ends({ said: { ok: false, error: 'Another cockpit tab is talking' }, takeMs: null });
 
     expect(await saying).toEqual({ ok: false, error: 'Another cockpit tab is talking' });
@@ -223,7 +296,7 @@ describe('the cue said through the robot', () => {
     const speech = new FakeSpeechMeter();
     const output = makeRobotCueOutput({ speech, body: new FakeBody(), text: "I'm listening." });
 
-    const saying = output.say();
+    const saying = output.say(NOBODY_LISTENS);
     speech.ends({ said: { ok: true, completed: false }, takeMs: 90 });
 
     expect(await saying).toEqual({ ok: false, error: "the robot's voice was cut before its end" });

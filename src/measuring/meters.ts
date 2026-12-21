@@ -96,7 +96,9 @@ export interface MeteredSaying {
 export interface SpeechMeter {
   /**
    * Has the robot say the text, as `RobotBody.say` does, with the same code, and reads the take of
-   * its speaker beside how the saying went. Each request to talk has a take of its own.
+   * its speaker beside how the saying went. Each request to talk has a take of its own. What it is
+   * given to call, if anything, is called once, as the cockpit reports that Beni is talking, and
+   * before the audio is sent: never when the robot does not take the speaker.
    */
-  say(text: string): Promise<MeteredSaying>;
+  say(text: string, onTalking?: () => void): Promise<MeteredSaying>;
 }

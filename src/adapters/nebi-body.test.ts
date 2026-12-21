@@ -737,6 +737,38 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect((await second).takeMs).toBe(90);
   });
 
+  it('tells the command that measures that Beni is talking as the cockpit reports it, before the audio goes', async () => {
+    const { clock, intercom, meter } = startVoiceTest({ speech: makeSpeech(5) });
+    intercom.holdsAnswerToTalk = true;
+    const storiesWhenTold: string[][] = [];
+
+    const saying = meter.say('Bonjour.', () => {
+      storiesWhenTold.push([...intercom.story]);
+    });
+    await clock.advance(70);
+    const toldBeforeTheReport = [...storiesWhenTold];
+    intercom.answerHeldTalks();
+    await clock.advance(1_000);
+    await saying;
+
+    expect(toldBeforeTheReport).toEqual([]);
+    expect(storiesWhenTold).toEqual([['start', 'talk on']]);
+  });
+
+  it('tells it of no talking when the robot does not take the speaker', async () => {
+    const { clock, intercom, meter } = startVoiceTest();
+    intercom.speakerHeldElsewhere = true;
+    let told = 0;
+
+    const saying = meter.say('Bonjour.', () => {
+      told += 1;
+    });
+    await clock.advance(1_000);
+    await saying;
+
+    expect(told).toBe(0);
+  });
+
   it('reads no take when the voice chain has no audio to say, as the robot is not asked to talk', async () => {
     const { clock, intercom, meter } = startVoiceTest({
       render: () => Promise.resolve({ ok: false, error: 'no voice of the chain could speak' }),
