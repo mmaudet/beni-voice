@@ -37,6 +37,84 @@ export function parseMeasuredLine(line: string): MeasuredLine | null {
   };
 }
 
+/** What every figure of a measurement in tries says of how it was measured. */
+export interface TriesLabel {
+  /** What is measured, such as `end of "Hé Beni"`. */
+  readonly measurement: string;
+  readonly output: string;
+  readonly microphone: string;
+  readonly gainDb: number;
+}
+
+/** What the line of a try gives: how the try ended, and its figure if it measured one. */
+export interface TryLine extends TriesLabel {
+  /** The number of the try, which a try that is cut shares with the next. */
+  readonly number: number;
+  readonly outcome: 'measured' | 'no wake-up' | 'cut';
+  /** The figure, in ms, of a try that measured one. */
+  readonly tailMs: number | null;
+}
+
+/** What the line that sums the tries up gives. */
+export interface SummaryLine extends TriesLabel {
+  readonly wakeUps: number;
+  readonly tries: number;
+  /** In ms, or null when no try woke Beni. */
+  readonly medianMs: number | null;
+  readonly maximumMs: number | null;
+}
+
+const LABEL_PATTERN =
+  '(?<measurement>.+?) {2}output (?<output>mac|robot) {2}microphone (?<microphone>mac|robot) ' +
+  '{2}gain (?<gain>\\d+) dB';
+const TRY_LINE_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}try +(?<number>\\d+) {2}` +
+    '(?:tail (?<tail>\\d+) ms|(?<noWakeUp>no wake-up)|(?<cut>cut))$',
+);
+const SUMMARY_LINE_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}wake-ups (?<wakeUps>\\d+) of (?<tries>\\d+) ` +
+    '{2}tail median (?:(?<median>\\d+) ms|none) {2}maximum (?:(?<maximum>\\d+) ms|none)$',
+);
+
+function readLabel(groups: Readonly<Record<string, string | undefined>>): TriesLabel {
+  return {
+    measurement: groups.measurement ?? '',
+    output: groups.output ?? '',
+    microphone: groups.microphone ?? '',
+    gainDb: Number(groups.gain),
+  };
+}
+
+/** Reads the line of a try, or gives null for a line that is not one. */
+export function parseTryLine(line: string): TryLine | null {
+  const groups = TRY_LINE_PATTERN.exec(line)?.groups;
+  if (groups === undefined) {
+    return null;
+  }
+  return {
+    ...readLabel(groups),
+    number: Number(groups.number),
+    outcome:
+      groups.tail !== undefined ? 'measured' : groups.cut !== undefined ? 'cut' : 'no wake-up',
+    tailMs: groups.tail === undefined ? null : Number(groups.tail),
+  };
+}
+
+/** Reads the line that sums the tries up, or gives null for a line that is not one. */
+export function parseSummaryLine(line: string): SummaryLine | null {
+  const groups = SUMMARY_LINE_PATTERN.exec(line)?.groups;
+  if (groups === undefined) {
+    return null;
+  }
+  return {
+    ...readLabel(groups),
+    wakeUps: Number(groups.wakeUps),
+    tries: Number(groups.tries),
+    medianMs: groups.median === undefined ? null : Number(groups.median),
+    maximumMs: groups.maximum === undefined ? null : Number(groups.maximum),
+  };
+}
+
 /**
  * The measuring command, run with node as `npm run measure` runs it, with these arguments and this
  * environment on top of the one of the tests, which a person's terminal would give.
@@ -66,6 +144,8 @@ export class MeasureProcess {
     this.#cli.stderr.on('data', (chunk: Buffer) => {
       this.#stderr += chunk.toString();
     });
+    // A key sent to a command that has ended breaks the pipe, which is not the test's to fail on.
+    this.#cli.stdin.on('error', () => undefined);
     this.exited = new Promise((resolve) => {
       this.#cli.on('close', (code) => {
         this.#hasExited = true;
@@ -93,6 +173,14 @@ export class MeasureProcess {
    */
   get lineTimes(): readonly number[] {
     return this.#lineTimes;
+  }
+
+  /**
+   * Presses Enter, which starts a try. Its input is a pipe, not a terminal, so each line is Enter,
+   * as the key reader of the command takes it.
+   */
+  pressEnter(): void {
+    this.#cli.stdin.write('\n');
   }
 
   /** Sends Ctrl-C; its exit code tells how it went. */
