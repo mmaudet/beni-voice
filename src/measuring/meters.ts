@@ -56,6 +56,11 @@ export interface VoiceMetering {
 /** The wake word detector, as the command that measures reads it. */
 export interface WakeWordMeter {
   /**
+   * How long after a wake-up the detector wakes Beni no more, in ms of audio: the debounce that its
+   * verdicts go by. A phrase said again within it still has its score, and no verdict.
+   */
+  readonly debounceMs: number;
+  /**
    * Starts the reading of a new stretch of audio, which knows nothing of the audio before it. As a
    * wake word detector runs one detection at a time, starting a metering ends the detection or the
    * metering before it.

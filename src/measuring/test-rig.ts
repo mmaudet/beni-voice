@@ -127,6 +127,8 @@ export class ScriptedVoice implements VoiceMeter {
 
 /** The wake word detector's figures, frame by frame, with the frames that it was given. */
 export class ScriptedWakeWord implements WakeWordMeter {
+  /** What the detector says its debounce is, in ms: the real one's, which is 2 s. */
+  debounceMs = 2000;
   started = 0;
   readonly seen: AudioFrame[] = [];
   /** The score that each frame reads, by its number from 0; a frame past the list reads 0. */
