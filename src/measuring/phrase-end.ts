@@ -13,8 +13,11 @@ export const WAKE_PHRASES: Readonly<Record<SessionLanguage, string>> = {
 };
 
 /**
- * How long, once a try is open, the operator has to wake Beni before it is a try with no wake-up:
- * the command's own choice, which the end of the phrase and the range share.
+ * How long the operator has to wake Beni before it is a try with no wake-up: the command's own
+ * choice, which the end of the phrase and the range share. It counts from when a try opens in the
+ * end of the phrase, which is when the operator is told to say the phrase, after the wait for the
+ * debounce if there is one, and from when the sentence is asked for in the range, after the room's
+ * silence.
  */
 const WAKE_UP_WINDOW_MS = 5000;
 export const WAKE_UP_WINDOW_FRAMES = computeFrameCount(WAKE_UP_WINDOW_MS);
