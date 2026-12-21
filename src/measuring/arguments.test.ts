@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { MEASURE_USAGE, parseMeasureArguments } from './arguments.ts';
 
 describe('the arguments of the measuring command', () => {
-  it('ask for no trial gain when there are none', () => {
-    expect(parseMeasureArguments([])).toEqual({ kind: 'run', gainDb: 0 });
+  it('ask for the half-second lines, with no trial gain, when there are none', () => {
+    expect(parseMeasureArguments([])).toEqual({ kind: 'run', gainDb: 0, tries: null });
   });
 
   it.each([
@@ -13,7 +13,7 @@ describe('the arguments of the measuring command', () => {
     { args: ['--gain', '0'], gainDb: 0 },
     { args: ['--gain=24'], gainDb: 24 },
   ])('ask for a trial gain of $gainDb dB with $args', ({ args, gainDb }) => {
-    expect(parseMeasureArguments(args)).toEqual({ kind: 'run', gainDb });
+    expect(parseMeasureArguments(args)).toEqual({ kind: 'run', gainDb, tries: null });
   });
 
   it.each([
@@ -49,8 +49,8 @@ describe('the arguments of the measuring command', () => {
     });
   });
 
-  it.each(['--seconds', '5', '-g', '--gains=3'])(
-    'refuse the argument %s, which they do not know',
+  it.each(['--seconds', '-g', '--gains=3'])(
+    'refuse the option %s, which they do not know',
     (argument) => {
       expect(parseMeasureArguments([argument])).toEqual({
         kind: 'invalid',
@@ -59,12 +59,100 @@ describe('the arguments of the measuring command', () => {
     },
   );
 
-  it.each([['--help'], ['-h'], ['--gain', '12', '--help']])('give the usage for %s', (...args) => {
-    expect(parseMeasureArguments(args.flat())).toEqual({ kind: 'help' });
+  it.each([['--help'], ['-h'], ['--gain', '12', '--help'], ['phrase-end', '--help']])(
+    'give the usage for %s',
+    (...args) => {
+      expect(parseMeasureArguments(args.flat())).toEqual({ kind: 'help' });
+    },
+  );
+});
+
+describe('the arguments of a measurement run in tries', () => {
+  it('ask for ten tries of the measurement that is named, with no trial gain, when that is all', () => {
+    expect(parseMeasureArguments(['phrase-end'])).toEqual({
+      kind: 'run',
+      gainDb: 0,
+      tries: { measurement: 'phrase-end', count: 10 },
+    });
   });
 
-  it('are described by a usage that names the command and its option', () => {
-    expect(MEASURE_USAGE).toContain('npm run measure -- [--gain <dB>]');
+  it.each([
+    { args: ['phrase-end', '--tries', '3'], count: 3, gainDb: 0 },
+    { args: ['phrase-end', '--tries=5', '--gain=6'], count: 5, gainDb: 6 },
+    { args: ['--gain', '12', '--tries', '1', 'phrase-end'], count: 1, gainDb: 12 },
+    { args: ['--tries=100', 'phrase-end'], count: 100, gainDb: 0 },
+  ])(
+    'ask for $count tries at $gainDb dB with $args, whatever the order',
+    ({ args, count, gainDb }) => {
+      expect(parseMeasureArguments(args)).toEqual({
+        kind: 'run',
+        gainDb,
+        tries: { measurement: 'phrase-end', count },
+      });
+    },
+  );
+
+  it.each(['0', '101', '1.5', 'ten', '', '-1', '010', '1e1'])(
+    'refuse "%s" tries, which are no whole number from 1 to 100',
+    (value) => {
+      expect(parseMeasureArguments(['phrase-end', '--tries', value])).toEqual({
+        kind: 'invalid',
+        error: `The number of tries after --tries is a whole number from 1 to 100, not "${value}".`,
+      });
+    },
+  );
+
+  it('refuse a number of tries that is not given', () => {
+    expect(parseMeasureArguments(['phrase-end', '--tries'])).toEqual({
+      kind: 'invalid',
+      error: '--tries needs a number of tries after it, a whole number from 1 to 100.',
+    });
+  });
+
+  it('refuse a number of tries that is given twice', () => {
+    expect(parseMeasureArguments(['phrase-end', '--tries', '3', '--tries=4'])).toEqual({
+      kind: 'invalid',
+      error: '--tries is given twice.',
+    });
+  });
+
+  it('refuse a number of tries with no measurement to run in tries', () => {
+    expect(parseMeasureArguments(['--tries', '3'])).toEqual({
+      kind: 'invalid',
+      error: '--tries needs a measurement to run in tries: phrase-end.',
+    });
+  });
+
+  it.each(['5', 'range', 'Phrase-End'])(
+    'refuse "%s", which is no measurement, and name those that there are',
+    (name) => {
+      expect(parseMeasureArguments([name])).toEqual({
+        kind: 'invalid',
+        error: `The measuring command does not take "${name}": its measurements are phrase-end.`,
+      });
+    },
+  );
+
+  it('refuse two measurements, which run one at a time', () => {
+    expect(parseMeasureArguments(['phrase-end', 'phrase-end'])).toEqual({
+      kind: 'invalid',
+      error: 'Only one measurement runs at a time, and "phrase-end" is given twice.',
+    });
+  });
+});
+
+describe('the usage of the measuring command', () => {
+  it('names the command, the measurements and the options', () => {
+    expect(MEASURE_USAGE).toContain(
+      'npm run measure -- [<measurement>] [--tries <n>] [--gain <dB>]',
+    );
+    expect(MEASURE_USAGE).toContain('phrase-end');
+    expect(MEASURE_USAGE).toContain('whole number from 1 to 100');
     expect(MEASURE_USAGE).toContain('whole number of dB from 0 to 24');
+  });
+
+  it('says which key starts a try and which cuts it', () => {
+    expect(MEASURE_USAGE).toContain('Enter starts a try');
+    expect(MEASURE_USAGE).toContain('Space cuts');
   });
 });
