@@ -190,7 +190,11 @@ export class QuestionListening {
   }
 }
 
-/** The whole frames that cover the duration, so that a limit is never reached early. */
-function computeFrameCount(ms: number): number {
+/**
+ * The whole frames that cover the duration, so that a limit is never reached early. The command
+ * that measures counts the silence that ends a question with it, so that its figures follow the
+ * same rule.
+ */
+export function computeFrameCount(ms: number): number {
   return Math.ceil((ms * MICROPHONE_SAMPLE_RATE) / (FRAME_SAMPLES * 1000));
 }
