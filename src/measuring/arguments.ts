@@ -5,11 +5,29 @@ import { MEASUREMENTS, type MeasurementName } from './measurements.ts';
 const DEFAULT_TRIES = 10;
 const MAX_TRIES = 100;
 
+/** What each measurement measures, as the usage says it, in lines that the usage indents. */
+const DESCRIPTIONS: Readonly<Record<MeasurementName, readonly string[]>> = {
+  'phrase-end': ['how long the end of "Hé Beni" keeps sounding'],
+};
+
+const MEASUREMENT_INDENT = ' '.repeat(17);
+
+/** The lines that say what each measurement measures, one after the other, under the usage's line. */
+function describeMeasurements(): string {
+  return MEASUREMENTS.map((name) => {
+    const [first = '', ...rest] = DESCRIPTIONS[name];
+    return [
+      `${MEASUREMENT_INDENT}${name}: ${first}\n`,
+      ...rest.map((line) => `${MEASUREMENT_INDENT}${' '.repeat(name.length + 2)}${line}\n`),
+    ].join('');
+  }).join('');
+}
+
 /** What the command prints for --help, and with each refusal of its arguments. */
 export const MEASURE_USAGE =
   'Usage: npm run measure -- [<measurement>] [--tries <n>] [--gain <dB>]\n' +
   '  <measurement>  a measurement to run in tries, which Enter starts a try of and Space cuts:\n' +
-  `                 ${MEASUREMENTS.join(', ')}: how long the end of "Hé Beni" keeps sounding\n` +
+  describeMeasurements() +
   '                 With none, it prints a line of figures for each half second, until Ctrl-C.\n' +
   `  --tries <n>    how many tries the measurement is run in: a whole number from 1 to ${String(MAX_TRIES)}\n` +
   `                 (${String(DEFAULT_TRIES)} by default)\n` +

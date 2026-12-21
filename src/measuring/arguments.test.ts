@@ -151,6 +151,10 @@ describe('the usage of the measuring command', () => {
     expect(MEASURE_USAGE).toContain('whole number of dB from 0 to 24');
   });
 
+  it('says what each measurement measures', () => {
+    expect(MEASURE_USAGE).toContain('how long the end of "Hé Beni" keeps sounding');
+  });
+
   it('says which key starts a try and which cuts it', () => {
     expect(MEASURE_USAGE).toContain('Enter starts a try');
     expect(MEASURE_USAGE).toContain('Space cuts');
