@@ -12,9 +12,12 @@ export const WAKE_PHRASES: Readonly<Record<SessionLanguage, string>> = {
   en: 'Hey, Beni',
 };
 
-/** How long, once a try is open, the operator has to wake Beni before it is a try with no wake-up. */
+/**
+ * How long, once a try is open, the operator has to wake Beni before it is a try with no wake-up:
+ * the command's own choice, which the end of the phrase and the range share.
+ */
 const WAKE_UP_WINDOW_MS = 5000;
-const WAKE_UP_WINDOW_FRAMES = computeFrameCount(WAKE_UP_WINDOW_MS);
+export const WAKE_UP_WINDOW_FRAMES = computeFrameCount(WAKE_UP_WINDOW_MS);
 
 const UNDER_WAY: TryStep = { kind: 'under-way' };
 

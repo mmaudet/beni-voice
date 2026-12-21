@@ -4,7 +4,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
 import { GapFinder } from './gap.ts';
 import type { VoiceMeter, VoiceMetering } from './meters.ts';
-import { WAKE_PHRASES } from './phrase-end.ts';
+import { WAKE_PHRASES, WAKE_UP_WINDOW_FRAMES } from './phrase-end.ts';
 import { describeRangeCondition, type RangeCondition } from './range-condition.ts';
 import { SpeechEnd } from './speech-end.ts';
 import type { FigureKind, TryFigure, TryWords } from './tries.ts';
@@ -19,13 +19,6 @@ const QUESTIONS: Readonly<Record<SessionLanguage, string>> = {
 /** How long the room is silent at the start of a try, whose level is the noise: 2 s, 63 frames. */
 const ROOM_SILENCE_MS = 2000;
 const ROOM_SILENCE_FRAMES = computeFrameCount(ROOM_SILENCE_MS);
-
-/**
- * How long, once the operator is asked for the sentence, they have to wake Beni before it is a try
- * with no wake-up: the command's own choice, as the 5 s of the other measurements are.
- */
-const WAKE_UP_WINDOW_MS = 5000;
-const WAKE_UP_WINDOW_FRAMES = computeFrameCount(WAKE_UP_WINDOW_MS);
 
 /**
  * How long a try listens after the wake-up, whatever the voice does: the command's own choice. A
