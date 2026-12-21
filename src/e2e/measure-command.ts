@@ -190,6 +190,135 @@ export function parseCueSummaryLine(line: string): CueSummaryLine | null {
   };
 }
 
+/** The figures that a try of the range reads, as its line gives them. */
+export interface RangeFigures {
+  /** The level of the room's 2 s of silence, in dBFS. */
+  readonly noiseDbfs: number;
+  /** The level of the voice, in dBFS, which is minus infinity when no frame was heard as speech. */
+  readonly rmsDbfs: number;
+  readonly peakDbfs: number;
+  /** The highest probability of speech, from 0 to 1. */
+  readonly voice: number;
+  /** The highest score for "Hé Beni", from 0 to 1. */
+  readonly wake: number;
+  /** The gap before the rest of the sentence, in ms; null for a try that has none (`none`). */
+  readonly gapMs: number | null;
+}
+
+/** What the line of a try of the range gives: how it ended, and the figures that it read. */
+export interface RangeTryLine extends TriesLabel {
+  readonly number: number;
+  readonly outcome: 'woke' | 'no wake-up' | 'cut';
+  /** Null for a try that was cut; a try with no wake-up lists its figures all the same. */
+  readonly figures: RangeFigures | null;
+}
+
+/** The median and the maximum of one figure over the tries that gave it, null for none. */
+export interface RangeFigureSummary {
+  readonly median: number | null;
+  readonly maximum: number | null;
+}
+
+/** What the line that sums the tries of the range up gives. */
+export interface RangeSummaryLine extends TriesLabel {
+  readonly wakeUps: number;
+  readonly tries: number;
+  readonly noise: RangeFigureSummary;
+  readonly rms: RangeFigureSummary;
+  readonly peak: RangeFigureSummary;
+  readonly voice: RangeFigureSummary;
+  readonly wake: RangeFigureSummary;
+  readonly gap: RangeFigureSummary;
+}
+
+/** A figure as the lines write it: a number, or `-inf` for a level with no sound in it. */
+const NUMBER_PATTERN = '(?:-inf|inf|nan|-?\\d+(?:\\.\\d+)?)';
+
+const RANGE_TRY_LINE_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}try +(?<number>\\d+) {2}(?:` +
+    `(?<outcome>woke|no wake-up) {2}noise (?<noise>${NUMBER_PATTERN}) dBFS ` +
+    `{2}rms (?<rms>${NUMBER_PATTERN}) dBFS {2}peak (?<peak>${NUMBER_PATTERN}) dBFS ` +
+    `{2}voice (?<voice>\\d\\.\\d\\d) {2}wake (?<wake>\\d\\.\\d\\d) {2}gap (?:(?<gap>\\d+) ms|none)` +
+    '|(?<cut>cut))$',
+);
+
+/** What the summary says of a figure: its median and its maximum, each in its unit or "none". */
+function describeRangeFigureSummary(name: string, unit: string): string {
+  const figure = (kind: 'Median' | 'Maximum'): string =>
+    `(?:(?<${name}${kind}>${NUMBER_PATTERN})${unit}|none)`;
+  return `${name} median ${figure('Median')} {2}maximum ${figure('Maximum')}`;
+}
+
+const RANGE_SUMMARY_LINE_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}wake-ups (?<wakeUps>\\d+) of (?<tries>\\d+) {2}` +
+    [
+      describeRangeFigureSummary('noise', ' dBFS'),
+      describeRangeFigureSummary('rms', ' dBFS'),
+      describeRangeFigureSummary('peak', ' dBFS'),
+      describeRangeFigureSummary('voice', ''),
+      describeRangeFigureSummary('wake', ''),
+      describeRangeFigureSummary('gap', ' ms'),
+    ].join(' {2}') +
+    '$',
+);
+
+/** Reads a figure as a line writes it, which is a number, or `-inf`, `inf` or `nan`. */
+function readNumber(text: string): number {
+  return Number(text.replace('inf', 'Infinity'));
+}
+
+/** Reads the line of a try of the range, or gives null for a line that is not one. */
+export function parseRangeTryLine(line: string): RangeTryLine | null {
+  const groups = RANGE_TRY_LINE_PATTERN.exec(line)?.groups;
+  if (groups === undefined) {
+    return null;
+  }
+  const number = Number(groups.number);
+  if (groups.cut !== undefined) {
+    return { ...readLabel(groups), number, outcome: 'cut', figures: null };
+  }
+  return {
+    ...readLabel(groups),
+    number,
+    outcome: groups.outcome === 'woke' ? 'woke' : 'no wake-up',
+    figures: {
+      noiseDbfs: readNumber(groups.noise ?? ''),
+      rmsDbfs: readNumber(groups.rms ?? ''),
+      peakDbfs: readNumber(groups.peak ?? ''),
+      voice: Number(groups.voice),
+      wake: Number(groups.wake),
+      gapMs: groups.gap === undefined ? null : Number(groups.gap),
+    },
+  };
+}
+
+/** Reads the line that sums the tries of the range up, or gives null for a line that is not one. */
+export function parseRangeSummaryLine(line: string): RangeSummaryLine | null {
+  const groups = RANGE_SUMMARY_LINE_PATTERN.exec(line)?.groups;
+  if (groups === undefined) {
+    return null;
+  }
+  const read = (name: string): RangeFigureSummary => {
+    const median = groups[`${name}Median`];
+    const maximum = groups[`${name}Maximum`];
+    return {
+      median: median === undefined ? null : readNumber(median),
+      maximum: maximum === undefined ? null : readNumber(maximum),
+    };
+  };
+  return {
+    ...readLabel(groups),
+    wakeUps: Number(groups.wakeUps),
+    tries: Number(groups.tries),
+    noise: read('noise'),
+    rms: read('rms'),
+    peak: read('peak'),
+    voice: read('voice'),
+    wake: read('wake'),
+    gap: read('gap'),
+  };
+}
+
 /**
  * The measuring command, run with node as `npm run measure` runs it, with these arguments and this
  * environment on top of the one of the tests, which a person's terminal would give.

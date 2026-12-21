@@ -6,6 +6,8 @@ import {
   parseCueSummaryLine,
   parseCueTryLine,
   parseMeasuredLine,
+  parseRangeSummaryLine,
+  parseRangeTryLine,
   parseSummaryLine,
   parseTryLine,
 } from './measure-command.ts';
@@ -241,5 +243,175 @@ describe('the figures that a test reads back from the lines of the tries of the 
   ])('are none for the line "%s", which is no line of them', (line) => {
     expect(parseCueTryLine(line)).toBeNull();
     expect(parseCueSummaryLine(line)).toBeNull();
+  });
+});
+
+describe('the figures that a test reads back from the lines of the tries of the range', () => {
+  const label = {
+    measurement: 'range at 1 m, robot seated',
+    output: 'robot',
+    microphone: 'robot',
+    gainDb: 0,
+  } as const;
+  const listing: Listing = {
+    label,
+    figures: [
+      { name: 'noise', unit: 'dBFS', decimals: 1 },
+      { name: 'rms', unit: 'dBFS', decimals: 1 },
+      { name: 'peak', unit: 'dBFS', decimals: 1 },
+      { name: 'voice', unit: '', decimals: 2, isTruncated: true },
+      { name: 'wake', unit: '', decimals: 2, isTruncated: true },
+      { name: 'gap', unit: 'ms', decimals: 0 },
+    ],
+    words: { counted: 'wake-ups', missed: 'no wake-up', measured: 'woke' },
+    total: 10,
+  };
+
+  it.each<{ outcome: TryOutcome; read: object }>([
+    {
+      outcome: { kind: 'measured', figures: [-59.24, -19.3, -5.94, 0.9791, 0.7831, 448] },
+      read: {
+        outcome: 'woke',
+        figures: {
+          noiseDbfs: -59.2,
+          rmsDbfs: -19.3,
+          peakDbfs: -5.9,
+          voice: 0.97,
+          wake: 0.78,
+          gapMs: 448,
+        },
+      },
+    },
+    {
+      // A voice that stopped for no second stretch, which the line says "none" of, and no level.
+      outcome: {
+        kind: 'measured',
+        figures: [-32.4, -Infinity, -Infinity, 0, 0.5, null],
+      },
+      read: {
+        outcome: 'woke',
+        figures: {
+          noiseDbfs: -32.4,
+          rmsDbfs: -Infinity,
+          peakDbfs: -Infinity,
+          voice: 0,
+          wake: 0.5,
+          gapMs: null,
+        },
+      },
+    },
+    {
+      outcome: { kind: 'missed', figures: [-59.2, -45.1, -30, 0.91, 0.31, null] },
+      read: {
+        outcome: 'no wake-up',
+        figures: {
+          noiseDbfs: -59.2,
+          rmsDbfs: -45.1,
+          peakDbfs: -30,
+          voice: 0.91,
+          wake: 0.31,
+          gapMs: null,
+        },
+      },
+    },
+    { outcome: { kind: 'cut' }, read: { outcome: 'cut', figures: null } },
+  ])('are those of the line of a try that $outcome.kind', ({ outcome, read }) => {
+    expect(parseRangeTryLine(formatTry(listing, 7, outcome))).toEqual({
+      ...label,
+      number: 7,
+      ...read,
+    });
+  });
+
+  it('are those of the label that names the condition, which holds a comma and spaces', () => {
+    const line = formatTry(
+      { ...listing, label: { ...label, measurement: 'range at 3 m, robot standing', gainDb: 12 } },
+      3,
+      { kind: 'measured', figures: [-59.2, -19.3, -5.9, 0.9, 0.7, 64] },
+    );
+
+    expect(parseRangeTryLine(line)).toMatchObject({
+      measurement: 'range at 3 m, robot standing',
+      gainDb: 12,
+      number: 3,
+      outcome: 'woke',
+    });
+  });
+
+  it('are those of the line that sums the tries up, the medians and the maxima of each figure', () => {
+    const line = formatSummary(listing, {
+      tries: 10,
+      withFigures: 9,
+      figures: [
+        { median: -42.14, maximum: -24.1 },
+        { median: -24.1, maximum: -12 },
+        { median: -24.1, maximum: -12 },
+        { median: 0.95, maximum: 0.97 },
+        { median: 0.75, maximum: 0.95 },
+        { median: 448, maximum: 960 },
+      ],
+    });
+
+    expect(parseRangeSummaryLine(line)).toEqual({
+      ...label,
+      wakeUps: 9,
+      tries: 10,
+      noise: { median: -42.1, maximum: -24.1 },
+      rms: { median: -24.1, maximum: -12 },
+      peak: { median: -24.1, maximum: -12 },
+      voice: { median: 0.95, maximum: 0.97 },
+      wake: { median: 0.75, maximum: 0.95 },
+      gap: { median: 448, maximum: 960 },
+    });
+  });
+
+  it('are none for the medians and the maxima of no wake-up, and of a gap that no try gave', () => {
+    const none = { median: null, maximum: null };
+    const noWakeUp = formatSummary(listing, {
+      tries: 3,
+      withFigures: 0,
+      figures: [none, none, none, none, none, none],
+    });
+    const noGap = formatSummary(listing, {
+      tries: 3,
+      withFigures: 3,
+      figures: [
+        { median: -59.2, maximum: -59.2 },
+        { median: -Infinity, maximum: -Infinity },
+        { median: -Infinity, maximum: -Infinity },
+        { median: 0.9, maximum: 0.9 },
+        { median: 0.7, maximum: 0.7 },
+        none,
+      ],
+    });
+
+    expect(parseRangeSummaryLine(noWakeUp)).toEqual({
+      ...label,
+      wakeUps: 0,
+      tries: 3,
+      noise: none,
+      rms: none,
+      peak: none,
+      voice: none,
+      wake: none,
+      gap: none,
+    });
+    expect(parseRangeSummaryLine(noGap)).toMatchObject({
+      wakeUps: 3,
+      rms: { median: -Infinity, maximum: -Infinity },
+      gap: none,
+    });
+  });
+
+  it.each([
+    '',
+    'Condition 1 of 1: 1 m, robot seated. Place the robot and yourself as it says, then press Enter.',
+    'end of "Hé Beni"  output robot  microphone robot  gain 0 dB  try 1  tail 288 ms',
+    'range at 1 m, robot seated  output robot  microphone robot  gain 0 dB  try 1  woke  noise -59.2 dBFS',
+    'range at 1 m, robot seated  output robot  microphone robot  gain 0 dB  try 1  woke  noise -59.2 dBFS  rms -19.3 dBFS  peak -5.9 dBFS  voice 0.97  wake 0.78  gap ms',
+    'range at 1 m, robot seated  output robot  microphone robot  gain 0 dB  wake-ups 9 of 10  noise median -59.2 dBFS',
+  ])('are none for the line "%s", which is no line of them', (line) => {
+    expect(parseRangeTryLine(line)).toBeNull();
+    expect(parseRangeSummaryLine(line)).toBeNull();
   });
 });
