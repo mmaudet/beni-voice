@@ -4,11 +4,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { findWakeWordSkipReason } from '../adapters/test-speech.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
-import { waitUntil } from '../adapters/wait-until.ts';
-import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { encodeIntercomFrames } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
-import { isRecord } from '../json.ts';
-import { type Cockpit, startCockpit } from './cockpit.ts';
+import { type Cockpit, startCockpit, talkOnTheIntercom } from './cockpit.ts';
 import {
   BeniVoiceProcess,
   fetchSaidQuestion,
@@ -36,9 +34,6 @@ const MICROPHONE_OPENS_MS = 2_000;
 
 /** How long Beni may take to wake on the phrase that the simulator hears, and to transcribe. */
 const HEARD_LIMIT_MS = 30_000;
-
-/** How far ahead of its time a frame goes to the cockpit, as Beni's own voice does. */
-const LEAD_MS = 80;
 
 /** How long say may take to render the phrase and the question. */
 const RENDER_LIMIT_MS = 20_000;
@@ -140,51 +135,3 @@ describe("Beni's ear, the robot's microphone, through nebi-cockpit's simulator",
     },
   );
 });
-
-/**
- * Says the frames on nebi-cockpit's intercom as a second client does, such as the cockpit's own
- * page: it starts the intercom, takes the speaker, sends each frame shortly before its time, and
- * lets the speaker go once the last one has played.
- */
-async function talkOnTheIntercom(cockpitUrl: string, frames: readonly Uint8Array[]): Promise<void> {
-  const socket = new WebSocket(`${cockpitUrl.replace('http:', 'ws:')}/ws/intercom`);
-  socket.binaryType = 'arraybuffer';
-  const states: Readonly<Record<string, unknown>>[] = [];
-  socket.addEventListener('message', (event) => {
-    const data: unknown = event.data;
-    if (typeof data === 'string') {
-      const message: unknown = JSON.parse(data);
-      if (isRecord(message) && message.type === 'state') {
-        states.push(message);
-      }
-    }
-  });
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener('open', () => {
-      resolve();
-    });
-    socket.addEventListener('error', () => {
-      reject(new Error("the test could not reach nebi-cockpit's intercom"));
-    });
-  });
-  try {
-    socket.send(JSON.stringify({ type: 'start' }));
-    if (!(await waitUntil(() => states.some((state) => state.joined === true), 5_000))) {
-      throw new Error("nebi-cockpit's intercom did not start for the test's client");
-    }
-    socket.send(JSON.stringify({ type: 'talk', on: true }));
-    if (!(await waitUntil(() => states.some((state) => state.talking === true), 5_000))) {
-      throw new Error("nebi-cockpit did not give the test's client the speaker");
-    }
-    const startedAt = Date.now();
-    for (const [index, frame] of frames.entries()) {
-      await sleep(Math.max(0, startedAt + index * INTERCOM_FRAME_MS - LEAD_MS - Date.now()));
-      socket.send(frame);
-    }
-    await sleep(Math.max(0, startedAt + frames.length * INTERCOM_FRAME_MS - Date.now()));
-    socket.send(JSON.stringify({ type: 'talk', on: false }));
-    socket.send(JSON.stringify({ type: 'stop' }));
-  } finally {
-    socket.close();
-  }
-}

@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { waitUntil } from '../adapters/wait-until.ts';
-import { encodeIntercomFrames } from '../audio/intercom-frames.ts';
+import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import { isRecord } from '../json.ts';
 import { findFreePort, makeTestTempDir, ROOT } from './support.ts';
 
@@ -24,6 +25,9 @@ const STANDING_POSTURE = 'BALANCING';
 
 /** How long the simulated robot may take to reach a posture once nebi-cockpit was told to. */
 const POSTURE_REACHED_MS = 10_000;
+
+/** How far ahead of its time a frame goes to the cockpit, as Beni's own voice does. */
+const LEAD_MS = 80;
 
 /**
  * nebi-cockpit, as the cockpit script started it. What it reports is read from the cockpit itself,
@@ -140,6 +144,58 @@ export async function startCockpit({ simulator = true }: CockpitOptions = {}): P
 export function countIntercomFrames(wav: Uint8Array): number {
   const audio = encodeIntercomFrames(wav);
   return audio.ok ? audio.frames.length : 0;
+}
+
+/**
+ * Says the frames on nebi-cockpit's intercom as a second client does, such as the cockpit's own
+ * page: it starts the intercom, takes the speaker, sends each frame shortly before its time, and
+ * lets the speaker go once the last one has played. The simulator plays them on its speaker, and
+ * hears them back on its microphone, about 360 ms later and softer, as the robot's echo would be.
+ */
+export async function talkOnTheIntercom(
+  cockpitUrl: string,
+  frames: readonly Uint8Array[],
+): Promise<void> {
+  const socket = new WebSocket(`${cockpitUrl.replace('http:', 'ws:')}/ws/intercom`);
+  socket.binaryType = 'arraybuffer';
+  const states: Readonly<Record<string, unknown>>[] = [];
+  socket.addEventListener('message', (event) => {
+    const data: unknown = event.data;
+    if (typeof data === 'string') {
+      const message: unknown = JSON.parse(data);
+      if (isRecord(message) && message.type === 'state') {
+        states.push(message);
+      }
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => {
+      resolve();
+    });
+    socket.addEventListener('error', () => {
+      reject(new Error("the test could not reach nebi-cockpit's intercom"));
+    });
+  });
+  try {
+    socket.send(JSON.stringify({ type: 'start' }));
+    if (!(await waitUntil(() => states.some((state) => state.joined === true), 5_000))) {
+      throw new Error("nebi-cockpit's intercom did not start for the test's client");
+    }
+    socket.send(JSON.stringify({ type: 'talk', on: true }));
+    if (!(await waitUntil(() => states.some((state) => state.talking === true), 5_000))) {
+      throw new Error("nebi-cockpit did not give the test's client the speaker");
+    }
+    const startedAt = Date.now();
+    for (const [index, frame] of frames.entries()) {
+      await sleep(Math.max(0, startedAt + index * INTERCOM_FRAME_MS - LEAD_MS - Date.now()));
+      socket.send(frame);
+    }
+    await sleep(Math.max(0, startedAt + frames.length * INTERCOM_FRAME_MS - Date.now()));
+    socket.send(JSON.stringify({ type: 'talk', on: false }));
+    socket.send(JSON.stringify({ type: 'stop' }));
+  } finally {
+    socket.close();
+  }
 }
 
 /** Where the cockpit script runs nebi-cockpit, and whether with its simulator. */

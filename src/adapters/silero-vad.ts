@@ -8,6 +8,7 @@ import type {
   VoiceReading,
 } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
+import type { VoiceFigures, VoiceMeter, VoiceMetering } from '../measuring/meters.ts';
 import { fetchStoredModel, SILERO_MODEL } from './silero-model.ts';
 
 /** The last samples of the frame before, which the model is given in front of each frame. */
@@ -34,7 +35,12 @@ export interface SileroVoiceDetectorOptions {
 }
 
 export type StartedVoiceDetector =
-  | { readonly ok: true; readonly detector: VoiceDetector }
+  | {
+      readonly ok: true;
+      readonly detector: VoiceDetector;
+      /** The same detector, as the command that measures reads it: its figures beside its verdict. */
+      readonly meter: VoiceMeter;
+    }
   | { readonly ok: false; readonly error: string };
 
 /**
@@ -63,10 +69,11 @@ export async function startSileroVoiceDetector(
       error: `the voice detection model could not be loaded: ${describeError(error)}`,
     };
   }
-  return { ok: true, detector: new SileroVoiceDetector(session) };
+  const detector = new SileroVoiceDetector(session);
+  return { ok: true, detector, meter: detector };
 }
 
-class SileroVoiceDetector implements VoiceDetector {
+class SileroVoiceDetector implements VoiceDetector, VoiceMeter {
   readonly #session: InferenceSession;
   readonly #sampleRate = new Tensor('int64', BigInt64Array.of(BigInt(MICROPHONE_SAMPLE_RATE)), []);
 
@@ -74,13 +81,13 @@ class SileroVoiceDetector implements VoiceDetector {
     this.#session = session;
   }
 
-  start(): VoiceDetection {
+  start(): SileroDetection {
     return new SileroDetection(this.#session, this.#sampleRate);
   }
 }
 
 /** A stream of audio, whose state and context are its own: no other question shares them. */
-class SileroDetection implements VoiceDetection {
+class SileroDetection implements VoiceDetection, VoiceMetering {
   readonly #session: InferenceSession;
   readonly #sampleRate: Tensor;
   /** What the model is given: the context, then the frame, as numbers from -1 to 1. */
@@ -93,7 +100,13 @@ class SileroDetection implements VoiceDetection {
     this.#sampleRate = sampleRate;
   }
 
+  /** The verdict of read, which is all that the conversation core asks of a frame. */
   async detect(frame: AudioFrame): Promise<VoiceReading> {
+    const figures = await this.read(frame);
+    return figures.ok ? { ok: true, activity: figures.activity } : figures;
+  }
+
+  async read(frame: AudioFrame): Promise<VoiceFigures> {
     if (frame.length !== FRAME_SAMPLES) {
       return {
         ok: false,
@@ -103,7 +116,8 @@ class SileroDetection implements VoiceDetection {
       };
     }
     try {
-      return { ok: true, activity: this.#updateActivity(await this.#advanceModel(frame)) };
+      const probability = await this.#advanceModel(frame);
+      return { ok: true, probability, activity: this.#updateActivity(probability) };
     } catch (error: unknown) {
       return { ok: false, error: `the voice detector failed: ${describeError(error)}` };
     }
