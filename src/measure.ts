@@ -38,9 +38,12 @@ import { makeVoiceLimits, makeVoices, PHONON_FIXES } from './voices.ts';
 // robot's output it pauses the robot's own voice wake-up as beni-voice does, and resumes it as it
 // ends. The echo of the listening cue, `cue-echo`, also has Beni say the cue through its output,
 // once for each try, with the voice chain's audio that it renders before anything starts. Numbers
-// only: no file is written, nothing is logged, and no audio is kept. The figures go to stdout; what
-// is not a figure, such as what is measured, what a try waits for, and why a measuring could not
-// start, goes to stderr.
+// only: nothing that the microphone hears is written or kept, and nothing is logged. What the
+// command holds beside is Beni's own cue, which `cue-echo` renders at the start: the `say` voice
+// writes it to a file in a private folder and deletes the file as soon as it has read it, and the
+// command keeps the audio in memory for the run and removes the folder as it ends. The figures go
+// to stdout; what is not a figure, such as what is measured, what a try waits for, and why a
+// measuring could not start, goes to stderr.
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 /** As beni-voice's, how long a microphone has to start. */

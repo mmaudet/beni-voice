@@ -727,7 +727,10 @@ function expectTheWakeUpPausedAroundTheLines(measure: MeasureProcess): void {
   );
 }
 
-/** Nothing is kept: no file, as no audio is, but the one that ONNX Runtime has for its sessions. */
+/**
+ * Nothing is left once the command has ended: no file but the one that ONNX Runtime has for its
+ * sessions, the private folder in which `say` rendered the cue included, which the command removes.
+ */
 function expectNothingKept(commandTempDir: string): void {
   expect(readdirSync(commandTempDir).filter((name) => name !== ONNX_RUNTIME_SESSION_FILE)).toEqual(
     [],

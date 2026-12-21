@@ -33,7 +33,7 @@ export interface MeasuringPorts {
   readonly robot: Pick<RobotBody, 'pauseOwnWakeUp' | 'resumeOwnWakeUp'> | null;
   /**
    * Prints one line of figures. It is the only way that a measurement leaves the session: no file
-   * is written, nothing is logged, and no audio is kept.
+   * is written, nothing is logged, and nothing that the microphone hears is kept.
    */
   readonly print: (line: string) => void;
   /** Tells the operator what is not a figure: what is measured, and what went wrong around it. */
