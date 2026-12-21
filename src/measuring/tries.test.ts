@@ -174,6 +174,22 @@ describe('the line of a try whose figures may be missing, cut or beyond measure'
       '  noise -inf dBFS  ',
     );
   });
+
+  it('lists a try with no wake-up with the figures that it read, in the words of the measurement', () => {
+    expect(formatTry(TEN_RANGES, 4, { kind: 'missed', figures: [-61, 0.31, null] })).toBe(
+      `${RANGE_PREFIX}  try  4  no wake-up  noise -61.0 dBFS  wake 0.31  gap none`,
+    );
+  });
+
+  it('lists a try with no wake-up that read nothing as the measurements before did, by its words', () => {
+    expect(formatTry(TEN_RANGES, 4, MISSED)).toBe(`${RANGE_PREFIX}  try  4  no wake-up`);
+  });
+
+  it('refuses the figures of a try with no wake-up that are not those of the measurement', () => {
+    expect(() => formatTry(TEN_RANGES, 4, { kind: 'missed', figures: [-61] })).toThrow(
+      'a try of this measurement gives 3 figures, not 1',
+    );
+  });
 });
 
 describe('the tries that are summed up', () => {
@@ -231,6 +247,21 @@ describe('the tries that are summed up', () => {
     expect(summary.tries).toBe(2);
     expect(summary.withFigures).toBe(0);
     expect(summary.figures).toEqual([{ median: null, maximum: null }]);
+  });
+
+  it('leave out what a try with no wake-up read, which is listed and is not counted', () => {
+    const summary = summarizeTries(
+      [NOISE, WAKE, GAP],
+      [measured(-60, 0.6, 96), { kind: 'missed', figures: [-20, 0.4, 32] }, measured(-62, 0.8, 64)],
+    );
+
+    expect(summary.tries).toBe(3);
+    expect(summary.withFigures).toBe(2);
+    expect(summary.figures).toEqual([
+      { median: -61, maximum: -60 },
+      { median: 0.7, maximum: 0.8 },
+      { median: 80, maximum: 96 },
+    ]);
   });
 
   it('take the median and the maximum of a figure over the tries that could give it', () => {

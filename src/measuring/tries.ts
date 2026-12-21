@@ -44,11 +44,13 @@ export type TryFigure = number | null;
 
 /**
  * How a try ended: with its figures, missed, which counts as a try that gave no figure, such as one
- * with no wake-up, or cut by the operator, which counts as none.
+ * with no wake-up, or cut by the operator, which counts as none. A try that was missed may list the
+ * figures that it read all the same, which are listed and never counted: a score that came short of
+ * waking Beni is what the operator needs of a try with no wake-up.
  */
 export type TryOutcome =
   | { readonly kind: 'measured'; readonly figures: readonly TryFigure[] }
-  | { readonly kind: 'missed' }
+  | { readonly kind: 'missed'; readonly figures?: readonly TryFigure[] }
   | { readonly kind: 'cut' };
 
 /**
@@ -110,7 +112,15 @@ export function formatTry(listing: Listing, number: number, outcome: TryOutcome)
         joinColumns([listing.words.measured, formatFigures(listing.figures, outcome.figures)])
       );
     case 'missed':
-      return `${prefix}${listing.words.missed}`;
+      return (
+        prefix +
+        joinColumns([
+          listing.words.missed,
+          outcome.figures === undefined
+            ? undefined
+            : formatFigures(listing.figures, outcome.figures),
+        ])
+      );
     case 'cut':
       return `${prefix}cut`;
   }
