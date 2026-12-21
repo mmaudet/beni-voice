@@ -28,8 +28,11 @@ import { startVoices } from './voices.ts';
 // settings (the config file and BENI_OUTPUT, BENI_INPUT and BENI_COCKPIT_URL), and with the
 // robot's output it pauses the robot's own voice wake-up as beni-voice does, and resumes it as it
 // ends. The echo of the listening cue, `cue-echo`, also has Beni say the cue through its output,
-// once for each try, with the voice chain's audio that it renders before anything starts. Numbers
-// only: nothing that the microphone hears is written or kept, and nothing is logged. What the
+// once for each try, with the voice chain's audio that it renders before anything starts. The range
+// of the wake phrase, `range`, is run at the conditions that are named after it, as `range
+// 1m-seated 3m-standing`, one after the other, and listens through the robot's microphone only: it
+// refuses the Mac's before it starts anything. Numbers only: nothing that the microphone hears is
+// written or kept, and nothing is logged. What the
 // command holds beside is Beni's own cue, which `cue-echo` renders at the start: the `say` voice
 // writes it to a file in a private folder and deletes the file as soon as it has read it, and the
 // command keeps the audio in memory for the run and removes the folder as it ends. The figures go
