@@ -1,5 +1,9 @@
+import { FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import type { VoiceActivity } from '../conversation/ports.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
+
+/** How long a frame is, which a figure of a try counts the frames of: 32 ms. */
+export const FRAME_MS = (FRAME_SAMPLES * 1000) / MICROPHONE_SAMPLE_RATE;
 
 /**
  * Finds where the speech ends in the verdicts that the voice detector gives of a stretch of frames,

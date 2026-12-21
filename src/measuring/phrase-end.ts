@@ -1,8 +1,7 @@
-import { FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
 import type { VoiceMeter, VoiceMetering } from './meters.ts';
-import { SpeechEnd } from './speech-end.ts';
+import { FRAME_MS, SpeechEnd } from './speech-end.ts';
 import type { FigureKind, TryWords } from './tries.ts';
 import type { Hearing, TriesMeasurement, Try, TryStep } from './try-runner.ts';
 
@@ -15,9 +14,6 @@ export const WAKE_PHRASES: Readonly<Record<SessionLanguage, string>> = {
 /** How long, once a try is open, the operator has to wake Beni before it is a try with no wake-up. */
 const WAKE_UP_WINDOW_MS = 5000;
 const WAKE_UP_WINDOW_FRAMES = computeFrameCount(WAKE_UP_WINDOW_MS);
-
-/** How long a frame is, which a figure counts the frames of: 32 ms. */
-const FRAME_MS = (FRAME_SAMPLES * 1000) / MICROPHONE_SAMPLE_RATE;
 
 const UNDER_WAY: TryStep = { kind: 'under-way' };
 
