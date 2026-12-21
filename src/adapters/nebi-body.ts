@@ -32,9 +32,10 @@ const LED_RGBW: Readonly<
 };
 
 // How many times a second nebi-cockpit sends the robot each color that Beni holds, from 5, nebi's
-// own rate, to 50. While the robot stands, its own eye animation shows between the frames of a
-// held color, and at 25 the color dominates more, though the animation still shows (#167, and
-// mmaudet/nebi#10). Off is held at nebi's rate, as black stays dark.
+// own rate, to 50. While the robot stands, a held color flickers and looks broken up by the
+// robot's own eye animation, for a reason that is not known (ADR 0003), and at 25 the color
+// dominates more, though the animation still shows (#167, and mmaudet/nebi#10). Off is held at
+// nebi's rate, as black stays dark.
 const HELD_COLOR_REFRESH_HZ = 25;
 
 // The robot is stopped, its LEDs left alone, when it is faulted (a fatal HMS alert) or paused (an
