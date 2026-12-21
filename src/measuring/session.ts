@@ -326,9 +326,13 @@ function makeLinesMode(
       if (!wakeWordFigures.ok) {
         return { kind: 'failed', error: wakeWordFigures.error };
       }
-      const measurement = halfSeconds.add(frame, voiceFigures.probability, wakeWordFigures.score);
-      if (measurement !== null) {
-        print(formatMeasurement(measurement));
+      const closedHalfSecond = halfSeconds.add(
+        frame,
+        voiceFigures.probability,
+        wakeWordFigures.score,
+      );
+      if (closedHalfSecond !== null) {
+        print(formatMeasurement(closedHalfSecond));
       }
       return GO_ON;
     },
@@ -345,14 +349,14 @@ function makeTriesMode(
   tries: TriesOptions,
   hasEnded: () => boolean,
 ): MeasuringMode {
-  const measurement = makeMeasurement(tries.measurement, {
+  const triesMeasurement = makeMeasurement(tries.measurement, {
     voice,
     wakeWord,
     language: tries.language,
     questionSilenceMs: tries.questionSilenceMs,
   });
   const runner = new TryRunner({
-    measurement,
+    measurement: triesMeasurement,
     count: tries.count,
     output: tries.output,
     microphone: options.microphone,
@@ -363,7 +367,7 @@ function makeTriesMode(
   });
   const wakeWordMetering = wakeWord.start();
   return {
-    description: describeTries(options, tries, measurement),
+    description: describeTries(options, tries, triesMeasurement),
     press: (key) => {
       runner.press(key);
     },
