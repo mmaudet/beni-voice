@@ -44,16 +44,17 @@ const TEN_CUES: Listing = { label: CUE_LABEL, figures: [ECHO, TAKE], words: ECHO
 
 /**
  * The measurement of the range, whose figures are levels, a score that is cut and not rounded, and a
- * gap that a try may not give.
+ * gap that a try may not give, and whose lines say that Beni woke.
  */
 const RANGE_LABEL: Label = { ...LABEL, measurement: 'range at 1 m, seated' };
 const NOISE: FigureKind = { name: 'noise', unit: 'dBFS', decimals: 1 };
 const WAKE: FigureKind = { name: 'wake', unit: '', decimals: 2, isTruncated: true };
 const GAP: FigureKind = { name: 'gap', unit: 'ms', decimals: 0 };
+const RANGE_WORDS: TryWords = { counted: 'wake-ups', missed: 'no wake-up', measured: 'woke' };
 const TEN_RANGES: Listing = {
   label: RANGE_LABEL,
   figures: [NOISE, WAKE, GAP],
-  words: WAKE_UPS,
+  words: RANGE_WORDS,
   total: 10,
 };
 
@@ -137,9 +138,15 @@ describe('the line of a try', () => {
 describe('the line of a try whose figures may be missing, cut or beyond measure', () => {
   const RANGE_PREFIX = 'range at 1 m, seated  output robot  microphone robot  gain 0 dB';
 
+  it('says the word of the measurement before the figures of a try that gave some', () => {
+    expect(formatTry(TEN_RANGES, 3, measured(-61.2, 0.78, 288))).toBe(
+      `${RANGE_PREFIX}  try  3  woke  noise -61.2 dBFS  wake 0.78  gap 288 ms`,
+    );
+  });
+
   it('says none, with no unit, for a figure that the try could not give', () => {
     expect(formatTry(TEN_RANGES, 3, measured(-61.2, 0.78, null))).toBe(
-      `${RANGE_PREFIX}  try  3  noise -61.2 dBFS  wake 0.78  gap none`,
+      `${RANGE_PREFIX}  try  3  woke  noise -61.2 dBFS  wake 0.78  gap none`,
     );
   });
 

@@ -60,6 +60,11 @@ export interface TryWords {
   readonly counted: string;
   /** What the line of a try that gave none says: `no wake-up`. */
   readonly missed: string;
+  /**
+   * What the line of a try that gave figures says before them: `woke`. None for a measurement whose
+   * figures say it, as the tail of a wake-up does.
+   */
+  readonly measured?: string;
 }
 
 /** What the lines of one run have in common. */
@@ -100,12 +105,20 @@ export function formatTry(listing: Listing, number: number, outcome: TryOutcome)
   const prefix = `${formatLabel(listing.label)}  try ${String(number).padStart(width)}  `;
   switch (outcome.kind) {
     case 'measured':
-      return prefix + formatFigures(listing.figures, outcome.figures);
+      return (
+        prefix +
+        joinColumns([listing.words.measured, formatFigures(listing.figures, outcome.figures)])
+      );
     case 'missed':
       return `${prefix}${listing.words.missed}`;
     case 'cut':
       return `${prefix}cut`;
   }
+}
+
+/** The columns of a line that a measurement gives, two spaces apart, leaving out those that it has not. */
+function joinColumns(columns: readonly (string | undefined)[]): string {
+  return columns.filter((column) => column !== undefined).join('  ');
 }
 
 function formatFigures(kinds: readonly FigureKind[], figures: readonly TryFigure[]): string {
