@@ -6,6 +6,7 @@ import { makeSayVoice } from '../adapters/say-voice.ts';
 import { findWakeWordSkipReason } from '../adapters/test-speech.ts';
 import { encodeIntercomFrames } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
+import type { VoiceProvider } from '../conversation/ports.ts';
 import { type Cockpit, startCockpit, talkOnTheIntercom } from './cockpit.ts';
 import {
   MeasureProcess,
@@ -134,16 +135,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
       if (skipReason !== null) {
         skip(skipReason);
       }
-      const sayDir = makeTestTempDir();
-      // The folder that the command makes its temporary files in, which it must leave empty but for
-      // the file that ONNX Runtime keeps for its sessions.
-      const commandTempDir = makeTestTempDir();
-      try {
-        const say = makeSayVoice({
-          voices: config.voices.say,
-          tempDir: sayDir,
-          signal: AbortSignal.timeout(RENDER_LIMIT_MS),
-        });
+      await inTemporaryFolders(async ({ say, commandTempDir }) => {
         const speech = encodeIntercomFrames(
           joinWavs([
             makeSilentWav(1_000),
@@ -154,11 +146,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
         if (!speech.ok) {
           throw new Error(speech.error);
         }
-        cockpitProxy.requests.length = 0;
-        const measure = new MeasureProcess([], {
-          ...makeRobotSettings(cockpitProxy.url),
-          TMPDIR: commandTempDir,
-        });
+        const measure = startTheCommand([], commandTempDir);
 
         await measure.until(() => measure.lines.length >= 1, STARTUP_LIMIT_MS);
         await talkOnTheIntercom(cockpit.url, speech.frames);
@@ -181,25 +169,9 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
         // What is not a figure is for the person, on stderr, and no line of it is a log line.
         expect(measure.stderr).toContain(STARTING_WORDS);
         expect(parseLogRecords(measure.stderr)).toEqual([]);
-        // The robot's own wake-up is paused before the first line, and resumed after the last.
-        const wakeUp = findWakeUpRequests();
-        expect(wakeUp.map(({ body }) => body)).toEqual([WAKE_UP_PAUSED, WAKE_UP_RESUMED]);
-        const [paused, resumed] = wakeUp;
-        const [firstLineAt, lastLineAt] = [measure.lineTimes[0], measure.lineTimes.at(-1)];
-        expect(getReceivedAt(paused), 'when the wake-up was paused').toBeLessThan(
-          getTime(firstLineAt),
-        );
-        expect(getReceivedAt(resumed), 'when the wake-up was resumed').toBeGreaterThan(
-          getTime(lastLineAt),
-        );
-        // Nothing is kept: no file, as no audio is, but the one that ONNX Runtime has for its sessions.
-        expect(
-          readdirSync(commandTempDir).filter((name) => name !== ONNX_RUNTIME_SESSION_FILE),
-        ).toEqual([]);
-      } finally {
-        rmSync(sayDir, { recursive: true, force: true });
-        rmSync(commandTempDir, { recursive: true, force: true });
-      }
+        expectTheWakeUpPausedAroundTheLines(measure);
+        expectNothingKept(commandTempDir);
+      });
     },
   );
 
@@ -211,14 +183,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
       if (skipReason !== null) {
         skip(skipReason);
       }
-      const sayDir = makeTestTempDir();
-      const commandTempDir = makeTestTempDir();
-      try {
-        const say = makeSayVoice({
-          voices: config.voices.say,
-          tempDir: sayDir,
-          signal: AbortSignal.timeout(RENDER_LIMIT_MS),
-        });
+      await inTemporaryFolders(async ({ say, commandTempDir }) => {
         // What each try says, as soon as it is open: the phrase, and the silence in which the try
         // ends. The figure is where the speech ends after the wake-up, so the last two go on with a
         // word after a pause that is shorter than the silence that ends a question, which the voice
@@ -243,11 +208,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
           }
           return speech.frames;
         });
-        cockpitProxy.requests.length = 0;
-        const measure = new MeasureProcess(['phrase-end', '--tries', String(TRIES)], {
-          ...makeRobotSettings(cockpitProxy.url),
-          TMPDIR: commandTempDir,
-        });
+        const measure = startTheCommand(['phrase-end', '--tries', String(TRIES)], commandTempDir);
 
         await measure.until(
           () => measure.stderr.includes('Press Enter to start a try'),
@@ -309,24 +270,9 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
           `Measuring the end of "${WAKE_PHRASE}" through the robot's microphone, with no trial gain, in 3 tries.`,
         );
         expect(parseLogRecords(measure.stderr)).toEqual([]);
-        // The robot's own wake-up is paused before the first try, and resumed after the summary.
-        const wakeUp = findWakeUpRequests();
-        expect(wakeUp.map(({ body }) => body)).toEqual([WAKE_UP_PAUSED, WAKE_UP_RESUMED]);
-        const [paused, resumed] = wakeUp;
-        expect(getReceivedAt(paused), 'when the wake-up was paused').toBeLessThan(
-          getTime(measure.lineTimes[0]),
-        );
-        expect(getReceivedAt(resumed), 'when the wake-up was resumed').toBeGreaterThan(
-          getTime(measure.lineTimes.at(-1)),
-        );
-        // Nothing is kept: no file, as no audio is, but the one that ONNX Runtime has for its sessions.
-        expect(
-          readdirSync(commandTempDir).filter((name) => name !== ONNX_RUNTIME_SESSION_FILE),
-        ).toEqual([]);
-      } finally {
-        rmSync(sayDir, { recursive: true, force: true });
-        rmSync(commandTempDir, { recursive: true, force: true });
-      }
+        expectTheWakeUpPausedAroundTheLines(measure);
+        expectNothingKept(commandTempDir);
+      });
     },
   );
 
@@ -406,6 +352,64 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
     }
   });
 });
+
+/**
+ * Runs a test of the command with say, whose voice goes to a folder of the test's, and with the
+ * folder that the command makes its temporary files in, which it must leave empty but for the file
+ * that ONNX Runtime keeps for its sessions. Both folders are removed once the test is over.
+ */
+async function inTemporaryFolders(
+  run: (folders: { readonly say: VoiceProvider; readonly commandTempDir: string }) => Promise<void>,
+): Promise<void> {
+  const sayDir = makeTestTempDir();
+  const commandTempDir = makeTestTempDir();
+  try {
+    const say = makeSayVoice({
+      voices: config.voices.say,
+      tempDir: sayDir,
+      signal: AbortSignal.timeout(RENDER_LIMIT_MS),
+    });
+    await run({ say, commandTempDir });
+  } finally {
+    rmSync(sayDir, { recursive: true, force: true });
+    rmSync(commandTempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Starts the command for the robot of the proxy, in the folder for its temporary files, once the
+ * proxy has forgotten the requests of the tests before.
+ */
+function startTheCommand(args: readonly string[], commandTempDir: string): MeasureProcess {
+  cockpitProxy.requests.length = 0;
+  return new MeasureProcess(args, {
+    ...makeRobotSettings(cockpitProxy.url),
+    TMPDIR: commandTempDir,
+  });
+}
+
+/**
+ * The robot's own wake-up is paused before the first line that the command printed, and resumed
+ * after the last: the figures of a half second, or the summary of the tries.
+ */
+function expectTheWakeUpPausedAroundTheLines(measure: MeasureProcess): void {
+  const wakeUp = findWakeUpRequests();
+  expect(wakeUp.map(({ body }) => body)).toEqual([WAKE_UP_PAUSED, WAKE_UP_RESUMED]);
+  const [paused, resumed] = wakeUp;
+  expect(getReceivedAt(paused), 'when the wake-up was paused').toBeLessThan(
+    getTime(measure.lineTimes[0]),
+  );
+  expect(getReceivedAt(resumed), 'when the wake-up was resumed').toBeGreaterThan(
+    getTime(measure.lineTimes.at(-1)),
+  );
+}
+
+/** Nothing is kept: no file, as no audio is, but the one that ONNX Runtime has for its sessions. */
+function expectNothingKept(commandTempDir: string): void {
+  expect(readdirSync(commandTempDir).filter((name) => name !== ONNX_RUNTIME_SESSION_FILE)).toEqual(
+    [],
+  );
+}
 
 /** The requests that pause and resume the robot's own voice wake-up, in the order of the proxy. */
 function findWakeUpRequests(): RecordedRequest[] {
