@@ -282,11 +282,25 @@ describe('the voice detectors of a try', () => {
 });
 
 describe('the gap of a try', () => {
-  /** What a try prints as its gap, for what the voice does from the wake frame on. */
-  async function gapAfterTheWakeUp(afterTheWakeUp: string, phrase = PHRASE): Promise<string> {
+  /**
+   * What a try prints as its gap, and how many frames after the wake frame it listened to, for what
+   * the voice does from the wake frame on: where it ended, when it did not use up the frames.
+   */
+  async function tryAfterTheWakeUp(
+    afterTheWakeUp: string,
+    phrase = PHRASE,
+  ): Promise<{ gap: string; frames: number }> {
     const rig = await runScript(new Script().try(phrase + afterTheWakeUp));
     const gap = /gap (\d+ ms|none)$/.exec(rig.lines[0] ?? '');
-    return gap?.[1] ?? `no gap in "${rig.lines[0] ?? ''}"`;
+    return {
+      gap: gap?.[1] ?? `no gap in "${rig.lines[0] ?? ''}"`,
+      frames: rig.voice.seenByStretch[1]?.length ?? 0,
+    };
+  }
+
+  /** What a try prints as its gap, for what the voice does from the wake frame on. */
+  async function gapAfterTheWakeUp(afterTheWakeUp: string, phrase = PHRASE): Promise<string> {
+    return (await tryAfterTheWakeUp(afterTheWakeUp, phrase)).gap;
   }
 
   it('is the silence between a first stretch of voice after the wake-up and the next, 12 frames being 384 ms', async () => {
@@ -304,21 +318,81 @@ describe('the gap of a try', () => {
     ).toBe('448 ms');
   });
 
-  it('is none for a voice that does not stop, and the try ends all the same', async () => {
+  it('is 0 ms for a voice that does not stop, which is the question, and the try ends 5 s after the wake frame', async () => {
     const rig = await runScript(new Script().try(PHRASE + 's'.repeat(300)));
 
-    expect(rig.lines[0]).toMatch(/gap none$/);
+    expect(rig.lines[0]).toMatch(/gap 0 ms$/);
     expect(rig.lines).toHaveLength(2);
     // The try listens for 5 s after the wake frame, which are 157 frames.
     expect(rig.voice.seenByStretch[1]).toHaveLength(157);
   });
 
-  it('is none for a first stretch that no second follows within 2 s, which is 63 frames', async () => {
-    expect(await gapAfterTheWakeUp('sss' + '.'.repeat(80))).toBe('none');
+  it('is none for a first stretch that no second follows within 2 s, which is 63 frames, and the try ends there', async () => {
+    // The first stretch is 3 frames, within the 0.5 s of a tail, and the 63rd frame of silence ends
+    // the try: the voice detector reads 3 + 63 frames, and no further.
+    expect(await tryAfterTheWakeUp('sss' + '.'.repeat(80))).toEqual({ gap: 'none', frames: 66 });
   });
 
-  it('is none for a sentence in one breath, which has no pause', async () => {
-    expect(await gapAfterTheWakeUp('s'.repeat(40) + '.'.repeat(80))).toBe('none');
+  it('is 0 ms for a sentence in one breath, which has no pause, and the try ends 0.8 s after the voice stops', async () => {
+    // 40 frames of voice, 1280 ms, which is more than the 0.5 s of a tail, then the 25 frames of
+    // silence that end a question, 0.8 s: the voice detector reads 40 + 25 frames, and no further.
+    expect(await tryAfterTheWakeUp('s'.repeat(40) + '.'.repeat(80))).toEqual({
+      gap: '0 ms',
+      frames: 65,
+    });
+  });
+
+  it('is a pause up to a first stretch of 15 frames, 480 ms, and 0 ms from 16 frames, 512 ms, which is the question', async () => {
+    // 0.5 s is 15.6 frames of 32 ms: 15 frames are a tail that a pause of 12 frames, 384 ms,
+    // follows, and 16 frames are more than a tail, whatever follows them.
+    const rest = '.'.repeat(12) + 's'.repeat(26) + QUESTION_SILENCE;
+
+    expect(await gapAfterTheWakeUp('s'.repeat(15) + rest)).toBe('384 ms');
+    expect(await gapAfterTheWakeUp('s'.repeat(16) + rest)).toBe('0 ms');
+  });
+
+  it('is 0 ms for a question that follows at once a phrase that had stopped by the wake frame', async () => {
+    // The wake frame is a frame of the room, and the question comes right after it: its 40 frames
+    // are the first stretch, 1280 ms, which is more than the 0.5 s of a tail, and no second one.
+    expect(await tryAfterTheWakeUp('s'.repeat(40) + '.'.repeat(80), 'ssssssssssw')).toEqual({
+      gap: '0 ms',
+      frames: 65,
+    });
+  });
+
+  it.each([
+    { after: 'within the 25 frames that end a question', silence: 10, frames: 20 + 10 + 5 + 25 },
+    { after: 'after the 25 frames that end a question', silence: 40, frames: 20 + 25 },
+  ])(
+    'is 0 ms for a sentence in one breath that a sound follows $after, which is no second stretch',
+    async ({ silence, frames }) => {
+      // A first stretch of 20 frames, 640 ms, which is more than the 0.5 s of a tail, then the
+      // room for 10 or 40 frames, and a sound of 5 frames. To a first stretch of a tail's length,
+      // the sound would be the rest of the sentence, and the gap 320 ms or 1280 ms. Here it goes on
+      // with the question when it comes within the 25 frames of silence that end it, which then end
+      // the try 25 frames after it, and when it comes after them, the try is over and has not read it.
+      expect(
+        await tryAfterTheWakeUp('s'.repeat(20) + '.'.repeat(silence) + 'sssss' + '.'.repeat(80)),
+      ).toEqual({ gap: '0 ms', frames });
+    },
+  );
+
+  it('counts a gap of 0 ms in the median and the maximum of the tries, and leaves none out of them', async () => {
+    // A sentence in one breath, 0 ms, a pause of 12 frames, 384 ms, and a first stretch of a tail
+    // that no second follows, none: the median of 0 and 384 is 192 ms, and the maximum is 384 ms.
+    const script = new Script()
+      .try(PHRASE + 's'.repeat(20) + '.'.repeat(80))
+      .try(PHRASE + '.'.repeat(12) + 's'.repeat(26) + QUESTION_SILENCE)
+      .try(PHRASE + 'sss' + '.'.repeat(63));
+
+    const rig = await runScript(script, { tries: { count: 3 } });
+
+    expect(rig.lines.slice(0, 3).map((line) => /gap (\d+ ms|none)$/.exec(line)?.[1])).toEqual([
+      '0 ms',
+      '384 ms',
+      'none',
+    ]);
+    expect(rig.lines[3]).toMatch(/ {2}gap median 192 ms {2}maximum 384 ms$/);
   });
 
   it('is a number up to 62 frames of silence, 1984 ms, and none from 63, 2016 ms', async () => {

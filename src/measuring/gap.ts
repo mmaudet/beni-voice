@@ -1,3 +1,4 @@
+import { FRAME_MS } from '../audio/frames.ts';
 import type { VoiceActivity } from '../conversation/ports.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
 
@@ -7,16 +8,36 @@ import { computeFrameCount } from '../conversation/question-listening.ts';
  */
 export const GAP_LIMIT_MS = 2000;
 
+/**
+ * The longest that the first stretch of voice after the wake frame may last to be the tail of "Hé
+ * Beni", which a pause follows: 0.5 s. A first stretch that lasts more than that is the question
+ * itself, said with no pause that the voice detector hears, and its gap is 0 ms. The bound was
+ * settled for #183 from what the grilling of #172 found: the wake word fires up to about 0.32 s
+ * before the phrase ends, so a tail past the wake frame is shorter than that, and 0.5 s leaves room
+ * above it. #181's figures check it at #184's session, on the robot.
+ *
+ * The stretch is counted in the frames after the wake frame. 0.5 s is 15.6 frames of 32 ms, so a
+ * first stretch of 15 frames, 480 ms, is within the bound, and one of 16, 512 ms, is over it.
+ */
+export const LONGEST_TAIL_MS = 500;
+
+/** The frames that make a first stretch last more than the longest tail: 16. */
+const RUN_ON_FRAMES = Math.floor(LONGEST_TAIL_MS / FRAME_MS) + 1;
+
 /** What the finder has made of the frames that it has heard. */
 export type GapReading =
   /** Not yet: the first stretch of voice goes on, or the silence after it is not over. */
   | { readonly kind: 'looking' }
-  /** A second stretch of voice began after this many frames of silence. */
+  /**
+   * A second stretch of voice began after this many frames of silence; or, for 0 frames, the first
+   * stretch has lasted longer than the longest tail, and is the question itself, with no pause.
+   */
   | { readonly kind: 'found'; readonly frames: number }
   /** No second stretch came within 2 s of the first. */
   | { readonly kind: 'none' };
 
 const LOOKING: GapReading = { kind: 'looking' };
+const RUN_ON: GapReading = { kind: 'found', frames: 0 };
 const NONE: GapReading = { kind: 'none' };
 
 /**
@@ -32,15 +53,19 @@ const NONE: GapReading = { kind: 'none' };
  * robot. When the phrase's last sound is over by the wake frame, there is no first stretch: the
  * wake frame stands for it then, as the end of the phrase that woke Beni, and the gap runs from it
  * to the next stretch of voice. When the voice does go on past the wake frame, the first stretch is
- * that tail of the phrase, and the gap runs from its end.
+ * that tail of the phrase, and the gap runs from its end, as long as the tail is no longer than
+ * LONGEST_TAIL_MS. A voice that goes on for longer is the question, said with no pause that the
+ * voice detector hears: its gap is 0, and what comes after it is no second stretch.
  *
  * The gap is the frames of silence between the first stretch and the second, which the finder gives
  * once the second begins. It gives none when the silence reaches 2 s with no second stretch. A voice
- * that does not stop gives no gap either, which the finder cannot tell by itself, as it waits for a
- * silence for as long as it is told frames: whoever listens ends the listening.
+ * that does not stop gives 0, as soon as it has lasted longer than the longest tail: it is told by
+ * itself, and whoever listens ends the listening.
  */
 export class GapFinder {
   readonly #limitFrames = computeFrameCount(GAP_LIMIT_MS);
+  /** The frames of voice in the first stretch, which end at the first frame of silence. */
+  #voiced = 0;
   /** The frames of silence since the first stretch, or since the wake frame if it had none. */
   #silent = 0;
   #reading: GapReading = LOOKING;
@@ -56,6 +81,11 @@ export class GapFinder {
     if (activity === 'speech') {
       if (this.#silent > 0) {
         this.#reading = { kind: 'found', frames: this.#silent };
+      } else {
+        this.#voiced += 1;
+        if (this.#voiced >= RUN_ON_FRAMES) {
+          this.#reading = RUN_ON;
+        }
       }
       return this.#reading;
     }

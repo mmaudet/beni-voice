@@ -24,7 +24,8 @@ const ROOM_SILENCE_MS = 2000;
 
 /**
  * How long a try listens after the wake-up, whatever the voice does: the command's own choice. A
- * voice that does not stop has no gap, and the try ends there.
+ * voice that does not stop has a gap of 0, as the question that it is (gap.ts), and the try ends
+ * there.
  */
 const LISTENING_AFTER_WAKE_UP_MS = 5000;
 const LISTENING_AFTER_WAKE_UP_FRAMES = computeFrameCount(LISTENING_AFTER_WAKE_UP_MS);
@@ -89,7 +90,10 @@ interface Woken {
   readonly gap: GapFinder;
   /** The frames heard after the wake frame. */
   frames: number;
-  /** Once the gap is found: its length in frames, and where the question that follows it ends. */
+  /**
+   * Once the gap is found, or the first stretch is the question itself: the gap in frames, which is
+   * 0 for the question, and where the question that goes on ends.
+   */
   second: { readonly gapFrames: number; readonly end: SpeechEnd } | null;
 }
 
@@ -223,8 +227,11 @@ export class WakeRange implements TriesMeasurement {
 
   /**
    * Follows the frames after the wake frame: the gap, then the rest of the sentence up to the
-   * silence that ends a question, so that the level of the voice is that of the whole sentence. The
-   * try ends there, or once no second stretch can come, or when it has listened long enough.
+   * silence that ends a question, so that the level of the voice is that of the whole sentence. A
+   * first stretch that lasts longer than gap.ts's longest tail is the question itself: the gap is
+   * 0, and a sound after it is no second stretch, but goes on with the question. The try ends at
+   * the silence that ends the question, or once no second stretch can come, or when it has listened
+   * long enough.
    */
   async #followAfterWakeUp(
     listening: Listening,
@@ -243,7 +250,8 @@ export class WakeRange implements TriesMeasurement {
       }
       if (gap.kind === 'found') {
         const end = new SpeechEnd(this.#silenceMs);
-        // The frame that found the gap is the first of the second stretch, which the question has.
+        // The frame that found the gap is a frame of speech, which the question has: the first of
+        // the second stretch, or, for a first stretch that is the question, the one that made it so.
         end.hear(reading.activity);
         woken.second = { gapFrames: gap.frames, end };
       }
