@@ -106,14 +106,15 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
 
   it(
     'prints a line of figures every half second and scores the "Hé Beni" that a second client says at 0.5 or more, ' +
-      "between the pause of the robot's own wake-up and its resume, and keeps nothing",
+      "between the pause of the robot's own wake-up and its resume, and leaves no file but ONNX Runtime's",
     { timeout: TEST_LIMIT_MS },
     async ({ skip }) => {
       if (skipReason !== null) {
         skip(skipReason);
       }
       const sayDir = makeTestTempDir();
-      // The folder that the command makes its temporary files in, which it must leave empty.
+      // The folder that the command makes its temporary files in, which it must leave empty but for
+      // the file that ONNX Runtime keeps for its sessions.
       const commandTempDir = makeTestTempDir();
       try {
         const say = makeSayVoice({
