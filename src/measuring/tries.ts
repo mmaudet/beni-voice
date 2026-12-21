@@ -45,7 +45,7 @@ export type TryOutcome =
  */
 export interface TryWords {
   /** What the summary counts the tries that gave figures as, in the plural: `wake-ups`. */
-  readonly measured: string;
+  readonly counted: string;
   /** What the line of a try that gave none says: `no wake-up`. */
   readonly missed: string;
 }
@@ -66,7 +66,7 @@ export interface Summary {
   /** The tries that were made: those that were cut are not among them. */
   readonly tries: number;
   /** The tries that gave figures, such as those that woke Beni. */
-  readonly measured: number;
+  readonly withFigures: number;
   /** The median and the maximum of each kind of figure, in the order of the kinds: null for none. */
   readonly figures: readonly { readonly median: number | null; readonly maximum: number | null }[];
 }
@@ -125,14 +125,14 @@ export function summarizeTries(
   outcomes: readonly TryOutcome[],
 ): Summary {
   const made = outcomes.filter((outcome) => outcome.kind !== 'cut');
-  const measured = made.flatMap((outcome) =>
+  const figuresByTry = made.flatMap((outcome) =>
     outcome.kind === 'measured' ? [outcome.figures] : [],
   );
   return {
     tries: made.length,
-    measured: measured.length,
+    withFigures: figuresByTry.length,
     figures: kinds.map((_, index) => {
-      const figures = measured.flatMap((tryFigures) => {
+      const figures = figuresByTry.flatMap((tryFigures) => {
         const figure = tryFigures[index];
         return figure === undefined ? [] : [figure];
       });
@@ -157,7 +157,7 @@ export function formatSummary(listing: Listing, summary: Summary): string {
     );
   });
   return (
-    `${formatLabel(listing.label)}  ${listing.words.measured} ${String(summary.measured)} ` +
+    `${formatLabel(listing.label)}  ${listing.words.counted} ${String(summary.withFigures)} ` +
     `of ${String(summary.tries)}  ${figures.join('  ')}`
   );
 }

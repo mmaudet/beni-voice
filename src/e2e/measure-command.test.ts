@@ -59,7 +59,7 @@ describe('the figures that a test reads back from the lines of the tries', () =>
   const listing: Listing = {
     label: { measurement: 'end of "Hé Beni"', output: 'robot', microphone: 'mac', gainDb: 12 },
     figures: [{ name: 'tail', unit: 'ms', decimals: 0 }],
-    words: { measured: 'wake-ups', missed: 'no wake-up' },
+    words: { counted: 'wake-ups', missed: 'no wake-up' },
     total: 10,
   };
   const label = {
@@ -83,7 +83,7 @@ describe('the figures that a test reads back from the lines of the tries', () =>
   it('are those of the line that sums the tries up', () => {
     const line = formatSummary(listing, {
       tries: 10,
-      measured: 9,
+      withFigures: 9,
       figures: [{ median: 288, maximum: 352 }],
     });
 
@@ -99,7 +99,7 @@ describe('the figures that a test reads back from the lines of the tries', () =>
   it('are none for the median and the maximum of no wake-up', () => {
     const line = formatSummary(listing, {
       tries: 3,
-      measured: 0,
+      withFigures: 0,
       figures: [{ median: null, maximum: null }],
     });
 
@@ -135,7 +135,7 @@ describe('the figures that a test reads back from the lines of the tries of the 
       { name: 'echo', unit: 'ms', decimals: 0 },
       { name: 'take', unit: 'ms', decimals: 0 },
     ],
-    words: { measured: 'echoes', missed: 'no echo' },
+    words: { counted: 'echoes', missed: 'no echo' },
     total: 10,
   };
   const withoutTake: Listing = {
@@ -180,7 +180,7 @@ describe('the figures that a test reads back from the lines of the tries of the 
   it('are those of the line that sums the tries up, the echo and the take', () => {
     const line = formatSummary(withTake, {
       tries: 10,
-      measured: 9,
+      withFigures: 9,
       figures: [
         { median: 352, maximum: 1_024 },
         { median: 112, maximum: 160 },
@@ -199,7 +199,7 @@ describe('the figures that a test reads back from the lines of the tries of the 
   it('are those of the line that sums the tries up on the Mac, whose take is null', () => {
     const line = formatSummary(withoutTake, {
       tries: 4,
-      measured: 4,
+      withFigures: 4,
       figures: [{ median: -32, maximum: 96 }],
     });
 
@@ -217,7 +217,7 @@ describe('the figures that a test reads back from the lines of the tries of the 
   it('are none for the median and the maximum of no echo', () => {
     const line = formatSummary(withTake, {
       tries: 3,
-      measured: 0,
+      withFigures: 0,
       figures: [
         { median: null, maximum: null },
         { median: null, maximum: null },

@@ -22,7 +22,7 @@ const LABEL: Label = {
 const TAIL: FigureKind = { name: 'tail', unit: 'ms', decimals: 0 };
 
 /** What the tries of the end of "Hé Beni" are called, which wake Beni or do not. */
-const WAKE_UPS: TryWords = { measured: 'wake-ups', missed: 'no wake-up' };
+const WAKE_UPS: TryWords = { counted: 'wake-ups', missed: 'no wake-up' };
 
 /** The lines of ten tries of one figure, with the label above. */
 const TEN_TAILS: Listing = { label: LABEL, figures: [TAIL], words: WAKE_UPS, total: 10 };
@@ -39,7 +39,7 @@ const CUT: TryOutcome = { kind: 'cut' };
 const CUE_LABEL: Label = { ...LABEL, measurement: 'echo of the listening cue' };
 const ECHO: FigureKind = { name: 'echo', unit: 'ms', decimals: 0 };
 const TAKE: FigureKind = { name: 'take', unit: 'ms', decimals: 0 };
-const ECHOES: TryWords = { measured: 'echoes', missed: 'no echo' };
+const ECHOES: TryWords = { counted: 'echoes', missed: 'no echo' };
 const TEN_CUES: Listing = { label: CUE_LABEL, figures: [ECHO, TAKE], words: ECHOES, total: 10 };
 
 describe('the label that every figure carries', () => {
@@ -127,7 +127,7 @@ describe('the tries that are summed up', () => {
     );
 
     expect(summary.tries).toBe(4);
-    expect(summary.measured).toBe(3);
+    expect(summary.withFigures).toBe(3);
   });
 
   it('take the median and the maximum of the figures of the tries that gave some', () => {
@@ -172,7 +172,7 @@ describe('the tries that are summed up', () => {
     const summary = summarizeTries([TAIL], [MISSED, MISSED, CUT]);
 
     expect(summary.tries).toBe(2);
-    expect(summary.measured).toBe(0);
+    expect(summary.withFigures).toBe(0);
     expect(summary.figures).toEqual([{ median: null, maximum: null }]);
   });
 });
@@ -181,7 +181,7 @@ describe('the line that sums the tries up', () => {
   it('gives the label, the wake-ups out of the tries, and the median and the maximum with their unit', () => {
     const line = formatSummary(TEN_TAILS, {
       tries: 10,
-      measured: 9,
+      withFigures: 9,
       figures: [{ median: 96, maximum: 352 }],
     });
 
@@ -193,7 +193,7 @@ describe('the line that sums the tries up', () => {
   it('says none, with no unit, for the median and the maximum of no wake-up', () => {
     const line = formatSummary(TEN_TAILS, {
       tries: 10,
-      measured: 0,
+      withFigures: 0,
       figures: [{ median: null, maximum: null }],
     });
 
@@ -205,7 +205,7 @@ describe('the line that sums the tries up', () => {
   it("counts what the measurement's words call the tries that gave figures: the echoes of the cue, not wake-ups", () => {
     const line = formatSummary(TEN_CUES, {
       tries: 10,
-      measured: 9,
+      withFigures: 9,
       figures: [
         { median: 288, maximum: 352 },
         { median: 104, maximum: 140 },
@@ -222,7 +222,7 @@ describe('the line that sums the tries up', () => {
       { ...TEN_CUES, figures: [ECHO, { name: 'take', unit: 's', decimals: 3 }] },
       {
         tries: 10,
-        measured: 10,
+        withFigures: 10,
         figures: [
           { median: -80, maximum: 160 },
           { median: 0.1049, maximum: 0.14 },

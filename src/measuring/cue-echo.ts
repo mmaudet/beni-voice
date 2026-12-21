@@ -72,7 +72,7 @@ interface State {
 export class CueEcho implements TriesMeasurement {
   readonly name = 'echo of the listening cue';
   readonly figures: readonly FigureKind[];
-  readonly words: TryWords = { measured: 'echoes', missed: 'no echo' };
+  readonly words: TryWords = { counted: 'echoes', missed: 'no echo' };
   readonly asks = 'stay silent while Beni says its cue';
   readonly notes: readonly string[];
   readonly #voice: VoiceMeter;

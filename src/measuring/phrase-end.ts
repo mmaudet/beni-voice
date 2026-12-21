@@ -59,7 +59,7 @@ interface Tail {
 export class PhraseEnd implements TriesMeasurement {
   readonly name: string;
   readonly figures: readonly FigureKind[] = [{ name: 'tail', unit: 'ms', decimals: 0 }];
-  readonly words: TryWords = { measured: 'wake-ups', missed: 'no wake-up' };
+  readonly words: TryWords = { counted: 'wake-ups', missed: 'no wake-up' };
   readonly asks: string;
   readonly notes: readonly string[] = [];
   readonly #voice: VoiceMeter;
