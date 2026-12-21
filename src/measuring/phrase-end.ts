@@ -1,7 +1,8 @@
+import { FRAME_MS } from '../audio/frames.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
 import type { VoiceMeter, VoiceMetering } from './meters.ts';
-import { FRAME_MS, SpeechEnd } from './speech-end.ts';
+import { SpeechEnd } from './speech-end.ts';
 import type { FigureKind, TryWords } from './tries.ts';
 import type { Hearing, TriesMeasurement, Try, TryStep } from './try-runner.ts';
 

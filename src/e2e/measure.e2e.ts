@@ -9,12 +9,12 @@ import { SILERO_MODEL_PATH } from '../adapters/silero-model.ts';
 import { startSileroVoiceDetector } from '../adapters/silero-vad.ts';
 import { findWakeWordSkipReason } from '../adapters/test-speech.ts';
 import { MicrophoneDownsampler } from '../audio/downsample.ts';
+import { FRAME_MS } from '../audio/frames.ts';
 import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
 import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
 import { renderPhrase } from '../conversation/speech.ts';
-import { FRAME_MS } from '../measuring/speech-end.ts';
 import { type Cockpit, startCockpit, talkOnTheIntercom } from './cockpit.ts';
 import {
   MeasureProcess,

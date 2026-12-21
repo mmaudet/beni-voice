@@ -1,9 +1,10 @@
+import { FRAME_MS } from '../audio/frames.ts';
 import type { VoiceActivity } from '../conversation/ports.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
 import { describeError } from '../errors.ts';
 import type { CueOutput, CueSaid } from './cue.ts';
 import type { VoiceMeter, VoiceMetering } from './meters.ts';
-import { FRAME_MS, SpeechEnd } from './speech-end.ts';
+import { SpeechEnd } from './speech-end.ts';
 import type { FigureKind, TryWords } from './tries.ts';
 import type { Hearing, InOrder, TriesMeasurement, Try, TryStep } from './try-runner.ts';
 

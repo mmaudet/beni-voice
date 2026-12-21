@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type AudioFrame,
   encodeFramesAsWav,
+  FRAME_MS,
   FRAME_SAMPLES,
   FrameCutter,
   isDigitalSilence,
@@ -28,6 +29,12 @@ function countUp(length: number): number[] {
 function zeros(length: number): number[] {
   return Array.from({ length }, () => 0);
 }
+
+describe('the length of a frame', () => {
+  it('is 32 ms, as the 512 samples that a frame holds are 32 ms of 16 kHz audio', () => {
+    expect(FRAME_MS).toBe(32);
+  });
+});
 
 describe('the frames cut from PCM', () => {
   it('are whole frames of 512 samples, in order, of the samples that came', () => {
