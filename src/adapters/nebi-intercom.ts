@@ -18,8 +18,12 @@ export interface IntercomSession {
   /**
    * Has the robot play the frames, 20 ms of 48 kHz mono 16-bit samples each, on its speaker, and
    * resolves once they have played, saying whether all of them did.
+   *
+   * `onTake`, which only the command that measures gives, is told once how long the robot took to
+   * hand over its speaker: the time, in ms, from the request to talk to the cockpit's report that
+   * Beni is talking, before any audio is sent. It is not told when the cockpit does not report it.
    */
-  talk(frames: readonly Uint8Array[]): Promise<BodySayResult>;
+  talk(frames: readonly Uint8Array[], onTake?: (takeMs: number) => void): Promise<BodySayResult>;
   /** Cuts the talk under way, if any: it sends no more audio, and reports that it was cut. */
   stopTalking(): void;
   /**
@@ -179,7 +183,7 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
   );
 
   return {
-    talk: async (frames) => {
+    talk: async (frames, onTake) => {
       // A newer speech cuts the one under way, which stops talking before this one talks.
       speaking?.abort();
       const speech = new AbortController();
@@ -200,11 +204,13 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
           return { ok: true, completed: false };
         }
         const { connection } = joined;
+        const requestedAt = options.clock.now();
         connection.send({ type: 'talk', on: true });
         const talking = await connection.awaitState((state) => state.talking);
         if (!talking.ok) {
           return talking;
         }
+        onTake?.(options.clock.now() - requestedAt);
         // The talk stops when it is cut, or when the cockpit closes the intercom.
         const stopped = AbortSignal.any([cut, connection.closed]);
         const isStopped = (): boolean => stopped.aborted;

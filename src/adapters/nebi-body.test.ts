@@ -18,8 +18,9 @@ import {
   type RecordedRequest,
   startFakeHttpServer,
 } from './fake-http-server.ts';
+import type { SpeechMeter } from '../measuring/meters.ts';
 import { FakeIntercom } from './fake-intercom.ts';
-import { makeNebiBody } from './nebi-body.ts';
+import { makeNebiBody, makeNebiBodyWithMeter } from './nebi-body.ts';
 import { makeNebiIntercom } from './nebi-intercom.ts';
 import { waitUntil } from './wait-until.ts';
 
@@ -650,6 +651,8 @@ interface VoiceTest {
   /** The fake cockpit, which the body connects to at its first need of the intercom. */
   readonly intercom: FakeIntercom;
   readonly body: RobotBody;
+  /** What the command that measures reads of the same body's speech. */
+  readonly meter: SpeechMeter;
 }
 
 interface VoiceTestOptions {
@@ -672,7 +675,7 @@ function startVoiceTest(options: VoiceTestOptions = {}): VoiceTest {
   sessions.push(session);
   const { wav } = options.speech ?? makeSpeech(1);
   const url = options.url ?? COCKPIT_URL;
-  const body = makeNebiBody({
+  const { body, speech: meter } = makeNebiBodyWithMeter({
     url,
     signal: session.signal,
     logger: makeLogger(options.logs ?? []),
@@ -680,7 +683,7 @@ function startVoiceTest(options: VoiceTestOptions = {}): VoiceTest {
     intercom: makeNebiIntercom({ url, signal: session.signal, clock, connect: intercom.connect }),
     renderSpeech: options.render ?? (() => Promise.resolve({ ok: true, wav })),
   });
-  return { clock, intercom, body };
+  return { clock, intercom, body, meter };
 }
 
 describe("Beni's voice, through nebi-cockpit's intercom", () => {
@@ -695,6 +698,83 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect(intercom.urls).toEqual(['ws://127.0.0.1:8000/ws/intercom']);
     expect(intercom.story).toEqual(['start', 'talk on', 'audio', 'talk off']);
     expect(intercom.audio).toEqual(speech.frames);
+  });
+
+  it('reads the take of the speech, beside how it went, for the command that measures, which speaks as the body does', async () => {
+    const speech = makeSpeech(5);
+    const { clock, intercom, meter } = startVoiceTest({ speech });
+    intercom.holdsAnswerToTalk = true;
+
+    const saying = meter.say('Bonjour.');
+    await clock.advance(70);
+    intercom.answerHeldTalks();
+    await clock.advance(1_000);
+
+    expect(await saying).toEqual({ said: { ok: true, completed: true }, takeMs: 70 });
+    expect(intercom.story).toEqual([
+      'start',
+      'talk on',
+      ...speech.frames.map(() => 'audio'),
+      'talk off',
+    ]);
+    expect(intercom.audio).toEqual(speech.frames);
+  });
+
+  it('reads the take of the speech that it is said again, as each request to talk has its own', async () => {
+    const { clock, intercom, meter } = startVoiceTest();
+    intercom.holdsAnswerToTalk = true;
+
+    const first = meter.say('Bonjour.');
+    await clock.advance(30);
+    intercom.answerHeldTalks();
+    await clock.advance(1_000);
+    const second = meter.say('Bonjour.');
+    await clock.advance(90);
+    intercom.answerHeldTalks();
+    await clock.advance(1_000);
+
+    expect((await first).takeMs).toBe(30);
+    expect((await second).takeMs).toBe(90);
+  });
+
+  it('reads no take when the voice chain has no audio to say, as the robot is not asked to talk', async () => {
+    const { clock, intercom, meter } = startVoiceTest({
+      render: () => Promise.resolve({ ok: false, error: 'no voice of the chain could speak' }),
+    });
+
+    const saying = meter.say('Bonjour.');
+    await clock.advance(1_000);
+
+    expect(await saying).toEqual({
+      said: { ok: false, error: 'no voice of the chain could speak' },
+      takeMs: null,
+    });
+    expect(intercom.story).toEqual([]);
+  });
+
+  it('reads no take when the robot does not take the speaker, as when another client of the cockpit talks', async () => {
+    const { clock, intercom, meter } = startVoiceTest();
+    intercom.speakerHeldElsewhere = true;
+
+    const saying = meter.say('Bonjour.');
+    await clock.advance(1_000);
+
+    expect(await saying).toEqual({
+      said: { ok: false, error: 'Another cockpit tab is talking' },
+      takeMs: null,
+    });
+  });
+
+  it('reads the take of a speech that the body cancels as it plays, which says that it was cut', async () => {
+    const { clock, intercom, body, meter } = startVoiceTest({ speech: makeSpeech(50) });
+
+    const saying = meter.say('Bonjour.');
+    await clock.advance(40);
+    await body.cancelSpeech();
+    await clock.advance(1_000);
+
+    expect(await saying).toEqual({ said: { ok: true, completed: false }, takeMs: 0 });
+    expect(intercom.story).toContain('talk off');
   });
 
   it('sends each frame 80 ms before it plays, and reports once the last one has played', async () => {

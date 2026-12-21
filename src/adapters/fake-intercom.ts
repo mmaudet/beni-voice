@@ -34,11 +34,19 @@ export class FakeIntercom {
   refusesConnections = false;
   /** Whether the cockpit answers the commands it hears, as one that hangs does not. */
   answersCommands = true;
+  /**
+   * Whether the cockpit holds its answer to a request to talk until the test gives it, as a robot
+   * that is slow to hand over its speaker makes it do: it hears the request, and acts on it, only
+   * once the answer is given.
+   */
+  holdsAnswerToTalk = false;
   /** The robot's code when it refuses to start its intercom (START_RECORD), or null when it starts. */
   robotRefusesIntercomWith: number | null = null;
   readonly heard: HeardMessage[] = [];
   readonly urls: string[] = [];
   readonly #connections: FakeConnection[] = [];
+  /** The requests to talk whose answer is held, in order, with the connection that made each. */
+  readonly #held: { readonly connection: FakeConnection; readonly command: string }[] = [];
   readonly #now: () => number;
 
   constructor(options: FakeIntercomOptions) {
@@ -118,6 +126,15 @@ export class FakeIntercom {
     }
   }
 
+  /** Gives the answers that the cockpit held to the requests to talk, in order. */
+  answerHeldTalks(): void {
+    for (const { connection, command } of this.#held.splice(0)) {
+      if (connection.open) {
+        this.#reply(connection, command);
+      }
+    }
+  }
+
   /** Closes each open connection from the cockpit's side, as when nebi-cockpit stops. */
   closeConnections(): void {
     for (const connection of this.#connections) {
@@ -145,6 +162,14 @@ export class FakeIntercom {
     if (!connection.open || !this.answersCommands) {
       return;
     }
+    if (command === 'talk on' && this.holdsAnswerToTalk) {
+      this.#held.push({ connection, command });
+      return;
+    }
+    this.#reply(connection, command);
+  }
+
+  #reply(connection: FakeConnection, command: string): void {
     if (command === 'start' && !this.robotConnected) {
       this.#send(connection, { type: 'error', message: 'Robot not connected' });
     } else if (command === 'start') {

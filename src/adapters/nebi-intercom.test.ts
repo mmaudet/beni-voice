@@ -152,6 +152,75 @@ describe("the robot's intercom session, which Beni's voice and the robot's micro
   });
 });
 
+describe('the take of a talk, which is how long the robot takes to hand over its speaker', () => {
+  it("is the time from the request to talk to the cockpit's report that Beni is talking", async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.holdsAnswerToTalk = true;
+    const takes: number[] = [];
+
+    const talked = intercom.talk([makeFrame()], (takeMs) => takes.push(takeMs));
+    await clock.advance(0);
+    const storyAtTheRequest = [...cockpit.story];
+    await clock.advance(120);
+    const takesBeforeTheReport = [...takes];
+    cockpit.answerHeldTalks();
+    await clock.advance(1_000);
+
+    expect(storyAtTheRequest).toEqual(['start', 'talk on']);
+    expect(takesBeforeTheReport).toEqual([]);
+    expect(takes).toEqual([120]);
+    expect(await talked).toEqual({ ok: true, completed: true });
+  });
+
+  it('is reported before the audio is sent, once for each talk', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.holdsAnswerToTalk = true;
+    const takes: number[] = [];
+
+    const first = intercom.talk([makeFrame()], (takeMs) => takes.push(takeMs));
+    await clock.advance(30);
+    const audioBeforeTheReport = cockpit.audio.length;
+    cockpit.answerHeldTalks();
+    await clock.advance(1_000);
+    const second = intercom.talk([makeFrame()], (takeMs) => takes.push(takeMs));
+    await clock.advance(50);
+    cockpit.answerHeldTalks();
+    await clock.advance(1_000);
+
+    expect(audioBeforeTheReport).toBe(0);
+    expect(takes).toEqual([30, 50]);
+    expect(await first).toEqual({ ok: true, completed: true });
+    expect(await second).toEqual({ ok: true, completed: true });
+  });
+
+  it('is not reported when the cockpit does not report that Beni is talking, as when another client talks', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.speakerHeldElsewhere = true;
+    const takes: number[] = [];
+
+    const talked = intercom.talk([makeFrame()], (takeMs) => takes.push(takeMs));
+    await clock.advance(1_000);
+
+    expect(await talked).toEqual({ ok: false, error: 'Another cockpit tab is talking' });
+    expect(takes).toEqual([]);
+  });
+
+  it('is not reported when the cockpit does not answer, which fails the talk after 5 s', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.holdsAnswerToTalk = true;
+    const takes: number[] = [];
+
+    const talked = intercom.talk([makeFrame()], (takeMs) => takes.push(takeMs));
+    await clock.advance(5_000);
+
+    expect(await talked).toEqual({
+      ok: false,
+      error: "nebi-cockpit's intercom did not answer within 5 s",
+    });
+    expect(takes).toEqual([]);
+  });
+});
+
 describe("the robot's intercom through nebi-cockpit at its HTTP address", () => {
   it.each([
     { cockpit: 'http://127.0.0.1:8000', intercom: 'ws://127.0.0.1:8000/ws/intercom' },

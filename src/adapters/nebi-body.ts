@@ -10,6 +10,7 @@ import type {
 } from '../conversation/ports.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 import { isRecord } from '../json.ts';
+import type { SpeechMeter } from '../measuring/meters.ts';
 import { makeLedGate, type BodyReading } from './led-gate.ts';
 import type { IntercomSession } from './nebi-intercom.ts';
 
@@ -99,6 +100,22 @@ const WHAT_TO_DO =
  * never calls a route that moves the robot, standing or sitting included.
  */
 export function makeNebiBody(options: NebiBodyOptions): RobotBody {
+  return makeNebiBodyWithMeter(options).body;
+}
+
+/** The robot's body, and what the command that measures reads of the speech that the body says. */
+export interface NebiBody {
+  readonly body: RobotBody;
+  /** The same speech as `body.say`, with the take of the robot's speaker read beside its outcome. */
+  readonly speech: SpeechMeter;
+}
+
+/**
+ * The robot's body as makeNebiBody makes it, with the second, narrower interface of its speech,
+ * which only the command that measures uses: the body says a text with the same code through both,
+ * and the meter adds the time that the robot took to hand over its speaker.
+ */
+export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
   const fetchAnswer = (
     path: string,
     request: CockpitRequest,
@@ -167,7 +184,21 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
       command('api/eyes/color', { r: 0, g: 0, b: 0, w: 0, hold_sec: null }),
     );
 
-  return {
+  /**
+   * Has the robot say the text: the voice chain renders it, and the intercom plays it. What the
+   * command that measures asks to be told of the take is told once the robot has handed over its
+   * speaker, and what the body says to the conversation is told none.
+   */
+  const say = async (text: string, onTake?: (takeMs: number) => void): Promise<BodySayResult> => {
+    const speech = await options.renderSpeech(text);
+    if (!speech.ok) {
+      return speech;
+    }
+    const audio = encodeIntercomFrames(speech.wav);
+    return audio.ok ? intercom.talk(audio.frames, onTake) : audio;
+  };
+
+  const body: RobotBody = {
     // A standing robot has its own eyes show that Beni waits, as a color held on them flickers
     // over the robot's own idle eye animation (ADR 0003).
     lightLeds: (color: LedColor) =>
@@ -179,14 +210,7 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
         : ledGate.change(color, () => showColor(color)),
     releaseLeds: () => ledGate.change('released', showOwnEyes),
     turnLedsOff,
-    say: async (text: string): Promise<BodySayResult> => {
-      const speech = await options.renderSpeech(text);
-      if (!speech.ok) {
-        return speech;
-      }
-      const audio = encodeIntercomFrames(speech.wav);
-      return audio.ok ? intercom.talk(audio.frames) : audio;
-    },
+    say: (text: string) => say(text),
     // The robot then plays what it holds in its buffer, about 0.1 to 0.3 s, and falls silent.
     cancelSpeech: () => {
       intercom.stopTalking();
@@ -214,6 +238,18 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     pauseOwnWakeUp: () => command('api/audio/voice_wakeup', { enabled: false }),
     resumeOwnWakeUp: () => command('api/audio/voice_wakeup', { enabled: true }),
   };
+
+  const speech: SpeechMeter = {
+    say: async (text) => {
+      let takeMs: number | null = null;
+      const said = await say(text, (take) => {
+        takeMs = take;
+      });
+      return { said, takeMs };
+    },
+  };
+
+  return { body, speech };
 }
 
 /**
