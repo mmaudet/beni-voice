@@ -32,13 +32,13 @@ import { startVoices } from './voices.ts';
 // once for each try, with the voice chain's audio that it renders before anything starts. The range
 // of the wake phrase, `range`, is run at the conditions that are named after it, as `range
 // 1m-seated 3m-standing`, one after the other, and listens through the robot's microphone only: it
-// refuses the Mac's before it starts anything. Numbers only: nothing that the microphone hears is
-// written or kept, and nothing is logged. What the
-// command holds beside is Beni's own cue, which `cue-echo` renders at the start: the `say` voice
-// writes it to a file in a private folder and deletes the file as soon as it has read it, and the
-// command keeps the audio in memory for the run and removes the folder as it ends. The figures go
-// to stdout; what is not a figure, such as what is measured, what a try waits for, and why a
-// measuring could not start, goes to stderr.
+// refuses the Mac's before it loads a detector or starts anything else. Numbers only: nothing that
+// the microphone hears is written or kept, and nothing is logged. What the command holds beside is
+// Beni's own cue, which `cue-echo` renders at the start: the `say` voice writes it to a file in a
+// private folder and deletes the file as soon as it has read it, and the command keeps the audio in
+// memory for the run and removes the folder as it ends. The figures go to stdout; what is not a
+// figure, such as what is measured, what a try waits for, and why a measuring could not start, goes
+// to stderr.
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 /** As beni-voice's, how long a microphone has to start. */
