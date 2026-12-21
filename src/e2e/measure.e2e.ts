@@ -159,7 +159,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
         expect(measure.stderr).toContain(STARTING_WORDS);
         expect(parseLogRecords(measure.stderr)).toEqual([]);
         // The robot's own wake-up is paused before the first line, and resumed after the last.
-        const wakeUp = cockpitProxy.requests.filter(({ route }) => route === WAKE_UP_ROUTE);
+        const wakeUp = findWakeUpRequests();
         expect(wakeUp.map(({ body }) => body)).toEqual([WAKE_UP_PAUSED, WAKE_UP_RESUMED]);
         const [paused, resumed] = wakeUp;
         const [firstLineAt, lastLineAt] = [measure.lineTimes[0], measure.lineTimes.at(-1)];
@@ -179,6 +179,39 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
       }
     },
   );
+
+  // `npm run --silent measure | head -n 2`: the reader goes away, and the next write to the pipe
+  // fails. The command must stop as it does at Ctrl-C, so that the robot's own wake-up is resumed.
+  for (const stream of ['stdout', 'stderr'] as const) {
+    it(
+      `resumes the robot's own wake-up, then ends, when what reads its ${stream} goes away`,
+      { timeout: STARTUP_LIMIT_MS + EXIT_LIMIT_MS },
+      async ({ skip }) => {
+        if (skipReason !== null) {
+          skip(skipReason);
+        }
+        cockpitProxy.requests.length = 0;
+        const measure = new MeasureProcess([], makeRobotSettings(cockpitProxy.url));
+        try {
+          if (stream === 'stdout') {
+            // The reader has what it asked for: two lines.
+            await measure.until(() => measure.lines.length >= 2, STARTUP_LIMIT_MS);
+          }
+          // On stderr, the first write is the notice of what is measured, which comes later.
+          measure.closeReading(stream);
+
+          expect(await measure.exited, `its output:\n${measure.stdout}${measure.stderr}`).toBe(0);
+          expect(findWakeUpRequests().map(({ body }) => body)).toEqual([
+            WAKE_UP_PAUSED,
+            WAKE_UP_RESUMED,
+          ]);
+        } finally {
+          // Only a command that did not end is still there to be interrupted.
+          measure.interrupt();
+        }
+      },
+    );
+  }
 
   it('refuses to start, with why, when nebi-cockpit is not there', async ({ skip }) => {
     if (skipReason !== null) {
@@ -223,6 +256,11 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
     }
   });
 });
+
+/** The requests that pause and resume the robot's own voice wake-up, in the order of the proxy. */
+function findWakeUpRequests(): RecordedRequest[] {
+  return cockpitProxy.requests.filter(({ route }) => route === WAKE_UP_ROUTE);
+}
 
 /** When the proxy had the request; the test fails when nebi-cockpit was not sent it. */
 function getReceivedAt(request: RecordedRequest | undefined): number {

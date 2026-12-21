@@ -62,6 +62,13 @@ async function main(args: readonly string[]): Promise<number> {
   for (const signal of STOP_SIGNALS) {
     process.once(signal, stop);
   }
+  // A reader that goes away, as `head` does once it has its lines, breaks the pipe, and the next
+  // write fails with an error that nothing else hears, which would end the command before the
+  // robot's own wake-up is resumed. It stops the measuring as a signal does. Each error is heard,
+  // not the first alone: the exit writes to the streams once more.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on('error', stop);
+  }
   const voice = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
   if (!voice.ok) {
     return refuse(`The voice detector could not start: ${voice.error}`);

@@ -100,6 +100,14 @@ export class MeasureProcess {
     this.#cli.kill('SIGINT');
   }
 
+  /**
+   * Closes the end of a pipe that the test reads, as the reader of a pipeline does when it goes
+   * away, such as `head -n 2` once it has its lines: what the command writes to it next fails.
+   */
+  closeReading(stream: 'stdout' | 'stderr'): void {
+    this.#cli[stream].destroy();
+  }
+
   /** Waits until isDone holds, at most limitMs, and fails at once if the command ends first. */
   async until(isDone: () => boolean, limitMs: number): Promise<void> {
     const deadline = Date.now() + limitMs;
