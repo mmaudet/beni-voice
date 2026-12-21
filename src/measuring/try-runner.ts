@@ -8,6 +8,7 @@ import {
   summarizeTries,
   type TryKey,
   type TryOutcome,
+  type TryWords,
 } from './tries.ts';
 
 // Runs a measurement in tries, whichever it is: the operator starts a try with Enter, and cuts the
@@ -32,7 +33,20 @@ export type TryStep =
 export interface Try {
   /** Hears the next frame, which comes once the step for the one before has. */
   hear(heard: Hearing): Promise<TryStep>;
+  /**
+   * The operator cuts the try: it stops what it started outside the audio, such as a cue that is
+   * being said. A try that started nothing of the kind has no use for it.
+   */
+  cut?(): void;
 }
+
+/**
+ * Has what happened outside the audio take its place among the frames: once the frames that
+ * came before it have all been heard, and before the next is, as a key of the operator does. What
+ * the output does, such as the end of a cue that was said, is told that way, so that the try knows
+ * how many frames it had heard when it happened.
+ */
+export type InOrder = (happen: () => void) => void;
 
 /** What a measurement gives the runner: the figures of a try, and the tries themselves. */
 export interface TriesMeasurement {
@@ -40,8 +54,18 @@ export interface TriesMeasurement {
   readonly name: string;
   /** The figures that a try gives, in the order of the figures of its outcome. */
   readonly figures: readonly FigureKind[];
+  /**
+   * What its tries that gave figures, and those that gave none, are called, as its lines say them:
+   * a try that woke Beni and one with no wake-up, a try with an echo and one with none.
+   */
+  readonly words: TryWords;
   /** What the operator does in a try, for the notice that opens the run, such as `say "Hé Beni"`. */
   readonly asks: string;
+  /**
+   * What the operator is told as the run begins, beside what the tries ask, such as why a figure
+   * is not given. None for a measurement that has nothing to add.
+   */
+  readonly notes: readonly string[];
   /**
    * Hears each frame of the run, in order, once the try under way has heard it, or alone when none
    * is: what the measurement follows in the room between its tries, such as the last wake-up.
@@ -49,9 +73,10 @@ export interface TriesMeasurement {
   observe(heard: Hearing): void;
   /**
    * Starts the try that the operator asked for, with the frames from the next one on. The try tells
-   * the operator, through `say`, what it waits for.
+   * the operator, through `say`, what it waits for, and is told, through `inOrder`, of what happens
+   * outside the audio in its place among the frames.
    */
-  start(say: (message: string) => void): Try;
+  start(say: (message: string) => void, inOrder: InOrder): Try;
 }
 
 /** What the session does after a key or a frame: goes on, ends, or fails. */
@@ -71,6 +96,8 @@ export interface TryRunnerOptions {
   readonly print: (line: string) => void;
   /** Tells the operator what is not a figure. */
   readonly say: (message: string) => void;
+  /** Places what happens outside the audio among the frames, where the session reads them. */
+  readonly inOrder: InOrder;
   /** Whether the session is over: what a try gives after it has is dropped, and printed nowhere. */
   readonly hasEnded: () => boolean;
 }
@@ -83,6 +110,7 @@ export class TryRunner {
   readonly #count: number;
   readonly #print: (line: string) => void;
   readonly #say: (message: string) => void;
+  readonly #inOrder: InOrder;
   readonly #hasEnded: () => boolean;
   /** How every try ended, in order: numbers only, nothing of what was heard. */
   readonly #outcomes: TryOutcome[] = [];
@@ -96,10 +124,12 @@ export class TryRunner {
     this.#count = count;
     this.#print = options.print;
     this.#say = options.say;
+    this.#inOrder = options.inOrder;
     this.#hasEnded = options.hasEnded;
     this.#listing = {
       label: { measurement: measurement.name, output, microphone, gainDb },
       figures: measurement.figures,
+      words: measurement.words,
       total: count,
     };
   }
@@ -145,15 +175,17 @@ export class TryRunner {
     const number = this.#number;
     this.#current = this.#measurement.start((message) => {
       this.#say(`Try ${String(number)} of ${String(this.#count)}: ${message}`);
-    });
+    }, this.#inOrder);
   }
 
   #cut(): void {
-    if (this.#current === null) {
+    const cutting = this.#current;
+    if (cutting === null) {
       this.#say('No try is under way: Enter starts one.');
       return;
     }
     this.#current = null;
+    cutting.cut?.();
     this.#record({ kind: 'cut' });
   }
 
@@ -170,7 +202,7 @@ export class TryRunner {
     return { kind: 'done' };
   }
 
-  /** The tries that count so far, those that woke Beni and those that did not: a cut try is neither. */
+  /** The tries that count so far, those that gave figures and those that did not: a cut try is neither. */
   #countMade(): number {
     return this.#outcomes.filter((outcome) => outcome.kind !== 'cut').length;
   }

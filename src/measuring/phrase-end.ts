@@ -1,9 +1,9 @@
-import { FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
+import { FRAME_MS } from '../audio/frames.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
 import type { VoiceMeter, VoiceMetering } from './meters.ts';
 import { SpeechEnd } from './speech-end.ts';
-import type { FigureKind } from './tries.ts';
+import type { FigureKind, TryWords } from './tries.ts';
 import type { Hearing, TriesMeasurement, Try, TryStep } from './try-runner.ts';
 
 /** What the operator says to wake Beni, in each of the session's languages. */
@@ -15,9 +15,6 @@ export const WAKE_PHRASES: Readonly<Record<SessionLanguage, string>> = {
 /** How long, once a try is open, the operator has to wake Beni before it is a try with no wake-up. */
 const WAKE_UP_WINDOW_MS = 5000;
 const WAKE_UP_WINDOW_FRAMES = computeFrameCount(WAKE_UP_WINDOW_MS);
-
-/** How long a frame is, which a figure counts the frames of: 32 ms. */
-const FRAME_MS = (FRAME_SAMPLES * 1000) / MICROPHONE_SAMPLE_RATE;
 
 const UNDER_WAY: TryStep = { kind: 'under-way' };
 
@@ -62,7 +59,9 @@ interface Tail {
 export class PhraseEnd implements TriesMeasurement {
   readonly name: string;
   readonly figures: readonly FigureKind[] = [{ name: 'tail', unit: 'ms', decimals: 0 }];
+  readonly words: TryWords = { counted: 'wake-ups', missed: 'no wake-up' };
   readonly asks: string;
+  readonly notes: readonly string[] = [];
   readonly #voice: VoiceMeter;
   readonly #phrase: string;
   readonly #silenceMs: number;
@@ -160,7 +159,7 @@ export class PhraseEnd implements TriesMeasurement {
     }
     phase.framesHeard += 1;
     return phase.framesHeard >= WAKE_UP_WINDOW_FRAMES
-      ? { kind: 'ended', outcome: { kind: 'no-wake-up' } }
+      ? { kind: 'ended', outcome: { kind: 'missed' } }
       : UNDER_WAY;
   }
 

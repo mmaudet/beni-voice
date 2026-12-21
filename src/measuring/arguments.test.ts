@@ -119,16 +119,18 @@ describe('the arguments of a measurement run in tries', () => {
   it('refuse a number of tries with no measurement to run in tries', () => {
     expect(parseMeasureArguments(['--tries', '3'])).toEqual({
       kind: 'invalid',
-      error: '--tries needs a measurement to run in tries: phrase-end.',
+      error: '--tries needs a measurement to run in tries: phrase-end, cue-echo.',
     });
   });
 
-  it.each(['5', 'range', 'Phrase-End'])(
+  it.each(['5', 'range', 'Phrase-End', 'cue'])(
     'refuse "%s", which is no measurement, and name those that there are',
     (name) => {
       expect(parseMeasureArguments([name])).toEqual({
         kind: 'invalid',
-        error: `The measuring command does not take "${name}": its measurements are phrase-end.`,
+        error:
+          `The measuring command does not take "${name}": ` +
+          'its measurements are phrase-end, cue-echo.',
       });
     },
   );
@@ -138,6 +140,32 @@ describe('the arguments of a measurement run in tries', () => {
       kind: 'invalid',
       error: 'Only one measurement runs at a time, and "phrase-end" is given twice.',
     });
+    expect(parseMeasureArguments(['phrase-end', 'cue-echo'])).toEqual({
+      kind: 'invalid',
+      error: 'Only one measurement runs at a time, not "phrase-end" and "cue-echo".',
+    });
+  });
+});
+
+describe('the arguments of the echo of the cue, which is run in tries as the end of the phrase is', () => {
+  it('ask for ten tries of it, with no trial gain, when that is all', () => {
+    expect(parseMeasureArguments(['cue-echo'])).toEqual({
+      kind: 'run',
+      gainDb: 0,
+      tries: { measurement: 'cue-echo', count: 10 },
+    });
+  });
+
+  it('take the number of tries and the trial gain as the other measurement does', () => {
+    expect(parseMeasureArguments(['--gain', '12', 'cue-echo', '--tries=4'])).toEqual({
+      kind: 'run',
+      gainDb: 12,
+      tries: { measurement: 'cue-echo', count: 4 },
+    });
+  });
+
+  it('give the usage', () => {
+    expect(parseMeasureArguments(['cue-echo', '--help'])).toEqual({ kind: 'help' });
   });
 });
 
@@ -149,6 +177,12 @@ describe('the usage of the measuring command', () => {
     expect(MEASURE_USAGE).toContain('phrase-end');
     expect(MEASURE_USAGE).toContain('whole number from 1 to 100');
     expect(MEASURE_USAGE).toContain('whole number of dB from 0 to 24');
+  });
+
+  it('says what each measurement measures, with the figures of the cue and the output that has them', () => {
+    expect(MEASURE_USAGE).toContain('how long the end of "Hé Beni" keeps sounding');
+    expect(MEASURE_USAGE).toContain("cue-echo: how long Beni's listening cue keeps coming back");
+    expect(MEASURE_USAGE).toContain('how long the robot takes to hand over its speaker');
   });
 
   it('says which key starts a try and which cuts it', () => {

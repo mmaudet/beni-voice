@@ -1,4 +1,4 @@
-import type { Clock, Logger } from './ports.ts';
+import type { BodySayResult, Clock, Logger, Playback } from './ports.ts';
 
 /**
  * How long the voice detector hears the frames that follow "Hé Beni" for speech, before Beni says
@@ -40,6 +40,22 @@ export function logListeningCue(logger: Logger, report: ListeningCueReport): voi
   } else {
     logger.info('listening_cue', { outcome: report.outcome });
   }
+}
+
+/** Why the cue was not said, as the log and the measurement of the cue tell it, when the robot cut it. */
+const ROBOT_VOICE_CUT = "the robot's voice was cut before its end";
+
+/**
+ * How the robot's saying of the cue went, from what its body answers to the request to say it. A
+ * body that answers that it has said it, but not all of it, has not said the cue: a newer speech, a
+ * cancel or the end of nebi-cockpit's intercom cut it, so no margin may count from its end. The
+ * conversation tells it so in its log, and so does the command that measures the cue.
+ */
+export function makeRobotCuePlayback(said: BodySayResult): Playback {
+  if (!said.ok) {
+    return said;
+  }
+  return said.completed ? { ok: true } : { ok: false, error: ROBOT_VOICE_CUT };
 }
 
 export interface CueSayingOptions {

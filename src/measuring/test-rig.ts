@@ -6,6 +6,7 @@ import type {
   Recorder,
   RecorderStart,
 } from '../conversation/ports.ts';
+import type { CueOutput, CueSaid } from './cue.ts';
 import type {
   VoiceFigures,
   VoiceMeter,
@@ -80,15 +81,98 @@ export class ScriptedOperator {
   }
 }
 
+/** In the sounds of the microphone, where the cue that was asked for begins to sound. */
+export interface CueSounding {
+  readonly sounding: true;
+}
+
+/** A cue that was asked for and is not said yet. */
+interface AskedCue {
+  readonly onSounding: () => void;
+  readonly resolve: (said: CueSaid) => void;
+  isSounding: boolean;
+}
+
+/**
+ * Beni's output, as the measurement of the cue says the cue through it. The cue is asked for, and
+ * begins to sound and is said where the audio says so, which a `CueSounding` and a `CueSaid` among
+ * the sounds of the microphone do: the oldest cue that was asked for and does not sound yet is
+ * then told that it sounds, and the oldest that is not said yet is said as the sound tells. A cue
+ * that is cut is silenced at once, which says it as not said to its end.
+ */
+export class ScriptedCue implements CueOutput {
+  noTakeBecause: string | null = null;
+  /** How many times the cue was asked for, and how many times it was cut. */
+  says = 0;
+  cuts = 0;
+  readonly #events: string[];
+  /** The cues that were asked for and are not said yet, oldest first. */
+  readonly #asked: AskedCue[] = [];
+  /** What the audio said of a cue that was not asked for yet, which the next one is said as. */
+  readonly #early: CueSaid[] = [];
+  /** How many times the audio said that a cue sounds before one was asked for. */
+  #earlySoundings = 0;
+
+  constructor(events: string[]) {
+    this.#events = events;
+  }
+
+  say(onSounding: () => void): Promise<CueSaid> {
+    this.says += 1;
+    this.#events.push('cue says');
+    const early = this.#early.shift();
+    if (early !== undefined) {
+      return Promise.resolve(early);
+    }
+    return new Promise((resolve) => {
+      const asked = { onSounding, resolve, isSounding: false };
+      this.#asked.push(asked);
+      if (this.#earlySoundings > 0) {
+        this.#earlySoundings -= 1;
+        asked.isSounding = true;
+        onSounding();
+      }
+    });
+  }
+
+  cut(): void {
+    this.cuts += 1;
+    this.#events.push('cue is cut');
+    this.#asked.shift()?.resolve({ ok: false, error: 'the cue was cut' });
+  }
+
+  /** The audio comes to where the oldest cue that was asked for begins to sound. */
+  begins(): void {
+    const unsounding = this.#asked.find(({ isSounding }) => !isSounding);
+    if (unsounding === undefined) {
+      this.#earlySoundings += 1;
+    } else {
+      unsounding.isSounding = true;
+      unsounding.onSounding();
+    }
+  }
+
+  /** The audio comes to the end of the oldest cue that was asked for, which is said as told. */
+  isSaid(said: CueSaid): void {
+    const asked = this.#asked.shift();
+    if (asked === undefined) {
+      this.#early.push(said);
+    } else {
+      asked.resolve(said);
+    }
+  }
+}
+
 /**
  * The microphone, whose audio is scripted. The first start is the probe's, which hears frames that
  * are not silence, as a microphone that works gives; each later start hands out the audio of the
  * test, as the microphone starts. Frames and the loss of the microphone can then be given by hand.
- * The audio may hold what the operator does, each key in its place among the frames.
+ * The audio may hold what the operator does, each key in its place among the frames, and what the
+ * output does, a cue that begins to sound and is said in its place among them.
  */
 export class ScriptedMicrophone implements Recorder {
   probe: readonly AudioFrame[] = [frameOf(100)];
-  audio: readonly (AudioFrame | TryKey)[] = [];
+  audio: readonly (AudioFrame | TryKey | CueSounding | CueSaid)[] = [];
   /**
    * Whether the audio comes one frame at a time, as a microphone's does, once the start is over,
    * and not all at once inside it, which a long audio would take the session past its limit with.
@@ -101,15 +185,17 @@ export class ScriptedMicrophone implements Recorder {
   starts = 0;
   readonly #events: string[];
   readonly #operator: ScriptedOperator;
+  readonly #cue: ScriptedCue;
   #isDiscarded = false;
   #listeners: {
     readonly onFrame: FrameListener;
     readonly onLost: LossListener | undefined;
   } | null = null;
 
-  constructor(events: string[], operator: ScriptedOperator) {
+  constructor(events: string[], operator: ScriptedOperator, cue: ScriptedCue) {
     this.#events = events;
     this.#operator = operator;
+    this.#cue = cue;
   }
 
   start(onFrame: FrameListener, onLost?: LossListener): Promise<RecorderStart> {
@@ -145,10 +231,17 @@ export class ScriptedMicrophone implements Recorder {
     });
   }
 
-  /** Gives the session a sound: a frame, as the microphone hands it, or a key, as it is pressed. */
-  #handOut(sound: AudioFrame | TryKey, onFrame: FrameListener): void {
+  /**
+   * Gives the session a sound: a frame, as the microphone hands it, a key, as it is pressed, or a
+   * cue, as it begins to sound or is said.
+   */
+  #handOut(sound: AudioFrame | TryKey | CueSounding | CueSaid, onFrame: FrameListener): void {
     if (typeof sound === 'string') {
       this.#operator.press(sound);
+    } else if ('ok' in sound) {
+      this.#cue.isSaid(sound);
+    } else if ('sounding' in sound) {
+      this.#cue.begins();
     } else {
       onFrame(sound);
     }
@@ -156,7 +249,7 @@ export class ScriptedMicrophone implements Recorder {
 
   /** Gives the sounds one in each turn of the event loop, so that the session reads each in turn. */
   async #handOutOneByOne(
-    sounds: readonly (AudioFrame | TryKey)[],
+    sounds: readonly (AudioFrame | TryKey | CueSounding | CueSaid)[],
     onFrame: FrameListener,
   ): Promise<void> {
     for (const sound of sounds) {
@@ -265,7 +358,8 @@ export class Rig {
   /** How many frames the wake word detector had read when each notice was said, one for each. */
   readonly framesAtNotices: number[] = [];
   readonly operator = new ScriptedOperator();
-  readonly microphone = new ScriptedMicrophone(this.events, this.operator);
+  readonly cue = new ScriptedCue(this.events);
+  readonly microphone = new ScriptedMicrophone(this.events, this.operator, this.cue);
   readonly voice = new ScriptedVoice();
   readonly wakeWord = new ScriptedWakeWord();
   readonly stop = new AbortController();
@@ -309,6 +403,7 @@ export class Rig {
         recorder: this.microphone,
         voice: this.voice,
         wakeWord: this.wakeWord,
+        cue: this.cue,
         keys: (onKey, signal) => this.operator.read(onKey, signal),
         robot:
           this.#output === 'robot'

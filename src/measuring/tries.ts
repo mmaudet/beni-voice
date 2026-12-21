@@ -30,19 +30,33 @@ export interface FigureKind {
 }
 
 /**
- * How a try ended: with its figures, in the order of the measurement's, with no wake-up, which
- * counts as a try that the measurement missed, or cut by the operator, which counts as none.
+ * How a try ended: with its figures, in the order of the measurement's, missed, which counts as a
+ * try that gave no figure, such as one with no wake-up, or cut by the operator, which counts as
+ * none.
  */
 export type TryOutcome =
   | { readonly kind: 'measured'; readonly figures: readonly number[] }
-  | { readonly kind: 'no-wake-up' }
+  | { readonly kind: 'missed' }
   | { readonly kind: 'cut' };
+
+/**
+ * What a measurement calls its tries that gave figures and those that gave none, which its lines
+ * say: a measurement of the wake-up counts wake-ups, and one of an echo counts echoes.
+ */
+export interface TryWords {
+  /** What the summary counts the tries that gave figures as, in the plural: `wake-ups`. */
+  readonly counted: string;
+  /** What the line of a try that gave none says: `no wake-up`. */
+  readonly missed: string;
+}
 
 /** What the lines of one run have in common. */
 export interface Listing {
   readonly label: Label;
   /** The figures that a try gives. */
   readonly figures: readonly FigureKind[];
+  /** What the tries that gave figures, and those that gave none, are called. */
+  readonly words: TryWords;
   /** How many tries the run is for, which the number of a try is written to the width of. */
   readonly total: number;
 }
@@ -51,8 +65,8 @@ export interface Listing {
 export interface Summary {
   /** The tries that were made: those that were cut are not among them. */
   readonly tries: number;
-  /** The tries that woke Beni, which gave figures. */
-  readonly wakeUps: number;
+  /** The tries that gave figures, such as those that woke Beni. */
+  readonly withFigures: number;
   /** The median and the maximum of each kind of figure, in the order of the kinds: null for none. */
   readonly figures: readonly { readonly median: number | null; readonly maximum: number | null }[];
 }
@@ -75,8 +89,8 @@ export function formatTry(listing: Listing, number: number, outcome: TryOutcome)
   switch (outcome.kind) {
     case 'measured':
       return prefix + formatFigures(listing.figures, outcome.figures);
-    case 'no-wake-up':
-      return `${prefix}no wake-up`;
+    case 'missed':
+      return `${prefix}${listing.words.missed}`;
     case 'cut':
       return `${prefix}cut`;
   }
@@ -102,22 +116,23 @@ function describeCount(count: number, noun: string): string {
 }
 
 /**
- * Sums up the tries: those that woke Beni, out of those that were made, and the median and the
- * maximum of each kind of figure over the tries that woke. A cut try is listed, and is none of them.
+ * Sums up the tries: those that gave figures, out of those that were made, and the median and the
+ * maximum of each kind of figure over the tries that gave them. A cut try is listed, and is none of
+ * them.
  */
 export function summarizeTries(
   kinds: readonly FigureKind[],
   outcomes: readonly TryOutcome[],
 ): Summary {
   const made = outcomes.filter((outcome) => outcome.kind !== 'cut');
-  const measured = made.flatMap((outcome) =>
+  const figuresByTry = made.flatMap((outcome) =>
     outcome.kind === 'measured' ? [outcome.figures] : [],
   );
   return {
     tries: made.length,
-    wakeUps: measured.length,
+    withFigures: figuresByTry.length,
     figures: kinds.map((_, index) => {
-      const figures = measured.flatMap((tryFigures) => {
+      const figures = figuresByTry.flatMap((tryFigures) => {
         const figure = tryFigures[index];
         return figure === undefined ? [] : [figure];
       });
@@ -126,7 +141,10 @@ export function summarizeTries(
   };
 }
 
-/** The line that sums a run up: the label, the wake-ups out of the tries, and each figure's median and maximum. */
+/**
+ * The line that sums a run up: the label, the tries that gave figures out of the tries, in the
+ * words of the measurement, and each figure's median and maximum.
+ */
 export function formatSummary(listing: Listing, summary: Summary): string {
   const figures = listing.figures.map((kind, index) => {
     const { median: middle, maximum: largest } = summary.figures[index] ?? {
@@ -139,8 +157,8 @@ export function formatSummary(listing: Listing, summary: Summary): string {
     );
   });
   return (
-    `${formatLabel(listing.label)}  wake-ups ${String(summary.wakeUps)} of ${String(summary.tries)}` +
-    `  ${figures.join('  ')}`
+    `${formatLabel(listing.label)}  ${listing.words.counted} ${String(summary.withFigures)} ` +
+    `of ${String(summary.tries)}  ${figures.join('  ')}`
   );
 }
 

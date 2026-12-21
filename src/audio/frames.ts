@@ -6,6 +6,9 @@ export const MICROPHONE_SAMPLE_RATE = 16_000;
 /** How many samples a frame holds: 32 ms of audio, the size that Silero VAD reads. */
 export const FRAME_SAMPLES = 512;
 
+/** How long a frame is, in ms, which what counts the frames of the audio tells time by: 32 ms. */
+export const FRAME_MS = (FRAME_SAMPLES * 1000) / MICROPHONE_SAMPLE_RATE;
+
 const BYTES_PER_SAMPLE = 2;
 const FRAME_BYTES = FRAME_SAMPLES * BYTES_PER_SAMPLE;
 
