@@ -84,7 +84,7 @@ export function parseMeasureArguments(args: readonly string[]): MeasureArguments
   if (!gain.ok) {
     return invalid(gain.error);
   }
-  const tries = readTries(values.get(TRIES_FLAG), measurements);
+  const tries = readTriesRequest(values.get(TRIES_FLAG), measurements);
   return tries.ok ? { kind: 'run', gainDb: gain.value, tries: tries.value } : invalid(tries.error);
 }
 
@@ -111,7 +111,7 @@ function readGain(text: string | undefined): Parsed<number> {
 }
 
 /** The measurement and the number of tries that the arguments name; null for no measurement. */
-function readTries(
+function readTriesRequest(
   triesText: string | undefined,
   measurements: readonly string[],
 ): Parsed<TriesRequest | null> {
