@@ -171,7 +171,7 @@ export async function runMeasuringSession(
  * What the session does with what it hears, whichever it measures: the half-second lines, or the
  * tries. It is told of each frame once the trial gain is applied, and of each key.
  */
-interface Reading {
+interface MeasuringMode {
   /** What the operator is told as the measuring begins. */
   readonly description: string;
   /** Hears the next frame, and says how the session goes on, which a failure of a detector ends. */
@@ -224,17 +224,17 @@ async function listenAndPrint(
    * Nobody waits for it, so a detector that hangs holds up nothing: the end does not wait for the
    * reading in flight, and what the reading gives after the end is dropped.
    */
-  const readAll = async (reading: Reading): Promise<void> => {
+  const readAll = async (mode: MeasuringMode): Promise<void> => {
     for (;;) {
       const sound = await heard.next();
       if (sound === null || hasEnded()) {
         return;
       }
       if (typeof sound === 'string') {
-        reading.press?.(sound);
+        mode.press?.(sound);
         continue;
       }
-      const step = await reading.hear(applyGain(sound, gainDb));
+      const step = await mode.hear(applyGain(sound, gainDb));
       if (hasEnded()) {
         return;
       }
@@ -277,12 +277,12 @@ async function listenAndPrint(
         stop();
       }
       if (!hasEnded()) {
-        const reading =
+        const mode =
           options.tries === undefined
-            ? readLines(ports, options, hasEnded)
-            : readTries(ports, options, options.tries, hasEnded);
-        say(reading.description);
-        readAll(reading).catch((error: unknown) => {
+            ? makeLinesMode(ports, options, hasEnded)
+            : makeTriesMode(ports, options, options.tries, hasEnded);
+        say(mode.description);
+        readAll(mode).catch((error: unknown) => {
           fail(describeError(error));
         });
       }
@@ -296,12 +296,15 @@ async function listenAndPrint(
   }
 }
 
-/** Reads each frame by both detectors, and prints a line of figures for each half second. */
-function readLines(
+/**
+ * Makes the mode that reads each frame by both detectors, and prints a line of figures for each
+ * half second.
+ */
+function makeLinesMode(
   { voice, wakeWord, print }: MeasuringPorts,
   options: MeasuringOptions,
   hasEnded: () => boolean,
-): Reading {
+): MeasuringMode {
   const voiceMetering = voice.start();
   const wakeWordMetering = wakeWord.start();
   const halfSeconds = new HalfSeconds();
@@ -333,15 +336,15 @@ function readLines(
 }
 
 /**
- * Reads the wake word detector's figures for each frame, in one stretch for the whole run, and
- * hands them with the frame to the runner of the tries, which the keys drive.
+ * Makes the mode that reads the wake word detector's figures for each frame, in one stretch for
+ * the whole run, and hands them with the frame to the runner of the tries, which the keys drive.
  */
-function readTries(
+function makeTriesMode(
   { voice, wakeWord, print, say }: MeasuringPorts,
   options: MeasuringOptions,
   tries: TriesOptions,
   hasEnded: () => boolean,
-): Reading {
+): MeasuringMode {
   const measurement = makeMeasurement(tries.measurement, {
     voice,
     wakeWord,
