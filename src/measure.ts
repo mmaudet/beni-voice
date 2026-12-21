@@ -11,6 +11,7 @@ import { makeRobotRecorder } from './adapters/robot-recorder.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
+import { readTryKeys } from './adapters/terminal-keys.ts';
 import { fetchConfig, listensThroughTheRobot, type OutputSettings } from './config.ts';
 import type { Logger, Recorder } from './conversation/ports.ts';
 import { MEASURE_USAGE, parseMeasureArguments } from './measuring/arguments.ts';
@@ -92,6 +93,7 @@ async function main(args: readonly string[]): Promise<number> {
         say: (message) => {
           process.stderr.write(`${message}\n`);
         },
+        keys: (onKey, signal) => readTryKeys({ input: process.stdin, onKey, signal }),
       },
       {
         microphone: listensThroughTheRobot(output) ? 'robot' : 'mac',
