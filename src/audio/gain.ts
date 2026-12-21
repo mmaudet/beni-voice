@@ -1,6 +1,6 @@
 import type { AudioFrame } from './frames.ts';
 
-/** The largest gain that a trial or a setting may ask for, in whole dB. */
+/** The largest gain that a trial may ask for, in whole dB. */
 export const MAX_GAIN_DB = 24;
 
 /** The range of a signed 16-bit sample, which a gain clamps the samples to. */
@@ -18,7 +18,8 @@ export function isGainDb(value: number): boolean {
  * range if it falls outside it. That clamp is all there is: no limiter, no compression, no
  * automatic control. At 0 dB it gives the frame back as it is. It never changes the frame that it
  * is given, which everything that reads the audio shares, and throws a RangeError for any other
- * gain, which only a bug in the caller can give, as the options and the settings check theirs.
+ * gain, which only a bug in the caller can give, as the command's arguments and the session's
+ * options check theirs.
  */
 export function applyGain(frame: AudioFrame, gainDb: number): AudioFrame {
   if (!isGainDb(gainDb)) {

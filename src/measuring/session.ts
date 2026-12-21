@@ -68,8 +68,9 @@ const BEHIND_LIMIT_FRAMES = Math.ceil(
  *
  * With the robot's output, the robot's own voice wake-up is paused before the first line and
  * resumed on every way out: a stop, an interrupt, a failure, a refusal. The session refuses to
- * start, with why, when the microphone is not ready, or the wake-up cannot be paused, as the
- * robot's own assistant would answer to "Hé Beni" too.
+ * start, with why, when the microphone is not ready, or the wake-up cannot be paused: the robot's
+ * own assistant may answer to "Hé Beni" too, as next to the real robot, on 2026-12-20, it changed
+ * its posture by itself once with the wake-up on (#159, see robot-wake-up.ts).
  */
 export async function runMeasuringSession(
   ports: MeasuringPorts,
@@ -168,8 +169,8 @@ async function listenAndPrint(
    * and what the reading gives after the end is dropped.
    */
   const readAndPrint = async (): Promise<void> => {
-    const voiceReading = voice.start();
-    const wakeWordReading = wakeWord.start();
+    const voiceMetering = voice.start();
+    const wakeWordMetering = wakeWord.start();
     const halfSeconds = new HalfSeconds();
     for (;;) {
       const frame = await frames.next();
@@ -177,7 +178,7 @@ async function listenAndPrint(
         return;
       }
       const heard = applyGain(frame, gainDb);
-      const voiceFigures = await voiceReading.read(heard);
+      const voiceFigures = await voiceMetering.read(heard);
       if (hasEnded()) {
         return;
       }
@@ -185,7 +186,7 @@ async function listenAndPrint(
         fail(voiceFigures.error);
         return;
       }
-      const wakeWordFigures = await wakeWordReading.read(heard);
+      const wakeWordFigures = await wakeWordMetering.read(heard);
       if (hasEnded()) {
         return;
       }

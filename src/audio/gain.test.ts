@@ -62,7 +62,7 @@ describe('the gain on the microphone frames', () => {
   );
 });
 
-describe('the gains that a setting or an option may ask for', () => {
+describe('the gains that a trial may ask for', () => {
   it.each([0, 1, 12, 24])('accepts %s dB, a whole number from 0 to 24', (gainDb) => {
     expect(isGainDb(gainDb)).toBe(true);
   });

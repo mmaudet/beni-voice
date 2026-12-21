@@ -410,7 +410,7 @@ describe('the detectors', () => {
   });
 });
 
-describe('the robot own wake-up, while it measures', () => {
+describe("the robot's own wake-up, while it measures", () => {
   it('is paused before the first line and resumed after the last, when it is stopped', async () => {
     const rig = new Rig();
     rig.microphone.audio = framesOf(1000, 32);
