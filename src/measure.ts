@@ -17,6 +17,7 @@ import { type Config, fetchConfig, listensThroughTheRobot, type OutputSettings }
 import type { Logger, Recorder } from './conversation/ports.ts';
 import { MEASURE_USAGE, parseMeasureArguments } from './measuring/arguments.ts';
 import { makeMacCueOutput, makeRobotCueOutput } from './measuring/cue.ts';
+import { findMicrophoneRefusal } from './measuring/measurements.ts';
 import { type CueRendering, renderListeningCue, type RenderedCue } from './measuring/render-cue.ts';
 import { type MeasuringPorts, runMeasuringSession } from './measuring/session.ts';
 import { startVoices } from './voices.ts';
@@ -69,6 +70,15 @@ async function main(args: readonly string[]): Promise<number> {
     return 1;
   }
   const { output } = loaded.config;
+  const microphone = listensThroughTheRobot(output) ? 'robot' : 'mac';
+  // A measurement that this microphone cannot measure is refused before anything starts: no
+  // detector is loaded, nothing is rendered, and nothing connects. The session refuses it too, for
+  // whoever else runs a session.
+  const refusal =
+    parsed.tries === null ? null : findMicrophoneRefusal(parsed.tries.measurement, microphone);
+  if (refusal !== null) {
+    return refuse(refusal);
+  }
   // Ctrl-C, or a signal that stops, is heard from the start, and each is heard once, so that a
   // second Ctrl-C ends a stop that hangs. During the startup it stops the measuring before it begins.
   const stopping = new AbortController();
@@ -125,7 +135,7 @@ async function main(args: readonly string[]): Promise<number> {
         keys: (onKey, signal) => readTryKeys({ input: process.stdin, onKey, signal }),
       },
       {
-        microphone: listensThroughTheRobot(output) ? 'robot' : 'mac',
+        microphone,
         gainDb: parsed.gainDb,
         signal: stopping.signal,
         ...(parsed.tries === null
