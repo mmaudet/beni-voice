@@ -932,19 +932,25 @@ describe('the keys, the pause of the robot and the detectors, in the range', () 
     expect(rig.events.at(-1)).toBe('resume');
   });
 
-  it('hand the wake word detector a score for each frame, which the highest of a try is read from', async () => {
+  it("hand the wake word detector a score for each frame, and read the highest of a try, which is not the wake frame's", async () => {
     const script = new Script().try(PHRASE + '.'.repeat(12) + 'sss' + QUESTION_SILENCE, {
       wake: 0.62,
     });
     const rig = new Rig();
     script.play(rig);
-    // A score of 0.55 before the wake-up, which wakes nobody, and 0.62 at it: the highest is 0.62.
-    rig.wakeWord.scores = rig.wakeWord.scores.map((score, index) =>
-      index === ROOM_SILENCE_FRAMES + 3 ? 0.4 : score,
-    );
+    // The wake frame, the last of the phrase, scores 0.62. A frame before it scores 0.40, which
+    // wakes nobody, and the frame after it 0.90, which is higher than the wake frame's: the highest
+    // score of the try is that 0.90, from the frames that come after the wake-up as well.
+    const wakeFrame = ROOM_SILENCE_FRAMES + PHRASE.length - 1;
+    rig.wakeWord.scores = rig.wakeWord.scores.map((score, index) => {
+      if (index === wakeFrame - 3) {
+        return 0.4;
+      }
+      return index === wakeFrame + 1 ? 0.9 : score;
+    });
 
     await rig.run({ tries: { measurement: 'range', conditions: [ONE_METER_SEATED], count: 1 } });
 
-    expect(rig.lines[0]).toContain('  wake 0.62  ');
+    expect(rig.lines[0]).toContain('  wake 0.90  ');
   });
 });
