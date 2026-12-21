@@ -11,17 +11,21 @@ import { makeRobotRecorder } from './adapters/robot-recorder.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
+import { readTryKeys } from './adapters/terminal-keys.ts';
 import { fetchConfig, listensThroughTheRobot, type OutputSettings } from './config.ts';
 import type { Logger, Recorder } from './conversation/ports.ts';
 import { MEASURE_USAGE, parseMeasureArguments } from './measuring/arguments.ts';
 import { type MeasuringPorts, runMeasuringSession } from './measuring/session.ts';
 
 // `npm run measure` prints what Beni's ears hear, as numbers, every half second, through the
-// microphone that Beni's service uses, until Ctrl-C. It reads the same settings (the config file
-// and BENI_OUTPUT, BENI_INPUT and BENI_COCKPIT_URL), and with the robot's output it pauses the
-// robot's own voice wake-up as beni-voice does, and resumes it as it ends. Numbers only: no file is
-// written, nothing is logged, and no audio is kept. The figures go to stdout; what is not a figure,
-// such as what is measured and why a measuring could not start, goes to stderr.
+// microphone that Beni's service uses, until Ctrl-C. With the name of a measurement, as
+// `npm run measure -- phrase-end`, it runs that measurement in tries instead: Enter starts a try,
+// Space cuts it, and a line of figures comes as each try ends, then a summary. It reads the same
+// settings (the config file and BENI_OUTPUT, BENI_INPUT and BENI_COCKPIT_URL), and with the
+// robot's output it pauses the robot's own voice wake-up as beni-voice does, and resumes it as it
+// ends. Numbers only: no file is written, nothing is logged, and no audio is kept. The figures go
+// to stdout; what is not a figure, such as what is measured, what a try waits for, and why a
+// measuring could not start, goes to stderr.
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 /** As beni-voice's, how long a microphone has to start. */
@@ -92,11 +96,22 @@ async function main(args: readonly string[]): Promise<number> {
         say: (message) => {
           process.stderr.write(`${message}\n`);
         },
+        keys: (onKey, signal) => readTryKeys({ input: process.stdin, onKey, signal }),
       },
       {
         microphone: listensThroughTheRobot(output) ? 'robot' : 'mac',
         gainDb: parsed.gainDb,
         signal: stopping.signal,
+        ...(parsed.tries === null
+          ? {}
+          : {
+              tries: {
+                ...parsed.tries,
+                output: output.kind,
+                language: loaded.config.language,
+                questionSilenceMs: loaded.config.question.silenceMs,
+              },
+            }),
       },
     );
     return result.ok ? 0 : refuse(result.error);

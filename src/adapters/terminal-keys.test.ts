@@ -2,7 +2,8 @@ import { PassThrough } from 'node:stream';
 
 import { describe, expect, it } from 'vitest';
 
-import { type Key, type KeyInput, readKeys } from './terminal-keys.ts';
+import type { TryKey } from '../measuring/tries.ts';
+import { type Key, type KeyInput, readKeys, readTryKeys } from './terminal-keys.ts';
 
 /** A terminal's input: in raw mode, it hands over each key as pressed, and shows none. */
 class FakeTerminal extends PassThrough {
@@ -210,6 +211,94 @@ describe('the key reader on a terminal', () => {
 
     await expect(reading).rejects.toThrow('the handler broke');
     expect(terminal.rawModes).toEqual([true, false]);
+  });
+});
+
+describe('the key reader of the tries, on a terminal', () => {
+  /** Starts reading the tries' keys, and gathers the keys that the reader reports. */
+  function startReadingTries(
+    input: KeyInput,
+    signal: AbortSignal = new AbortController().signal,
+  ): { readonly keys: TryKey[]; readonly reading: Promise<void> } {
+    const keys: TryKey[] = [];
+    const reading = readTryKeys({
+      input,
+      signal,
+      onKey: (key) => {
+        keys.push(key);
+      },
+    });
+    return { keys, reading };
+  }
+
+  it('reports Enter and Space, in the order that they were pressed', async () => {
+    const terminal = new FakeTerminal();
+    const { keys, reading } = startReadingTries(terminal);
+
+    terminal.write('\r');
+    terminal.write(' ');
+    terminal.write('\r');
+    terminal.write('\x03');
+    await reading;
+
+    expect(keys).toEqual(['enter', 'space', 'enter']);
+  });
+
+  it('ignores M, which mutes in the conversation, and any other key', async () => {
+    const terminal = new FakeTerminal();
+    const { keys, reading } = startReadingTries(terminal);
+
+    for (const key of ['m', 'M', 'x', '\x1b[A']) {
+      terminal.write(key);
+    }
+    terminal.write(' ');
+    terminal.write('\x03');
+    await reading;
+
+    expect(keys).toEqual(['space']);
+  });
+
+  it('ends on Ctrl-C, as the conversation does, and gives the terminal back', async () => {
+    const terminal = new FakeTerminal();
+    const { keys, reading } = startReadingTries(terminal);
+
+    terminal.write('\x03 ');
+    await reading;
+
+    expect(keys).toEqual([]);
+    expect(terminal.rawModes).toEqual([true, false]);
+  });
+
+  it('ends when the signal aborts, which the session does as it ends, and gives the terminal back', async () => {
+    const terminal = new FakeTerminal();
+    const ending = new AbortController();
+    const { reading } = startReadingTries(terminal, ending.signal);
+
+    ending.abort();
+    await reading;
+
+    expect(terminal.rawModes).toEqual([true, false]);
+  });
+});
+
+describe('the key reader of the tries, on an input that is not a terminal', () => {
+  it('reports Enter for each line, as the end-to-end tests start their tries', async () => {
+    const pipe = new PassThrough();
+    const keys: TryKey[] = [];
+    const reading = readTryKeys({
+      input: pipe,
+      signal: new AbortController().signal,
+      onKey: (key) => {
+        keys.push(key);
+      },
+    });
+
+    pipe.write('\n');
+    pipe.write('\n');
+    pipe.end();
+    await reading;
+
+    expect(keys).toEqual(['enter', 'enter']);
   });
 });
 

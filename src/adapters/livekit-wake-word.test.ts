@@ -321,6 +321,32 @@ describeOrSkip('the wake word detector, on phrases said by say', () => {
       expect(afterIt.some((figure) => figure.score >= 0.5 && !figure.woke)).toBe(true);
     });
 
+    it('says the debounce that its verdicts go by: it wakes again no sooner, and soon after', async () => {
+      const phrase = getSpoken(spoken, 'Hé Beni');
+      // The phrase said again after a pause that grows, until the detector wakes twice: that is the
+      // least time between two wake-ups, which the debounce is.
+      let frames = Number.NaN;
+      for (let pause = 0; pause <= 60 && Number.isNaN(frames); pause += 4) {
+        const figures = await readAll(meter.start(), [
+          ...silence(SECOND_FRAMES),
+          ...phrase,
+          ...silence(pause),
+          ...phrase,
+          ...silence(SECOND_FRAMES),
+        ]);
+        const [first, second, ...others] = findWakeUpsIn(figures);
+        if (first !== undefined && second !== undefined && others.length === 0) {
+          frames = second - first;
+        }
+      }
+
+      const debounceFrames = Math.ceil(
+        (meter.debounceMs * MICROPHONE_SAMPLE_RATE) / (FRAME_SAMPLES * 1000),
+      );
+      expect(frames).toBeGreaterThanOrEqual(debounceFrames);
+      expect(frames).toBeLessThanOrEqual(debounceFrames + 8);
+    });
+
     it('refuses the frames of a metering that another one has replaced, as it does a detection', async () => {
       const first = meter.start();
       meter.start();

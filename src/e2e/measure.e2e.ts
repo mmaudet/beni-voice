@@ -6,8 +6,14 @@ import { makeSayVoice } from '../adapters/say-voice.ts';
 import { findWakeWordSkipReason } from '../adapters/test-speech.ts';
 import { encodeIntercomFrames } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
+import type { VoiceProvider } from '../conversation/ports.ts';
 import { type Cockpit, startCockpit, talkOnTheIntercom } from './cockpit.ts';
-import { MeasureProcess, parseMeasuredLine } from './measure-command.ts';
+import {
+  MeasureProcess,
+  parseMeasuredLine,
+  parseSummaryLine,
+  parseTryLine,
+} from './measure-command.ts';
 import {
   type RecordedRequest,
   type RecordingProxy,
@@ -29,9 +35,16 @@ import {
 // 360 ms later and softer, as the robot's echo would be. A recording proxy sits between the command
 // and nebi-cockpit, to see when the command pauses the robot's own voice wake-up and resumes it,
 // which the simulator keeps to itself. Nothing is written but the voice's WAV of say, in a folder
-// of the test's.
+// of the test's. The measurement in tries is driven as a person drives it: a line on its input is
+// the Enter that starts a try, and the phrase is said on the intercom once it says that it is open.
 
 const WAKE_PHRASE = 'Hé Beni';
+
+/** How many tries the measurement is run in. */
+const TRIES = 3;
+
+/** The most that a figure of the end of "Hé Beni" may be for the simulator's echo of the phrase. */
+const MOST_TAIL_MS = 2_000;
 
 /** How long the command may take to start: it loads two models and listens to the microphone. */
 const STARTUP_LIMIT_MS = 60_000;
@@ -48,9 +61,19 @@ const HEARD_LIMIT_MS = 30_000;
 /** How long the command may take to end once interrupted. */
 const EXIT_LIMIT_MS = 10_000;
 
+/** How long a try may take to say that it is open: it waits 2 s at most for the debounce. */
+const TRY_OPENS_LIMIT_MS = 10_000;
+
 /** What the test may take, which is the sum of its waits: none outlasts the test. */
 const TEST_LIMIT_MS =
   RENDER_LIMIT_MS + STARTUP_LIMIT_MS + TALK_LIMIT_MS + HEARD_LIMIT_MS + EXIT_LIMIT_MS;
+
+/** What the test of the tries may take: the waits of each try, one after the other. */
+const TRIES_TEST_LIMIT_MS =
+  RENDER_LIMIT_MS +
+  STARTUP_LIMIT_MS +
+  TRIES * (TRY_OPENS_LIMIT_MS + TALK_LIMIT_MS + HEARD_LIMIT_MS) +
+  EXIT_LIMIT_MS;
 
 /** What the command says to the person who runs it, which holds no figure. */
 const STARTING_WORDS =
@@ -112,16 +135,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
       if (skipReason !== null) {
         skip(skipReason);
       }
-      const sayDir = makeTestTempDir();
-      // The folder that the command makes its temporary files in, which it must leave empty but for
-      // the file that ONNX Runtime keeps for its sessions.
-      const commandTempDir = makeTestTempDir();
-      try {
-        const say = makeSayVoice({
-          voices: config.voices.say,
-          tempDir: sayDir,
-          signal: AbortSignal.timeout(RENDER_LIMIT_MS),
-        });
+      await inTemporaryFolders(async ({ say, commandTempDir }) => {
         const speech = encodeIntercomFrames(
           joinWavs([
             makeSilentWav(1_000),
@@ -132,11 +146,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
         if (!speech.ok) {
           throw new Error(speech.error);
         }
-        cockpitProxy.requests.length = 0;
-        const measure = new MeasureProcess([], {
-          ...makeRobotSettings(cockpitProxy.url),
-          TMPDIR: commandTempDir,
-        });
+        const measure = startTheCommand([], commandTempDir);
 
         await measure.until(() => measure.lines.length >= 1, STARTUP_LIMIT_MS);
         await talkOnTheIntercom(cockpit.url, speech.frames);
@@ -159,25 +169,110 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
         // What is not a figure is for the person, on stderr, and no line of it is a log line.
         expect(measure.stderr).toContain(STARTING_WORDS);
         expect(parseLogRecords(measure.stderr)).toEqual([]);
-        // The robot's own wake-up is paused before the first line, and resumed after the last.
-        const wakeUp = findWakeUpRequests();
-        expect(wakeUp.map(({ body }) => body)).toEqual([WAKE_UP_PAUSED, WAKE_UP_RESUMED]);
-        const [paused, resumed] = wakeUp;
-        const [firstLineAt, lastLineAt] = [measure.lineTimes[0], measure.lineTimes.at(-1)];
-        expect(getReceivedAt(paused), 'when the wake-up was paused').toBeLessThan(
-          getTime(firstLineAt),
-        );
-        expect(getReceivedAt(resumed), 'when the wake-up was resumed').toBeGreaterThan(
-          getTime(lastLineAt),
-        );
-        // Nothing is kept: no file, as no audio is, but the one that ONNX Runtime has for its sessions.
-        expect(
-          readdirSync(commandTempDir).filter((name) => name !== ONNX_RUNTIME_SESSION_FILE),
-        ).toEqual([]);
-      } finally {
-        rmSync(sayDir, { recursive: true, force: true });
-        rmSync(commandTempDir, { recursive: true, force: true });
+        expectTheWakeUpPausedAroundTheLines(measure);
+        expectNothingKept(commandTempDir);
+      });
+    },
+  );
+
+  it(
+    'measures how long the end of "Hé Beni" keeps sounding in three tries that Enter starts, and ' +
+      "sums them up, between the pause of the robot's own wake-up and its resume",
+    { timeout: TRIES_TEST_LIMIT_MS },
+    async ({ skip }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
       }
+      await inTemporaryFolders(async ({ say, commandTempDir }) => {
+        // What each try says, as soon as it is open: the phrase, and the silence in which the try
+        // ends. The figure is where the speech ends after the wake-up, so the last two go on with a
+        // word after a pause that is shorter than the silence that ends a question, which the voice
+        // detector hears as the end of the phrase going on: without it, the figures would be about
+        // 0, which a voice detector that hears nothing gives too.
+        // A figure stays under MOST_TAIL_MS even when the simulator's chirp comes in its tail. The
+        // chirp is a loud sound of 200 ms every 3 s (see robot-ear.e2e.ts), which the voice detector
+        // may hear as speech, and one that comes in the 0.8 s of silence that ends the tail starts
+        // those 0.8 s again. The largest figure that the words give is about 0.7 s: the longest
+        // pause, 0.3 s, and the word, 0.4 s. A chirp adds 0.8 s and its own 0.2 s to it at most, so
+        // no figure goes past 1.7 s, under the 2 s of MOST_TAIL_MS. A longer pause would leave less.
+        const phrase = await fetchSaidQuestion(say, WAKE_PHRASE, 'fr');
+        const word = await fetchSaidQuestion(say, 'oui', 'fr');
+        const saidInTurn = [
+          [phrase, makeSilentWav(1_500)],
+          [phrase, makeSilentWav(200), word, makeSilentWav(1_500)],
+          [phrase, makeSilentWav(300), word, makeSilentWav(1_500)],
+        ].map((wavs) => {
+          const speech = encodeIntercomFrames(joinWavs(wavs));
+          if (!speech.ok) {
+            throw new Error(speech.error);
+          }
+          return speech.frames;
+        });
+        const measure = startTheCommand(['phrase-end', '--tries', String(TRIES)], commandTempDir);
+
+        await measure.until(
+          () => measure.stderr.includes('Press Enter to start a try'),
+          STARTUP_LIMIT_MS,
+        );
+        for (const [index, frames] of saidInTurn.entries()) {
+          const number = index + 1;
+          measure.pressEnter();
+          // The second try and the third may wait for the debounce of the wake word detector first.
+          await measure.until(
+            () => measure.stderr.includes(`Try ${String(number)} of ${String(TRIES)}: say "`),
+            TRY_OPENS_LIMIT_MS,
+          );
+          await talkOnTheIntercom(cockpit.url, frames);
+          await measure.until(() => measure.lines.length >= number, HEARD_LIMIT_MS);
+        }
+
+        // The command ends by itself after the summary of the last try: nobody interrupts it.
+        expect(await measure.exited, `its output:\n${measure.stdout}${measure.stderr}`).toBe(0);
+        const label = {
+          measurement: `end of "${WAKE_PHRASE}"`,
+          output: 'robot',
+          microphone: 'robot',
+          gainDb: 0,
+        };
+        // Nothing but the figures is printed: the line of each try, then the summary.
+        expect(measure.lines).toHaveLength(TRIES + 1);
+        const tries = measure.lines.slice(0, TRIES).map((line) => parseTryLine(line));
+        // Every try woke Beni, and is numbered in turn, under the label of how it was measured.
+        expect(
+          tries.map((line) => [line?.number, line?.outcome]),
+          `its output:\n${measure.stdout}`,
+        ).toEqual([
+          [1, 'measured'],
+          [2, 'measured'],
+          [3, 'measured'],
+        ]);
+        for (const line of tries) {
+          expect(line).toMatchObject(label);
+        }
+        const figures = tries.map((line) => line?.tailMs ?? Number.NaN);
+        for (const tail of figures) {
+          expect(tail).toBeGreaterThanOrEqual(0);
+          expect(tail).toBeLessThanOrEqual(MOST_TAIL_MS);
+        }
+        // The speech that goes on after the wake-up is heard: the voice detector reads the frames
+        // that come after the wake-up.
+        expect(Math.max(...figures)).toBeGreaterThan(0);
+        const [, middle = Number.NaN, largest = Number.NaN] = [...figures].sort((a, b) => a - b);
+        expect(parseSummaryLine(measure.lines[TRIES] ?? '')).toEqual({
+          ...label,
+          wakeUps: TRIES,
+          tries: TRIES,
+          medianMs: middle,
+          maximumMs: largest,
+        });
+        // What is not a figure is for the person, on stderr: what is measured, and each try's turn.
+        expect(measure.stderr).toContain(
+          `Measuring the end of "${WAKE_PHRASE}" through the robot's microphone, with no trial gain, in 3 tries.`,
+        );
+        expect(parseLogRecords(measure.stderr)).toEqual([]);
+        expectTheWakeUpPausedAroundTheLines(measure);
+        expectNothingKept(commandTempDir);
+      });
     },
   );
 
@@ -257,6 +352,64 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
     }
   });
 });
+
+/**
+ * Runs a test of the command with say, whose voice goes to a folder of the test's, and with the
+ * folder that the command makes its temporary files in, which it must leave empty but for the file
+ * that ONNX Runtime keeps for its sessions. Both folders are removed once the test is over.
+ */
+async function inTemporaryFolders(
+  run: (folders: { readonly say: VoiceProvider; readonly commandTempDir: string }) => Promise<void>,
+): Promise<void> {
+  const sayDir = makeTestTempDir();
+  const commandTempDir = makeTestTempDir();
+  try {
+    const say = makeSayVoice({
+      voices: config.voices.say,
+      tempDir: sayDir,
+      signal: AbortSignal.timeout(RENDER_LIMIT_MS),
+    });
+    await run({ say, commandTempDir });
+  } finally {
+    rmSync(sayDir, { recursive: true, force: true });
+    rmSync(commandTempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Starts the command for the robot of the proxy, in the folder for its temporary files, once the
+ * proxy has forgotten the requests of the tests before.
+ */
+function startTheCommand(args: readonly string[], commandTempDir: string): MeasureProcess {
+  cockpitProxy.requests.length = 0;
+  return new MeasureProcess(args, {
+    ...makeRobotSettings(cockpitProxy.url),
+    TMPDIR: commandTempDir,
+  });
+}
+
+/**
+ * The robot's own wake-up is paused before the first line that the command printed, and resumed
+ * after the last: the figures of a half second, or the summary of the tries.
+ */
+function expectTheWakeUpPausedAroundTheLines(measure: MeasureProcess): void {
+  const wakeUp = findWakeUpRequests();
+  expect(wakeUp.map(({ body }) => body)).toEqual([WAKE_UP_PAUSED, WAKE_UP_RESUMED]);
+  const [paused, resumed] = wakeUp;
+  expect(getReceivedAt(paused), 'when the wake-up was paused').toBeLessThan(
+    getTime(measure.lineTimes[0]),
+  );
+  expect(getReceivedAt(resumed), 'when the wake-up was resumed').toBeGreaterThan(
+    getTime(measure.lineTimes.at(-1)),
+  );
+}
+
+/** Nothing is kept: no file, as no audio is, but the one that ONNX Runtime has for its sessions. */
+function expectNothingKept(commandTempDir: string): void {
+  expect(readdirSync(commandTempDir).filter((name) => name !== ONNX_RUNTIME_SESSION_FILE)).toEqual(
+    [],
+  );
+}
 
 /** The requests that pause and resume the robot's own voice wake-up, in the order of the proxy. */
 function findWakeUpRequests(): RecordedRequest[] {

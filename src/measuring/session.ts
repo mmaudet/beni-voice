@@ -1,13 +1,17 @@
 import { type AudioFrame, FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { applyGain, isGainDb, MAX_GAIN_DB } from '../audio/gain.ts';
 import { LevelWindow } from '../audio/level.ts';
-import type { MicrophoneInput } from '../config.ts';
+import type { MicrophoneInput, OutputSettings } from '../config.ts';
+import type { SessionLanguage } from '../conversation/language.ts';
 import type { Recorder, RobotBody } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
 import { findMicrophoneProblem } from '../startup.ts';
 import { ensureFullStop } from '../text.ts';
 import { formatMeasurement, type Measurement } from './line.ts';
+import { type MeasurementName, makeMeasurement } from './measurements.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
+import type { TryKey } from './tries.ts';
+import { type RunStep, type TriesMeasurement, TryRunner } from './try-runner.ts';
 
 /** What the session is given to hear with, to print with, and to keep the robot quiet with. */
 export interface MeasuringPorts {
@@ -27,6 +31,29 @@ export interface MeasuringPorts {
   readonly print: (line: string) => void;
   /** Tells the operator what is not a figure: what is measured, and what went wrong around it. */
   readonly say: (message: string) => void;
+  /**
+   * Reads the operator's keys, which drive the tries: it calls `onKey` for each key that is pressed,
+   * and is over once the signal aborts, or the operator quits, as Ctrl-C does at a terminal. The
+   * plain measuring reads none.
+   */
+  readonly keys: KeyReader;
+}
+
+/** Reads the operator's keys, as the ports of the session say. */
+export type KeyReader = (onKey: (key: TryKey) => void, signal: AbortSignal) => Promise<void>;
+
+/** What the operator runs in tries, instead of reading the half-second lines. */
+export interface TriesOptions {
+  /** Which measurement the tries are of. */
+  readonly measurement: MeasurementName;
+  /** How many tries the run is of: those that are cut are not among them. */
+  readonly count: number;
+  /** Where Beni speaks, which the label of the figures says. */
+  readonly output: OutputSettings['kind'];
+  /** The session's language, in which the operator says the wake phrase. */
+  readonly language: SessionLanguage;
+  /** How much silence ends a question, as the question's settings have it. */
+  readonly questionSilenceMs: number;
 }
 
 export interface MeasuringOptions {
@@ -38,6 +65,8 @@ export interface MeasuringOptions {
   readonly signal: AbortSignal;
   /** How long the microphone is listened to before the measuring begins; the startup's by default. */
   readonly probeMs?: number;
+  /** Measures in tries, which the operator drives with the keys; the half-second lines without. */
+  readonly tries?: TriesOptions;
 }
 
 /** How the session ended: stopped as asked, or why it could not start or go on. */
@@ -65,6 +94,11 @@ const BEHIND_LIMIT_FRAMES = Math.ceil(
  * The audio is the clock, as it is in the conversation: a half second closes at the frame that
  * completes 8000 samples more, so that the lines do not drift from the audio however late the
  * detectors run, and are the same for the same audio.
+ *
+ * With `tries`, it measures one thing at a time instead, in tries that the operator's keys drive:
+ * a line of figures for each try as it ends, and a summary after the last (see try-runner.ts).
+ * Only the wake word detector reads every frame then, and what a try needs of the voice detector it
+ * asks for itself. The gain, the privacy and the robot's wake-up are the same.
  *
  * With the robot's output, the robot's own voice wake-up is paused before the first line and
  * resumed on every way out: a stop, an interrupt, a failure, a refusal. The session refuses to
@@ -134,6 +168,21 @@ export async function runMeasuringSession(
 }
 
 /**
+ * What the session does with what it hears, whichever it measures: the half-second lines, or the
+ * tries. It is told of each frame once the trial gain is applied, and of each key.
+ */
+interface MeasuringMode {
+  /** What the operator is told as the measuring begins. */
+  readonly description: string;
+  /** Hears the next frame, and says how the session goes on, which a failure of a detector ends. */
+  hear(frame: AudioFrame): Promise<RunStep>;
+  /** Hears a key, if keys drive what is measured; null for a measuring that reads none. */
+  readonly press: ((key: TryKey) => void) | null;
+}
+
+const GO_ON: RunStep = { kind: 'go-on' };
+
+/**
  * Starts the microphone, and goes on until it is stopped, or fails. The recording is dropped on
  * every way out, with what it still holds.
  */
@@ -141,9 +190,9 @@ async function listenAndPrint(
   ports: MeasuringPorts,
   options: MeasuringOptions,
 ): Promise<MeasuringResult> {
-  const { recorder, voice, wakeWord, print, say } = ports;
+  const { recorder, say } = ports;
   const { gainDb, signal } = options;
-  const frames = new FrameQueue(BEHIND_LIMIT_FRAMES);
+  const heard = new WaitingQueue<AudioFrame | TryKey>(BEHIND_LIMIT_FRAMES);
   /** What the session comes to, as soon as it ends: a stop, a loss or a failure, the first. */
   const ending = Promise.withResolvers<MeasuringResult>();
   let isOver = false;
@@ -152,7 +201,7 @@ async function listenAndPrint(
   const end = (result: MeasuringResult): void => {
     if (!isOver) {
       isOver = true;
-      frames.close();
+      heard.close();
       ending.resolve(result);
     }
   };
@@ -162,57 +211,61 @@ async function listenAndPrint(
   const stop = (): void => {
     end({ ok: true });
   };
+  const keysEnding = new AbortController();
+  /** Takes in a frame or a key, and fails the session if the detectors are too far behind. */
+  const push = (sound: AudioFrame | TryKey): void => {
+    if (!heard.push(sound)) {
+      fail(`the detectors are ${String(BEHIND_LIMIT_MS / 1000)} s behind the microphone`);
+    }
+  };
 
   /**
-   * Reads the frames in turn, each by both detectors, until the session is over. Nobody waits for
-   * it, so a detector that hangs holds up nothing: the end does not wait for the reading in flight,
-   * and what the reading gives after the end is dropped.
+   * Reads the frames and the keys in turn, in the order that they came, until the session is over.
+   * Nobody waits for it, so a detector that hangs holds up nothing: the end does not wait for the
+   * reading in flight, and what the reading gives after the end is dropped.
    */
-  const readAndPrint = async (): Promise<void> => {
-    const voiceMetering = voice.start();
-    const wakeWordMetering = wakeWord.start();
-    const halfSeconds = new HalfSeconds();
+  const readAll = async (mode: MeasuringMode): Promise<void> => {
     for (;;) {
-      const frame = await frames.next();
-      if (frame === null || hasEnded()) {
+      const sound = await heard.next();
+      if (sound === null || hasEnded()) {
         return;
       }
-      const heard = applyGain(frame, gainDb);
-      const voiceFigures = await voiceMetering.read(heard);
+      if (typeof sound === 'string') {
+        mode.press?.(sound);
+        continue;
+      }
+      const step = await mode.hear(applyGain(sound, gainDb));
       if (hasEnded()) {
         return;
       }
-      if (!voiceFigures.ok) {
-        fail(voiceFigures.error);
+      if (step.kind === 'failed') {
+        fail(step.error);
         return;
       }
-      const wakeWordFigures = await wakeWordMetering.read(heard);
-      if (hasEnded()) {
+      if (step.kind === 'done') {
+        stop();
         return;
-      }
-      if (!wakeWordFigures.ok) {
-        fail(wakeWordFigures.error);
-        return;
-      }
-      const measurement = halfSeconds.add(heard, voiceFigures.probability, wakeWordFigures.score);
-      if (measurement !== null) {
-        print(formatMeasurement(measurement));
       }
     }
   };
 
   signal.addEventListener('abort', stop, { once: true });
   try {
-    const started = await recorder.start(
-      (frame) => {
-        if (!frames.push(frame)) {
-          fail(`the detectors are ${String(BEHIND_LIMIT_MS / 1000)} s behind the microphone`);
-        }
-      },
-      (reason) => {
-        fail(`the microphone stopped (${reason})`);
-      },
-    );
+    if (options.tries !== undefined) {
+      // The keys are read from before the microphone starts, so that none is missed. Once the
+      // operator quits, as Ctrl-C does at a terminal, there is nothing left to drive the tries.
+      ports.keys(push, keysEnding.signal).then(
+        () => {
+          stop();
+        },
+        (error: unknown) => {
+          fail(describeError(error));
+        },
+      );
+    }
+    const started = await recorder.start(push, (reason) => {
+      fail(`the microphone stopped (${reason})`);
+    });
     if (!started.ok) {
       return {
         ok: false,
@@ -224,8 +277,12 @@ async function listenAndPrint(
         stop();
       }
       if (!hasEnded()) {
-        say(describeMeasuring(options));
-        readAndPrint().catch((error: unknown) => {
+        const mode =
+          options.tries === undefined
+            ? makeLinesMode(ports, options, hasEnded)
+            : makeTriesMode(ports, options, options.tries, hasEnded);
+        say(mode.description);
+        readAll(mode).catch((error: unknown) => {
           fail(describeError(error));
         });
       }
@@ -235,16 +292,123 @@ async function listenAndPrint(
     }
   } finally {
     signal.removeEventListener('abort', stop);
+    keysEnding.abort();
   }
 }
 
-/** What the operator is told as the measuring begins. */
-function describeMeasuring({ microphone, gainDb }: MeasuringOptions): string {
+/**
+ * Makes the mode that reads each frame by both detectors, and prints a line of figures for each
+ * half second.
+ */
+function makeLinesMode(
+  { voice, wakeWord, print }: MeasuringPorts,
+  options: MeasuringOptions,
+  hasEnded: () => boolean,
+): MeasuringMode {
+  const voiceMetering = voice.start();
+  const wakeWordMetering = wakeWord.start();
+  const halfSeconds = new HalfSeconds();
+  return {
+    description: describeMeasuring(options),
+    press: null,
+    hear: async (frame) => {
+      const voiceFigures = await voiceMetering.read(frame);
+      if (hasEnded()) {
+        return GO_ON;
+      }
+      if (!voiceFigures.ok) {
+        return { kind: 'failed', error: voiceFigures.error };
+      }
+      const wakeWordFigures = await wakeWordMetering.read(frame);
+      if (hasEnded()) {
+        return GO_ON;
+      }
+      if (!wakeWordFigures.ok) {
+        return { kind: 'failed', error: wakeWordFigures.error };
+      }
+      const closedHalfSecond = halfSeconds.add(
+        frame,
+        voiceFigures.probability,
+        wakeWordFigures.score,
+      );
+      if (closedHalfSecond !== null) {
+        print(formatMeasurement(closedHalfSecond));
+      }
+      return GO_ON;
+    },
+  };
+}
+
+/**
+ * Makes the mode that reads the wake word detector's figures for each frame, in one stretch for
+ * the whole run, and hands them with the frame to the runner of the tries, which the keys drive.
+ */
+function makeTriesMode(
+  { voice, wakeWord, print, say }: MeasuringPorts,
+  options: MeasuringOptions,
+  tries: TriesOptions,
+  hasEnded: () => boolean,
+): MeasuringMode {
+  const triesMeasurement = makeMeasurement(tries.measurement, {
+    voice,
+    wakeWord,
+    language: tries.language,
+    questionSilenceMs: tries.questionSilenceMs,
+  });
+  const runner = new TryRunner({
+    measurement: triesMeasurement,
+    count: tries.count,
+    output: tries.output,
+    microphone: options.microphone,
+    gainDb: options.gainDb,
+    print,
+    say,
+    hasEnded,
+  });
+  const wakeWordMetering = wakeWord.start();
+  return {
+    description: describeTries(options, tries, triesMeasurement),
+    press: (key) => {
+      runner.press(key);
+    },
+    hear: async (frame) => {
+      const figures = await wakeWordMetering.read(frame);
+      if (hasEnded()) {
+        return GO_ON;
+      }
+      if (!figures.ok) {
+        return { kind: 'failed', error: figures.error };
+      }
+      return runner.hear({ frame, woke: figures.woke });
+    },
+  };
+}
+
+/** What the operator is told of the microphone and the gain, as the measuring begins. */
+function describeListening({ microphone, gainDb }: MeasuringOptions): string {
   const whose = microphone === 'robot' ? "the robot's microphone" : "the Mac's microphone";
   const gain = gainDb === 0 ? 'no trial gain' : `a trial gain of ${String(gainDb)} dB`;
+  return `through ${whose}, with ${gain}`;
+}
+
+/** What the operator is told as the half-second lines begin. */
+function describeMeasuring(options: MeasuringOptions): string {
   return (
-    `Measuring what Beni hears through ${whose}, with ${gain}. ` +
+    `Measuring what Beni hears ${describeListening(options)}. ` +
     'One line per half second; Ctrl-C stops.'
+  );
+}
+
+/** What the operator is told as the tries begin: what is measured, and which keys drive it. */
+function describeTries(
+  options: MeasuringOptions,
+  { count }: TriesOptions,
+  { name, asks }: TriesMeasurement,
+): string {
+  return (
+    `Measuring the ${name} ${describeListening(options)}, in ${String(count)} ` +
+    `${count === 1 ? 'try' : 'tries'}. Press Enter to start a try, and ${asks}; ` +
+    'Space cuts the try under way; Ctrl-C stops.'
   );
 }
 
@@ -282,31 +446,33 @@ class HalfSeconds {
 }
 
 /**
- * The frames that the detectors have not read yet, oldest first, up to a limit. A queue that goes
- * over its limit, or that is closed, drops what it holds and takes no more: nothing is kept.
+ * What the session has heard and has not read yet, oldest first, up to a limit: the frames, and the
+ * operator's keys, which come between them in the order that they were heard, so that a key acts
+ * where the audio was when it was pressed. A queue that goes over its limit, or that is closed,
+ * drops what it holds and takes no more: nothing is kept.
  */
-class FrameQueue {
+class WaitingQueue<T> {
   readonly #limit: number;
-  #waiting: AudioFrame[] = [];
-  #resolveNext: ((frame: AudioFrame | null) => void) | null = null;
+  #waiting: T[] = [];
+  #resolveNext: ((item: T | null) => void) | null = null;
   #closed = false;
 
   constructor(limit: number) {
     this.#limit = limit;
   }
 
-  /** Adds the frame; false when that took the queue over its limit, which closed it. */
-  push(frame: AudioFrame): boolean {
+  /** Adds the item; false when that took the queue over its limit, which closed it. */
+  push(item: T): boolean {
     if (this.#closed) {
       return true;
     }
     if (this.#resolveNext !== null) {
       const resolve = this.#resolveNext;
       this.#resolveNext = null;
-      resolve(frame);
+      resolve(item);
       return true;
     }
-    this.#waiting.push(frame);
+    this.#waiting.push(item);
     if (this.#waiting.length > this.#limit) {
       this.close();
       return false;
@@ -314,14 +480,14 @@ class FrameQueue {
     return true;
   }
 
-  /** Gives the oldest frame, as soon as there is one, or null once the queue is closed. */
-  next(): Promise<AudioFrame | null> {
+  /** Gives the oldest item, as soon as there is one, or null once the queue is closed. */
+  next(): Promise<T | null> {
     if (this.#closed) {
       return Promise.resolve(null);
     }
-    const frame = this.#waiting.shift();
-    if (frame !== undefined) {
-      return Promise.resolve(frame);
+    const item = this.#waiting.shift();
+    if (item !== undefined) {
+      return Promise.resolve(item);
     }
     return new Promise((resolve) => {
       this.#resolveNext = resolve;

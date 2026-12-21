@@ -1,0 +1,366 @@
+import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
+import type {
+  BodyCommandResult,
+  FrameListener,
+  LossListener,
+  Recorder,
+  RecorderStart,
+} from '../conversation/ports.ts';
+import type {
+  VoiceFigures,
+  VoiceMeter,
+  VoiceMetering,
+  WakeWordFigures,
+  WakeWordMeter,
+  WakeWordMetering,
+} from './meters.ts';
+import { type MeasuringResult, runMeasuringSession, type TriesOptions } from './session.ts';
+import type { TryKey } from './tries.ts';
+
+// What the tests of the measuring session share: its ports, scripted, and the rig that runs the
+// session through them and tells what they were asked. The audio is the session's clock, as it is
+// the conversation's, so none of it needs a clock: the microphone says what time it is.
+
+/** A frame whose samples are all the same. */
+export function frameOf(sample: number): AudioFrame {
+  return new Int16Array(FRAME_SAMPLES).fill(sample);
+}
+
+export function framesOf(sample: number, count: number): AudioFrame[] {
+  return Array.from({ length: count }, () => frameOf(sample));
+}
+
+/** A frame of silence but for one loud sample, which has a high peak and a low RMS. */
+export function frameWithOneSample(sample: number): AudioFrame {
+  const frame = new Int16Array(FRAME_SAMPLES);
+  frame[0] = sample;
+  return frame;
+}
+
+/**
+ * The probabilities that a stretch of frames reads, written one character for each frame: s is a
+ * frame that the voice detector reads as speech, and any other character one that it reads as
+ * silence.
+ */
+export function reads(pattern: string): number[] {
+  return Array.from(pattern, (character) => (character === 's' ? 0.9 : 0));
+}
+
+/**
+ * The operator's keys, which the session reads as they are pressed. The microphone presses them
+ * between the frames of its audio, so that each comes where the audio is when it is pressed.
+ */
+export class ScriptedOperator {
+  /** How many times the session has started to read the keys, and whether the reading is over. */
+  reads = 0;
+  isOver = false;
+  #onKey: ((key: TryKey) => void) | null = null;
+  #quit: (() => void) | null = null;
+
+  read(onKey: (key: TryKey) => void, signal: AbortSignal): Promise<void> {
+    this.reads += 1;
+    this.#onKey = onKey;
+    return new Promise((resolve) => {
+      const end = (): void => {
+        this.isOver = true;
+        resolve();
+      };
+      this.#quit = end;
+      signal.addEventListener('abort', end, { once: true });
+    });
+  }
+
+  press(key: TryKey): void {
+    this.#onKey?.(key);
+  }
+
+  /** The operator quits, as Ctrl-C does at a terminal, which ends the reading of the keys. */
+  quit(): void {
+    this.#quit?.();
+  }
+}
+
+/**
+ * The microphone, whose audio is scripted. The first start is the probe's, which hears frames that
+ * are not silence, as a microphone that works gives; each later start hands out the audio of the
+ * test, as the microphone starts. Frames and the loss of the microphone can then be given by hand.
+ * The audio may hold what the operator does, each key in its place among the frames.
+ */
+export class ScriptedMicrophone implements Recorder {
+  probe: readonly AudioFrame[] = [frameOf(100)];
+  audio: readonly (AudioFrame | TryKey)[] = [];
+  /**
+   * Whether the audio comes one frame at a time, as a microphone's does, once the start is over,
+   * and not all at once inside it, which a long audio would take the session past its limit with.
+   */
+  isPaced = false;
+  /** The start that fails, counted from 1, and why. */
+  failure: { readonly onStart: number; readonly error: string } | null = null;
+  /** Called as each start begins, with its number counted from 1. */
+  onStart: (start: number) => void = () => undefined;
+  starts = 0;
+  readonly #events: string[];
+  readonly #operator: ScriptedOperator;
+  #isDiscarded = false;
+  #listeners: {
+    readonly onFrame: FrameListener;
+    readonly onLost: LossListener | undefined;
+  } | null = null;
+
+  constructor(events: string[], operator: ScriptedOperator) {
+    this.#events = events;
+    this.#operator = operator;
+  }
+
+  start(onFrame: FrameListener, onLost?: LossListener): Promise<RecorderStart> {
+    this.starts += 1;
+    this.#events.push('microphone starts');
+    this.onStart(this.starts);
+    if (this.failure?.onStart === this.starts) {
+      return Promise.resolve({ ok: false, error: this.failure.error });
+    }
+    const isProbe = this.starts === 1;
+    const sounds = isProbe ? this.probe : this.audio;
+    if (this.isPaced && !isProbe) {
+      void this.#handOutOneByOne(sounds, onFrame);
+    } else {
+      for (const sound of sounds) {
+        this.#handOut(sound, onFrame);
+      }
+    }
+    this.#listeners = { onFrame, onLost };
+    return Promise.resolve({
+      ok: true,
+      recording: {
+        stop: () => {
+          this.#events.push('microphone stops');
+          return Promise.resolve({ ok: true });
+        },
+        discard: () => {
+          this.#events.push('microphone is discarded');
+          this.#isDiscarded = true;
+          return Promise.resolve();
+        },
+      },
+    });
+  }
+
+  /** Gives the session a sound: a frame, as the microphone hands it, or a key, as it is pressed. */
+  #handOut(sound: AudioFrame | TryKey, onFrame: FrameListener): void {
+    if (typeof sound === 'string') {
+      this.#operator.press(sound);
+    } else {
+      onFrame(sound);
+    }
+  }
+
+  /** Gives the sounds one in each turn of the event loop, so that the session reads each in turn. */
+  async #handOutOneByOne(
+    sounds: readonly (AudioFrame | TryKey)[],
+    onFrame: FrameListener,
+  ): Promise<void> {
+    for (const sound of sounds) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      if (this.#isDiscarded) {
+        return;
+      }
+      this.#handOut(sound, onFrame);
+    }
+  }
+
+  /** The microphone hands out a frame, as it does while it records. */
+  hear(frame: AudioFrame): void {
+    this.#listeners?.onFrame(frame);
+  }
+
+  /** The microphone stops on its own. */
+  lose(reason: string): void {
+    this.#listeners?.onLost?.(reason);
+  }
+}
+
+/**
+ * The voice detector's figures, frame by frame, with the frames that it was given. Each start is a
+ * stretch of its own, which reads the probabilities that the test scripted for it, by the number
+ * of the frame in the stretch.
+ */
+export class ScriptedVoice implements VoiceMeter {
+  started = 0;
+  /** The frames of all the stretches, in the order that they were read. */
+  readonly seen: AudioFrame[] = [];
+  /** The frames that each stretch read, by the number of the stretch from 0. */
+  readonly seenByStretch: AudioFrame[][] = [];
+  /**
+   * The probabilities that each stretch reads, by the number of the stretch from 0, and in each
+   * by the number of the frame from 0; a frame past its stretch's list reads 0.
+   */
+  stretches: (readonly number[])[] = [];
+  /** Takes the place of the figures of a frame, by its number in its stretch, when it gives any. */
+  override: (index: number, stretch: number) => Promise<VoiceFigures> | undefined = () => undefined;
+
+  /** The probabilities that the first stretch reads, which is all that a plain measuring has. */
+  get probabilities(): readonly number[] {
+    return this.stretches[0] ?? [];
+  }
+
+  set probabilities(values: readonly number[]) {
+    this.stretches[0] = values;
+  }
+
+  start(): VoiceMetering {
+    const stretch = this.started;
+    this.started += 1;
+    const seenHere: AudioFrame[] = [];
+    this.seenByStretch.push(seenHere);
+    return {
+      read: (frame) => {
+        const index = seenHere.length;
+        seenHere.push(frame);
+        this.seen.push(frame);
+        const probability = this.stretches[stretch]?.[index] ?? 0;
+        return (
+          this.override(index, stretch) ??
+          Promise.resolve({
+            ok: true,
+            probability,
+            activity: probability >= 0.5 ? 'speech' : 'silence',
+          })
+        );
+      },
+    };
+  }
+}
+
+/** The wake word detector's figures, frame by frame, with the frames that it was given. */
+export class ScriptedWakeWord implements WakeWordMeter {
+  /** What the detector says its debounce is, in ms: the real one's, which is 2 s. */
+  debounceMs = 2000;
+  started = 0;
+  readonly seen: AudioFrame[] = [];
+  /** The score that each frame reads, by its number from 0; a frame past the list reads 0. */
+  scores: readonly number[] = [];
+  override: (index: number) => Promise<WakeWordFigures> | undefined = () => undefined;
+
+  start(): WakeWordMetering {
+    this.started += 1;
+    return {
+      read: (frame) => {
+        const index = this.seen.length;
+        this.seen.push(frame);
+        const score = this.scores[index] ?? 0;
+        return this.override(index) ?? Promise.resolve({ ok: true, score, woke: score >= 0.5 });
+      },
+    };
+  }
+}
+
+/** The session's ports and what they were told, in the order that they were told it. */
+export class Rig {
+  /** What the ports were asked, and what they printed, in order: lines show as "line". */
+  readonly events: string[] = [];
+  readonly lines: string[] = [];
+  readonly notices: string[] = [];
+  /** How many frames the wake word detector had read when each notice was said, one for each. */
+  readonly framesAtNotices: number[] = [];
+  readonly operator = new ScriptedOperator();
+  readonly microphone = new ScriptedMicrophone(this.events, this.operator);
+  readonly voice = new ScriptedVoice();
+  readonly wakeWord = new ScriptedWakeWord();
+  readonly stop = new AbortController();
+  /** What the robot's body answers to the pause and to the resume. */
+  paused: BodyCommandResult = { ok: true };
+  resumed: BodyCommandResult = { ok: true };
+  /** Called with all the lines after each one is printed, as a person who watches them would. */
+  afterEachLine: (lines: readonly string[]) => void = () => undefined;
+  /** Called as the robot's own wake-up is paused. */
+  onPause: () => void = () => undefined;
+  readonly #output: 'robot' | 'mac';
+
+  constructor(output: 'robot' | 'mac' = 'robot') {
+    this.#output = output;
+  }
+
+  /** A person stops the session after the given number of lines. */
+  stopAfterLines(count: number): void {
+    this.afterEachLine = (lines) => {
+      if (lines.length === count) {
+        this.stop.abort();
+      }
+    };
+  }
+
+  /**
+   * Runs the session: with the half-second lines, or, when the tries are given, in tries, whose
+   * settings are the command's for the French session, but for what the test gives.
+   */
+  run(
+    options: {
+      gainDb?: number;
+      microphone?: 'mac' | 'robot';
+      tries?: Partial<TriesOptions>;
+    } = {},
+  ): Promise<MeasuringResult> {
+    const { tries } = options;
+    this.microphone.isPaced = tries !== undefined;
+    return runMeasuringSession(
+      {
+        recorder: this.microphone,
+        voice: this.voice,
+        wakeWord: this.wakeWord,
+        keys: (onKey, signal) => this.operator.read(onKey, signal),
+        robot:
+          this.#output === 'robot'
+            ? {
+                pauseOwnWakeUp: () => {
+                  this.events.push('pause');
+                  this.onPause();
+                  return Promise.resolve(this.paused);
+                },
+                resumeOwnWakeUp: () => {
+                  this.events.push('resume');
+                  return Promise.resolve(this.resumed);
+                },
+              }
+            : null,
+        print: (line) => {
+          this.events.push('line');
+          this.lines.push(line);
+          this.afterEachLine(this.lines);
+        },
+        say: (message) => {
+          this.events.push('notice');
+          this.notices.push(message);
+          this.framesAtNotices.push(this.wakeWord.seen.length);
+        },
+      },
+      {
+        microphone: options.microphone ?? 'robot',
+        gainDb: options.gainDb ?? 0,
+        signal: this.stop.signal,
+        probeMs: 0,
+        ...(tries === undefined
+          ? {}
+          : {
+              tries: {
+                measurement: 'phrase-end',
+                count: 10,
+                output: this.#output,
+                language: 'fr',
+                questionSilenceMs: 800,
+                ...tries,
+              },
+            }),
+      },
+    );
+  }
+}
+
+/** Why the session did not measure, or a failure of the test when it did. */
+export function reasonOf(result: MeasuringResult): string {
+  if (result.ok) {
+    throw new Error('the session was expected to refuse, and it measured');
+  }
+  return result.error;
+}
