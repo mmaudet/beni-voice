@@ -512,10 +512,9 @@ describe('the tries of a run', () => {
     // 1024 2048, whose median is 256 (-42.1 dBFS) and maximum 2048 (-24.1); the voice, 512 512 1024
     // 1024 2048 2048 4096 4096 8192, whose median is 2048 (-24.1) and maximum 8192 (-12.0); the
     // probability, 0.90 three times, 0.95 three times and 0.97 three times, whose median is 0.95;
-    // the score, 0.55 to 0.95 by 0.05 and the one at 0.70... 0.55 0.60 0.65 0.70 0.75 0.80 0.85 0.90
-    // 0.95, whose median is 0.75; and the gap, which eight of them gave, 256 320 384 384 512 640 768
-    // 960, whose median is the mean of 384 and 512, 448 ms. The fifth try, which woke nobody and was
-    // louder than any, is in none of them.
+    // the score, 0.55 0.60 0.65 0.70 0.75 0.80 0.85 0.90 0.95, whose median is 0.75; and the gap,
+    // which eight of them gave, 256 320 384 384 512 640 768 960, whose median is the mean of 384 and
+    // 512, 448 ms. The fifth try, which woke nobody and was louder than any, is in none of them.
     expect(rig.lines).toHaveLength(11);
     expect(rig.lines[10]).toBe(
       tryLine(
@@ -851,7 +850,7 @@ describe('the range through the Mac microphone', () => {
 describe('the keys, the pause of the robot and the detectors, in the range', () => {
   const SENTENCE = PHRASE + '.'.repeat(12) + 'sss' + QUESTION_SILENCE;
 
-  it('pause the robot own wake-up before the first try, and resume it once the run is done', async () => {
+  it("pause the robot's own wake-up before the first try, and resume it once the run is done", async () => {
     const rig = await runScript(new Script().try(SENTENCE));
 
     expect(rig.events.filter((event) => event !== 'notice' && event !== 'line')).toEqual([

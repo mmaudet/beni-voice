@@ -156,7 +156,7 @@ describe('the arguments of the echo of the cue, which is run in tries as the end
     });
   });
 
-  it('take the number of tries and the trial gain as the other measurement does', () => {
+  it('take the number of tries and the trial gain as the end of the phrase does', () => {
     expect(parseMeasureArguments(['--gain', '12', 'cue-echo', '--tries=4'])).toEqual({
       kind: 'run',
       gainDb: 12,

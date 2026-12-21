@@ -109,8 +109,9 @@ const BEHIND_LIMIT_FRAMES = Math.ceil(
  * detectors run, and are the same for the same audio.
  *
  * With `tries`, it measures one thing at a time instead, in tries that the operator's keys drive:
- * a line of figures for each try as it ends, and a summary after the last (see try-runner.ts).
- * Only the wake word detector reads every frame then, and what a try needs of the voice detector it
+ * a line of figures for each try as it ends, and a summary after the last try of a run (see
+ * try-runner.ts), which the range gives for each of its conditions, and then the line of the
+ * largest gain (see range-series.ts). Only the wake word detector reads every frame then, and what a try needs of the voice detector it
  * asks for itself. A try may ask the output for what it measures, as the echo of the cue does by
  * having Beni say the cue, and is told what the output does in its place among the frames, as it
  * is told of the keys. The gain, the privacy and the robot's wake-up are the same.
