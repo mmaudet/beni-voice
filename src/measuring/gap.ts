@@ -26,12 +26,13 @@ const NONE: GapReading = { kind: 'none' };
  * est-il ?". It is the pause that the conversation meets after its own wake-up, which a question's
  * listening starts afresh with the frames after the wake frame, as the finder is told them.
  *
- * The first stretch is what the voice detector hears as speech from the wake frame on. The wake
- * word detector wakes Beni at the end of the phrase, so that the phrase's last sound is often over
- * by the wake frame, which leaves no first stretch: the wake frame stands for it then, as the end
- * of the phrase that woke Beni, and the gap runs from it to the next stretch of voice. When the
- * voice does go on past the wake frame, the first stretch is that tail of the phrase, and the gap
- * runs from its end.
+ * The first stretch is what the voice detector hears as speech from the wake frame on. With the
+ * simulator's `say`, the wake word detector wakes Beni about three frames after the last sound of
+ * the phrase, which is the only place that this has been seen: #184's session measures it on the
+ * robot. When the phrase's last sound is over by the wake frame, there is no first stretch: the
+ * wake frame stands for it then, as the end of the phrase that woke Beni, and the gap runs from it
+ * to the next stretch of voice. When the voice does go on past the wake frame, the first stretch is
+ * that tail of the phrase, and the gap runs from its end.
  *
  * The gap is the frames of silence between the first stretch and the second, which the finder gives
  * once the second begins. It gives none when the silence reaches 2 s with no second stretch. A voice
