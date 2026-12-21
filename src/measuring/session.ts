@@ -7,6 +7,7 @@ import type { Recorder, RobotBody } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
 import { findMicrophoneProblem } from '../startup.ts';
 import { ensureFullStop } from '../text.ts';
+import type { CueOutput } from './cue.ts';
 import { formatMeasurement, type Measurement } from './line.ts';
 import { type MeasurementName, makeMeasurement } from './measurements.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
@@ -20,8 +21,14 @@ export interface MeasuringPorts {
   readonly voice: VoiceMeter;
   readonly wakeWord: WakeWordMeter;
   /**
+   * Beni's output, which says the listening cue for the measurement of its echo; null for a
+   * measurement that has none to say. It says nothing until a try asks it to, and a run of that
+   * measurement says the cue once for each try, and nothing else.
+   */
+  readonly cue: CueOutput | null;
+  /**
    * The robot's body with the robot's output, null with the Mac's. Only its own voice wake-up is
-   * used: the session says and lights nothing.
+   * used: the session lights nothing, and says nothing but the cue, through the output above.
    */
   readonly robot: Pick<RobotBody, 'pauseOwnWakeUp' | 'resumeOwnWakeUp'> | null;
   /**
@@ -98,8 +105,9 @@ const BEHIND_LIMIT_FRAMES = Math.ceil(
  * With `tries`, it measures one thing at a time instead, in tries that the operator's keys drive:
  * a line of figures for each try as it ends, and a summary after the last (see try-runner.ts).
  * Only the wake word detector reads every frame then, and what a try needs of the voice detector it
- * asks for itself. A try is told of what happens outside the audio in its place among the frames,
- * as it is told of the keys. The gain, the privacy and the robot's wake-up are the same.
+ * asks for itself. A try may ask the output for what it measures, as the echo of the cue does by
+ * having Beni say the cue, and is told what the output does in its place among the frames, as it
+ * is told of the keys. The gain, the privacy and the robot's wake-up are the same.
  *
  * With the robot's output, the robot's own voice wake-up is paused before the first line and
  * resumed on every way out: a stop, an interrupt, a failure, a refusal. The session refuses to
@@ -365,7 +373,7 @@ function makeLinesMode(
  * What happens outside the audio, which a try is told of, comes among the frames by `inOrder`.
  */
 function makeTriesMode(
-  { voice, wakeWord, print, say }: MeasuringPorts,
+  { voice, wakeWord, cue, print, say }: MeasuringPorts,
   options: MeasuringOptions,
   tries: TriesOptions,
   { hasEnded, inOrder }: { hasEnded: () => boolean; inOrder: InOrder },
@@ -373,6 +381,7 @@ function makeTriesMode(
   const triesMeasurement = makeMeasurement(tries.measurement, {
     voice,
     wakeWord,
+    cue,
     language: tries.language,
     questionSilenceMs: tries.questionSilenceMs,
   });

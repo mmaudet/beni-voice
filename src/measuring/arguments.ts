@@ -8,6 +8,10 @@ const MAX_TRIES = 100;
 /** What each measurement measures, as the usage says it, in lines that the usage indents. */
 const DESCRIPTIONS: Readonly<Record<MeasurementName, readonly string[]>> = {
   'phrase-end': ['how long the end of "Hé Beni" keeps sounding'],
+  'cue-echo': [
+    "how long Beni's listening cue keeps coming back to the microphone after it is said,",
+    'and, with the robot output, how long the robot takes to hand over its speaker',
+  ],
 };
 
 const MEASUREMENT_INDENT = ' '.repeat(17);
