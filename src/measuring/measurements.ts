@@ -4,10 +4,18 @@ import { PhraseEnd, WAKE_PHRASES } from './phrase-end.ts';
 import type { TriesMeasurement } from './try-runner.ts';
 
 /**
- * The measurements that the operator runs in tries, by the name that the command takes them by. To
- * add one: write what a try of it measures as a `TriesMeasurement`, name it here, and make it in
- * `MAKERS`, which the compiler asks for. The keys, the numbering of the tries, the lines, the label
- * and the summary are the runner's, and come with it.
+ * The measurements that the operator runs in tries, by the name that the command takes them by. A
+ * new one is more than a name here: it is a `TriesMeasurement`, which says how a try of it goes and
+ * which figures it gives, named here and made in `MAKERS`, which the compiler asks for. What it is
+ * made from, beyond the detectors, goes in `MeasurementSettings`, which the session fills from its
+ * `TriesOptions` and the command from the config (session.ts, measure.ts), and the test rig has
+ * its defaults (test-rig.ts). The usage says what it measures (arguments.ts), and the end-to-end
+ * tests read its lines with parsers of its own (e2e/measure-command.ts).
+ *
+ * The keys, the numbering and the cutting of the tries, the label and the line of each try are the
+ * runner's, and come with it, and so are the median and the maximum of a figure (statistics.ts).
+ * The summary line is not general: it counts the wake-ups out of the tries, which the tries of a
+ * measurement have only if they wake Beni, and a measurement whose tries do not shapes its own.
  */
 export const MEASUREMENTS = ['phrase-end'] as const;
 
