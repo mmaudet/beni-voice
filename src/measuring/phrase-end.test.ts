@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from '../audio/frames.ts';
-import { frameOf, reads, Rig } from './test-rig.ts';
+import { frameOf, QUESTION_SILENCE, reads, Rig } from './test-rig.ts';
 import type { TryKey } from './tries.ts';
 
 // The measurement of the end of "Hé Beni", driven through the measuring session's ports, as the
@@ -9,9 +9,6 @@ import type { TryKey } from './tries.ts';
 // operator's keys come between the frames, each where the audio is when it is pressed.
 
 const LABEL = 'end of "Hé Beni"  output robot  microphone robot  gain 0 dB';
-
-/** The silence that ends a question, 0.8 s, which is 25 frames. */
-const QUESTION_SILENCE = '.'.repeat(25);
 
 /**
  * Frames that are enough for the debounce to run out, and for the operator to say the phrase: a try

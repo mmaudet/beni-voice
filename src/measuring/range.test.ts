@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from '../audio/frames.ts';
 import type { RangeCondition } from './range-condition.ts';
-import { frameOf, reasonOf, Rig } from './test-rig.ts';
+import { frameOf, QUESTION_SILENCE, reasonOf, Rig } from './test-rig.ts';
 import type { TryKey } from './tries.ts';
 
 // The measurement of the range of "Hé Beni", driven through the measuring session's ports, as the
@@ -20,9 +20,6 @@ const LABEL = 'range at 1 m, robot seated  output robot  microphone robot  gain 
 
 /** The room's silence that opens a try, 2 s, which is 63 frames. */
 const ROOM_SILENCE_FRAMES = 63;
-
-/** The silence that ends a question, 0.8 s, which is 25 frames. */
-const QUESTION_SILENCE = '.'.repeat(25);
 
 /** Frames that are enough for a try to give up on a wake-up, which it does after 5 s, or 157. */
 const TIME_TO_GIVE_UP = 157;

@@ -47,6 +47,9 @@ export function reads(pattern: string): number[] {
   return Array.from(pattern, (character) => (character === 's' ? 0.9 : 0));
 }
 
+/** The silence that ends a question, 0.8 s, which is 25 frames, written as a stretch of frames is. */
+export const QUESTION_SILENCE = '.'.repeat(25);
+
 /**
  * The operator's keys, which the session reads as they are pressed. The microphone presses them
  * between the frames of its audio, so that each comes where the audio is when it is pressed.

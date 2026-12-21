@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from '../audio/frames.ts';
 import type { CueSaid } from './cue.ts';
-import { type CueSounding, frameOf, reads, Rig } from './test-rig.ts';
+import { type CueSounding, frameOf, QUESTION_SILENCE, reads, Rig } from './test-rig.ts';
 import type { TryKey } from './tries.ts';
 
 // The measurement of the echo of Beni's listening cue, driven through the measuring session's
@@ -12,9 +12,6 @@ import type { TryKey } from './tries.ts';
 // script says it.
 
 const LABEL = 'echo of the listening cue  output robot  microphone robot  gain 0 dB';
-
-/** The silence that ends a question, 0.8 s, which is 25 frames. */
-const QUESTION_SILENCE = '.'.repeat(25);
 
 /** Frames that are enough for a try to give up on an echo, which it does 5 s after the cue, or 157. */
 const TIME_TO_GIVE_UP = 160;
