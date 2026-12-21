@@ -9,7 +9,7 @@ import { findMicrophoneProblem } from '../startup.ts';
 import { ensureFullStop } from '../text.ts';
 import type { CueOutput } from './cue.ts';
 import { formatMeasurement, type Measurement } from './line.ts';
-import { type MeasurementName, makeTriesRun } from './measurements.ts';
+import { findMicrophoneRefusal, type MeasurementName, makeTriesRun } from './measurements.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
 import type { RangeCondition } from './range-condition.ts';
 import type { TryKey } from './tries.ts';
@@ -136,6 +136,15 @@ export async function runMeasuringSession(
         `The trial gain is a whole number of dB from 0 to ${String(MAX_GAIN_DB)}, ` +
         `not ${String(gainDb)}.`,
     };
+  }
+  // A measurement that is not run through this microphone is refused before anything is touched:
+  // the microphone is not started, and the robot is not asked for anything.
+  const refusal =
+    options.tries === undefined
+      ? null
+      : findMicrophoneRefusal(options.tries.measurement, options.microphone);
+  if (refusal !== null) {
+    return { ok: false, error: refusal };
   }
   if (wasStopped()) {
     return { ok: true };

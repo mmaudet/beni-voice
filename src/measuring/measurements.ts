@@ -1,3 +1,4 @@
+import type { MicrophoneInput } from '../config.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type { CueOutput } from './cue.ts';
 import { CueEcho } from './cue-echo.ts';
@@ -98,4 +99,23 @@ export function makeTriesRun(
   runner: RunnerSettings,
 ): TriesRun {
   return MAKERS[name](settings, runner);
+}
+
+/**
+ * Why a measurement cannot run through a microphone, or null when it can. The refusal comes before
+ * anything is touched: the microphone is not started, nor the robot asked for anything.
+ */
+export function findMicrophoneRefusal(
+  name: MeasurementName,
+  microphone: MicrophoneInput,
+): string | null {
+  if (name !== 'range' || microphone === 'robot') {
+    return null;
+  }
+  return (
+    "The range is measured through the robot's microphone only: the distances and the postures " +
+    "that it is run at are the robot's, and so is the gain that it leads to, which the Mac's " +
+    "microphone would say nothing of. Beni listens through the Mac's microphone now. Set " +
+    'BENI_OUTPUT=robot, and leave BENI_INPUT unset or robot.'
+  );
 }

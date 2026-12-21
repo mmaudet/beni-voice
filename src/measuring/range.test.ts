@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from '../audio/frames.ts';
 import type { RangeCondition } from './range-condition.ts';
-import { frameOf, Rig } from './test-rig.ts';
+import { frameOf, reasonOf, Rig } from './test-rig.ts';
 import type { TryKey } from './tries.ts';
 
 // The measurement of the range of "Hé Beni", driven through the measuring session's ports, as the
@@ -762,6 +762,49 @@ describe('the highest voice peak and the largest gain', () => {
 
     expect(result).toEqual({ ok: true });
     expect(rig.lines).toHaveLength(2);
+  });
+});
+
+describe('the range through the Mac microphone', () => {
+  it('is refused, with the reason, before anything is touched', async () => {
+    const rig = new Rig('mac');
+
+    const result = await rig.run({
+      microphone: 'mac',
+      tries: { measurement: 'range', conditions: [ONE_METER_SEATED] },
+    });
+
+    expect(reasonOf(result)).toBe(
+      "The range is measured through the robot's microphone only: the distances and the postures " +
+        "that it is run at are the robot's, and so is the gain that it leads to, which the Mac's " +
+        "microphone would say nothing of. Beni listens through the Mac's microphone now. Set " +
+        'BENI_OUTPUT=robot, and leave BENI_INPUT unset or robot.',
+    );
+    expect(rig.events).toEqual([]);
+    expect(rig.microphone.starts).toBe(0);
+    expect(rig.operator.reads).toBe(0);
+  });
+
+  it("is refused with the robot's output too when its input is the Mac's, and the robot is left alone", async () => {
+    const rig = new Rig('robot');
+
+    const result = await rig.run({
+      microphone: 'mac',
+      tries: { measurement: 'range', conditions: [ONE_METER_SEATED] },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(rig.events).toEqual([]);
+  });
+
+  it('is not refused for the other measurements, which the Mac measures', async () => {
+    // The run is stopped before it starts, which ends it as soon as it is let past the refusals.
+    const rig = new Rig('mac');
+    rig.stop.abort();
+
+    const result = await rig.run({ microphone: 'mac', tries: { measurement: 'phrase-end' } });
+
+    expect(result).toEqual({ ok: true });
   });
 });
 
