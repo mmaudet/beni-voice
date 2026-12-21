@@ -18,8 +18,6 @@ import {
 /** What a measurement is told of each frame of the audio, in order, after the trial gain. */
 export interface Hearing {
   readonly frame: AudioFrame;
-  /** The wake word detector's score for the phrase in the frame. */
-  readonly score: number;
   /** The wake word detector's verdict on the frame: whether it wakes Beni. */
   readonly woke: boolean;
 }
