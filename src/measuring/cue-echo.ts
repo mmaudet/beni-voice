@@ -10,7 +10,8 @@ import type { Hearing, InOrder, TriesMeasurement, Try, TryStep } from './try-run
 
 /**
  * How long, once the cue is said, a try waits for a first frame of speech before it is a try with
- * no echo. Frames of speech that came before the cue was said count: the cue is heard as it is said.
+ * no echo. Speech counts from when the cue begins to sound, so the cue is heard as it is said, and
+ * a sound heard before it begins to sound counts for nothing.
  */
 const NO_ECHO_WINDOW_MS = 5000;
 const NO_ECHO_WINDOW_FRAMES = computeFrameCount(NO_ECHO_WINDOW_MS);
