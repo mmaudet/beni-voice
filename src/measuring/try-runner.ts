@@ -8,6 +8,7 @@ import {
   summarizeTries,
   type TryKey,
   type TryOutcome,
+  type TryWords,
 } from './tries.ts';
 
 // Runs a measurement in tries, whichever it is: the operator starts a try with Enter, and cuts the
@@ -40,6 +41,11 @@ export interface TriesMeasurement {
   readonly name: string;
   /** The figures that a try gives, in the order of the figures of its outcome. */
   readonly figures: readonly FigureKind[];
+  /**
+   * What its tries that gave figures, and those that gave none, are called, as its lines say them:
+   * a try that woke Beni and one with no wake-up, a try with an echo and one with none.
+   */
+  readonly words: TryWords;
   /** What the operator does in a try, for the notice that opens the run, such as `say "Hé Beni"`. */
   readonly asks: string;
   /**
@@ -100,6 +106,7 @@ export class TryRunner {
     this.#listing = {
       label: { measurement: measurement.name, output, microphone, gainDb },
       figures: measurement.figures,
+      words: measurement.words,
       total: count,
     };
   }
@@ -170,7 +177,7 @@ export class TryRunner {
     return { kind: 'done' };
   }
 
-  /** The tries that count so far, those that woke Beni and those that did not: a cut try is neither. */
+  /** The tries that count so far, those that gave figures and those that did not: a cut try is neither. */
   #countMade(): number {
     return this.#outcomes.filter((outcome) => outcome.kind !== 'cut').length;
   }

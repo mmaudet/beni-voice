@@ -53,6 +53,7 @@ describe('the figures that a test reads back from the lines of the tries', () =>
   const listing: Listing = {
     label: { measurement: 'end of "Hé Beni"', output: 'robot', microphone: 'mac', gainDb: 12 },
     figures: [{ name: 'tail', unit: 'ms', decimals: 0 }],
+    words: { measured: 'wake-ups', missed: 'no wake-up' },
     total: 10,
   };
   const label = {
@@ -67,7 +68,7 @@ describe('the figures that a test reads back from the lines of the tries', () =>
       outcome: { kind: 'measured', figures: [288] },
       read: { outcome: 'measured', tailMs: 288 },
     },
-    { outcome: { kind: 'no-wake-up' }, read: { outcome: 'no wake-up', tailMs: null } },
+    { outcome: { kind: 'missed' }, read: { outcome: 'no wake-up', tailMs: null } },
     { outcome: { kind: 'cut' }, read: { outcome: 'cut', tailMs: null } },
   ])('are those of the line of a try that $outcome.kind', ({ outcome, read }) => {
     expect(parseTryLine(formatTry(listing, 7, outcome))).toEqual({ ...label, number: 7, ...read });
@@ -76,7 +77,7 @@ describe('the figures that a test reads back from the lines of the tries', () =>
   it('are those of the line that sums the tries up', () => {
     const line = formatSummary(listing, {
       tries: 10,
-      wakeUps: 9,
+      measured: 9,
       figures: [{ median: 288, maximum: 352 }],
     });
 
@@ -92,7 +93,7 @@ describe('the figures that a test reads back from the lines of the tries', () =>
   it('are none for the median and the maximum of no wake-up', () => {
     const line = formatSummary(listing, {
       tries: 3,
-      wakeUps: 0,
+      measured: 0,
       figures: [{ median: null, maximum: null }],
     });
 

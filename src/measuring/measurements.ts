@@ -14,8 +14,9 @@ import type { TriesMeasurement } from './try-runner.ts';
  *
  * The keys, the numbering and the cutting of the tries, the label and the line of each try are the
  * runner's, and come with it, and so are the median and the maximum of a figure (statistics.ts).
- * The summary line is not general: it counts the wake-ups out of the tries, which the tries of a
- * measurement have only if they wake Beni, and a measurement whose tries do not shapes its own.
+ * The summary line is shaped by the measurement: it counts the tries that gave figures out of those
+ * that were made, in the measurement's own `words`, the wake-ups of one and the echoes of another,
+ * and a try that gave none says so in them too, as `no wake-up` or `no echo`.
  */
 export const MEASUREMENTS = ['phrase-end'] as const;
 

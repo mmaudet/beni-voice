@@ -3,7 +3,7 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
 import type { VoiceMeter, VoiceMetering } from './meters.ts';
 import { SpeechEnd } from './speech-end.ts';
-import type { FigureKind } from './tries.ts';
+import type { FigureKind, TryWords } from './tries.ts';
 import type { Hearing, TriesMeasurement, Try, TryStep } from './try-runner.ts';
 
 /** What the operator says to wake Beni, in each of the session's languages. */
@@ -62,6 +62,7 @@ interface Tail {
 export class PhraseEnd implements TriesMeasurement {
   readonly name: string;
   readonly figures: readonly FigureKind[] = [{ name: 'tail', unit: 'ms', decimals: 0 }];
+  readonly words: TryWords = { measured: 'wake-ups', missed: 'no wake-up' };
   readonly asks: string;
   readonly #voice: VoiceMeter;
   readonly #phrase: string;
@@ -160,7 +161,7 @@ export class PhraseEnd implements TriesMeasurement {
     }
     phase.framesHeard += 1;
     return phase.framesHeard >= WAKE_UP_WINDOW_FRAMES
-      ? { kind: 'ended', outcome: { kind: 'no-wake-up' } }
+      ? { kind: 'ended', outcome: { kind: 'missed' } }
       : UNDER_WAY;
   }
 
