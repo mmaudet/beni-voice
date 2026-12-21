@@ -4,10 +4,14 @@ import type { CueOutput } from './cue.ts';
 import { CueEcho } from './cue-echo.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
 import { PhraseEnd, WAKE_PHRASES } from './phrase-end.ts';
-import { RangeSeries } from './range-series.ts';
 import type { RangeCondition } from './range-condition.ts';
-import type { RunnerSettings, TriesMeasurement, TriesRun } from './try-runner.ts';
-import { TryRunner } from './try-runner.ts';
+import { RangeSeries } from './range-series.ts';
+import {
+  type RunnerSettings,
+  type TriesMeasurement,
+  type TriesRun,
+  TryRunner,
+} from './try-runner.ts';
 
 /**
  * The measurements that the operator runs in tries, by the name that the command takes them by. A
