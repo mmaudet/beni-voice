@@ -86,15 +86,16 @@ const FLAGS = [GAIN_FLAG, TRIES_FLAG];
 const WHOLE_NUMBER = /^(0|[1-9]\d*)$/;
 
 /**
- * Reads the arguments that follow `npm run measure --`: the measurement to run in tries, and
- * --tries and --gain with their value, as --gain 12 or --gain=12, in any order.
+ * Reads the arguments that follow `npm run measure --`: the measurement to run in tries, with the
+ * conditions that it is run at if it takes any, and --tries and --gain with their value, as
+ * --gain 12 or --gain=12, in any order.
  */
 export function parseMeasureArguments(args: readonly string[]): MeasureArguments {
   if (args.some((argument) => argument === '--help' || argument === '-h')) {
     return { kind: 'help' };
   }
   const values = new Map<string, string>();
-  const measurements: string[] = [];
+  const names: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] ?? '';
     const flag = FLAGS.find((name) => argument === name || argument.startsWith(`${name}=`));
@@ -102,7 +103,7 @@ export function parseMeasureArguments(args: readonly string[]): MeasureArguments
       if (argument.startsWith('-')) {
         return invalid(`The measuring command does not take "${argument}".`);
       }
-      measurements.push(argument);
+      names.push(argument);
       continue;
     }
     if (values.has(flag)) {
@@ -123,7 +124,7 @@ export function parseMeasureArguments(args: readonly string[]): MeasureArguments
   if (!gain.ok) {
     return invalid(gain.error);
   }
-  const tries = readTriesRequest(values.get(TRIES_FLAG), measurements);
+  const tries = readTriesRequest(values.get(TRIES_FLAG), names);
   return tries.ok ? { kind: 'run', gainDb: gain.value, tries: tries.value } : invalid(tries.error);
 }
 
@@ -149,12 +150,15 @@ function readGain(text: string | undefined): Parsed<number> {
       };
 }
 
-/** The measurement and the number of tries that the arguments name; null for no measurement. */
+/**
+ * The measurement, its conditions and the number of tries that the arguments name; null for no
+ * measurement. `names` are the arguments that are no flag: the measurement, then its conditions.
+ */
 function readTriesRequest(
   triesText: string | undefined,
-  measurements: readonly string[],
+  names: readonly string[],
 ): Parsed<TriesRequest | null> {
-  const [name, ...others] = measurements;
+  const [name, ...others] = names;
   if (name === undefined) {
     return triesText === undefined
       ? { ok: true, value: null }
