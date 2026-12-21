@@ -11,6 +11,7 @@ import type { CueOutput } from './cue.ts';
 import { formatMeasurement, type Measurement } from './line.ts';
 import { type MeasurementName, makeTriesRun } from './measurements.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
+import type { RangeCondition } from './range-condition.ts';
 import type { TryKey } from './tries.ts';
 import type { InOrder, RunStep, TriesRun } from './try-runner.ts';
 
@@ -61,6 +62,11 @@ export interface TriesOptions {
   readonly language: SessionLanguage;
   /** How much silence ends a question, as the question's settings have it. */
   readonly questionSilenceMs: number;
+  /**
+   * For the range, the conditions that it is run at, in order, which the operator states: `count`
+   * tries at each. The other measurements have none.
+   */
+  readonly conditions?: readonly RangeCondition[];
 }
 
 export interface MeasuringOptions {
@@ -386,6 +392,7 @@ function makeTriesMode(
       cue,
       language: tries.language,
       questionSilenceMs: tries.questionSilenceMs,
+      conditions: tries.conditions ?? [],
     },
     {
       count: tries.count,

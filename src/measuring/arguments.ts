@@ -1,5 +1,11 @@
 import { isGainDb, MAX_GAIN_DB } from '../audio/gain.ts';
 import { MEASUREMENTS, type MeasurementName } from './measurements.ts';
+import {
+  nameRangeCondition,
+  parseRangeCondition,
+  RANGE_CONDITION_NAMES,
+  type RangeCondition,
+} from './range-condition.ts';
 
 /** How many tries a measurement is run in when the command is not told, and the most that it takes. */
 const DEFAULT_TRIES = 10;
@@ -11,6 +17,11 @@ const DESCRIPTIONS: Readonly<Record<MeasurementName, readonly string[]>> = {
   'cue-echo': [
     "how long Beni's listening cue keeps coming back to the microphone after it is said,",
     'and, with the robot output, how long the robot takes to hand over its speaker',
+  ],
+  range: [
+    'how well "Hé Beni, quelle heure est-il ?" is heard from a distance, through the robot\'s',
+    'microphone only: the noise, the level of the voice, the wake score and the gap before the',
+    'rest of the sentence, and the largest gain that keeps the 1 m voice under full scale',
   ],
 };
 
@@ -29,12 +40,15 @@ function describeMeasurements(): string {
 
 /** What the command prints for --help, and with each refusal of its arguments. */
 export const MEASURE_USAGE =
-  'Usage: npm run measure -- [<measurement>] [--tries <n>] [--gain <dB>]\n' +
+  'Usage: npm run measure -- [<measurement> [<condition>...]] [--tries <n>] [--gain <dB>]\n' +
   '  <measurement>  a measurement to run in tries, which Enter starts a try of and Space cuts:\n' +
   describeMeasurements() +
   '                 With none, it prints a line of figures for each half second, until Ctrl-C.\n' +
-  `  --tries <n>    how many tries the measurement is run in: a whole number from 1 to ${String(MAX_TRIES)}\n` +
-  `                 (${String(DEFAULT_TRIES)} by default)\n` +
+  '  <condition>    where the range is run, one or more, in the order to measure them: how far the\n' +
+  "                 presenter stands from the robot and the robot's posture, which the command\n" +
+  `                 neither sets nor reads: ${RANGE_CONDITION_NAMES.join(', ')}\n` +
+  '  --tries <n>    how many tries the measurement is run in, and at each condition for the range:\n' +
+  `                 a whole number from 1 to ${String(MAX_TRIES)} (${String(DEFAULT_TRIES)} by default)\n` +
   "  --gain <dB>    a trial gain for the microphone's frames, applied before the detectors read\n" +
   `                 them: a whole number of dB from 0 to ${String(MAX_GAIN_DB)} (0 by default)\n` +
   'In tries, Enter starts a try and the figure of each is printed as it ends. Space cuts the try\n' +
@@ -43,7 +57,10 @@ export const MEASURE_USAGE =
 /** The measurement that the command runs in tries, and how many tries it is run in. */
 export interface TriesRequest {
   readonly measurement: MeasurementName;
+  /** How many tries it is run in: for the range, at each of its conditions. */
   readonly count: number;
+  /** For the range, the conditions that it is run at, in the order named; the others have none. */
+  readonly conditions?: readonly RangeCondition[];
 }
 
 /** What the arguments of the command ask for, or why they cannot be done. */
@@ -137,7 +154,7 @@ function readTriesRequest(
   triesText: string | undefined,
   measurements: readonly string[],
 ): Parsed<TriesRequest | null> {
-  const [name, second] = measurements;
+  const [name, ...others] = measurements;
   if (name === undefined) {
     return triesText === undefined
       ? { ok: true, value: null }
@@ -145,15 +162,6 @@ function readTriesRequest(
           ok: false,
           error: `${TRIES_FLAG} needs a measurement to run in tries: ${MEASUREMENTS.join(', ')}.`,
         };
-  }
-  if (second !== undefined) {
-    return {
-      ok: false,
-      error:
-        name === second
-          ? `Only one measurement runs at a time, and "${name}" is given twice.`
-          : `Only one measurement runs at a time, not "${name}" and "${second}".`,
-    };
   }
   const measurement = MEASUREMENTS.find((known) => known === name);
   if (measurement === undefined) {
@@ -164,18 +172,91 @@ function readTriesRequest(
         `${MEASUREMENTS.join(', ')}.`,
     };
   }
-  if (triesText === undefined) {
-    return { ok: true, value: { measurement, count: DEFAULT_TRIES } };
+  const conditions =
+    measurement === 'range' ? readConditions(others) : readNoConditions(name, others);
+  if (!conditions.ok) {
+    return conditions;
   }
-  const count = WHOLE_NUMBER.test(triesText) ? Number(triesText) : Number.NaN;
+  const count = readCount(triesText);
+  if (!count.ok) {
+    return count;
+  }
+  return {
+    ok: true,
+    value:
+      measurement === 'range'
+        ? { measurement, count: count.value, conditions: conditions.value }
+        : { measurement, count: count.value },
+  };
+}
+
+/** The number of tries that --tries gave, 10 when it is not given. */
+function readCount(text: string | undefined): Parsed<number> {
+  if (text === undefined) {
+    return { ok: true, value: DEFAULT_TRIES };
+  }
+  const count = WHOLE_NUMBER.test(text) ? Number(text) : Number.NaN;
   return count >= 1 && count <= MAX_TRIES
-    ? { ok: true, value: { measurement, count } }
+    ? { ok: true, value: count }
     : {
         ok: false,
         error:
           `The number of tries after ${TRIES_FLAG} is a whole number from 1 to ` +
-          `${String(MAX_TRIES)}, not "${triesText}".`,
+          `${String(MAX_TRIES)}, not "${text}".`,
       };
+}
+
+/** What follows a measurement that is run at no condition: nothing, as only one runs at a time. */
+function readNoConditions(name: string, others: readonly string[]): Parsed<readonly never[]> {
+  const [second] = others;
+  if (second === undefined) {
+    return { ok: true, value: [] };
+  }
+  if (parseRangeCondition(second) !== null) {
+    return {
+      ok: false,
+      error: `"${second}" is a condition of the range, and "${name}" is run at none.`,
+    };
+  }
+  return {
+    ok: false,
+    error:
+      name === second
+        ? `Only one measurement runs at a time, and "${name}" is given twice.`
+        : `Only one measurement runs at a time, not "${name}" and "${second}".`,
+  };
+}
+
+/** The conditions that follow the range, in order: one at least, and each once. */
+function readConditions(names: readonly string[]): Parsed<readonly RangeCondition[]> {
+  if (names.length === 0) {
+    return {
+      ok: false,
+      error:
+        'The range is run at the conditions that you name after it, in the order to measure ' +
+        `them: ${RANGE_CONDITION_NAMES.join(', ')}.`,
+    };
+  }
+  const conditions: RangeCondition[] = [];
+  for (const name of names) {
+    const condition = parseRangeCondition(name);
+    if (condition === null) {
+      return {
+        ok: false,
+        error:
+          `"${name}" is no condition of the range: its conditions are ` +
+          `${RANGE_CONDITION_NAMES.join(', ')}.`,
+      };
+    }
+    if (conditions.some((known) => nameRangeCondition(known) === name)) {
+      return {
+        ok: false,
+        error: `The range is run once at each condition, and "${name}" is given twice.`,
+      };
+    }
+    conditions.push(condition);
+  }
+  return { ok: true, value: conditions };
 }
 
 function invalid(error: string): MeasureArguments {

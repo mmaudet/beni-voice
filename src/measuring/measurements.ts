@@ -3,6 +3,8 @@ import type { CueOutput } from './cue.ts';
 import { CueEcho } from './cue-echo.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
 import { PhraseEnd, WAKE_PHRASES } from './phrase-end.ts';
+import { RangeSeries } from './range-series.ts';
+import type { RangeCondition } from './range-condition.ts';
 import type { TriesMeasurement, TriesRun, TryRunnerOptions } from './try-runner.ts';
 import { TryRunner } from './try-runner.ts';
 
@@ -25,10 +27,10 @@ import { TryRunner } from './try-runner.ts';
  * order of the audio by the runner, as it is told of the keys.
  *
  * What `MAKERS` makes is the run that the session drives: a runner of the measurement's tries for
- * most, and, for a measurement that is run at several conditions one after the other, a run of its
- * own that has a runner for each condition.
+ * most, and, for a measurement that is run at several conditions one after the other, such as the
+ * range (range-series.ts), a run of its own that has a runner for each condition.
  */
-export const MEASUREMENTS = ['phrase-end', 'cue-echo'] as const;
+export const MEASUREMENTS = ['phrase-end', 'cue-echo', 'range'] as const;
 
 export type MeasurementName = (typeof MEASUREMENTS)[number];
 
@@ -42,6 +44,8 @@ export interface MeasurementSettings {
   readonly language: SessionLanguage;
   /** How much silence ends a question, as the question's settings have it. */
   readonly questionSilenceMs: number;
+  /** The conditions that the range is run at, in order, which the operator states; none for the others. */
+  readonly conditions: readonly RangeCondition[];
 }
 
 /** What a run of tries is made with, beside the measurement: its count, its output, how it prints. */
@@ -77,6 +81,14 @@ const MAKERS: Readonly<
       silenceMs: settings.questionSilenceMs,
     });
   }),
+  range: (settings, runner) =>
+    new RangeSeries({
+      conditions: settings.conditions,
+      voice: settings.voice,
+      language: settings.language,
+      questionSilenceMs: settings.questionSilenceMs,
+      runner,
+    }),
 };
 
 /** Makes the run that the session drives for a measurement, from what it is made from and run with. */
