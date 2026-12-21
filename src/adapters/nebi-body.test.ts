@@ -10,6 +10,7 @@ import type {
   RobotBody,
   Synthesis,
 } from '../conversation/ports.ts';
+import type { SpeechMeter } from '../measuring/meters.ts';
 import { FakeClock } from './fake-clock.ts';
 import {
   closeFakeHttpServers,
@@ -18,7 +19,6 @@ import {
   type RecordedRequest,
   startFakeHttpServer,
 } from './fake-http-server.ts';
-import type { SpeechMeter } from '../measuring/meters.ts';
 import { FakeIntercom } from './fake-intercom.ts';
 import { makeNebiBody, makeNebiBodyWithMeter } from './nebi-body.ts';
 import { makeNebiIntercom } from './nebi-intercom.ts';
