@@ -10,6 +10,7 @@ import type {
   WakeWordReading,
 } from '../conversation/ports.ts';
 import { describeError, isNotFoundError } from '../errors.ts';
+import type { WakeWordFigures, WakeWordMeter, WakeWordMetering } from '../measuring/meters.ts';
 
 /** Where the model is kept, in a folder that git ignores. */
 export const WAKE_WORD_MODEL_PATH: string = fileURLToPath(
@@ -36,7 +37,12 @@ export interface LivekitWakeWordOptions {
 }
 
 export type StartedWakeWordDetector =
-  | { readonly ok: true; readonly detector: WakeWordDetector }
+  | {
+      readonly ok: true;
+      readonly detector: WakeWordDetector;
+      /** The same detector, as the command that measures reads it: its figures beside its verdict. */
+      readonly meter: WakeWordMeter;
+    }
   | { readonly ok: false; readonly error: string };
 
 /**
@@ -72,10 +78,11 @@ export async function startLivekitWakeWordDetector(
       error: `the wake word model at ${modelPath} could not be loaded: ${describeError(error)}`,
     };
   }
-  return { ok: true, detector: new LivekitWakeWordDetector(model) };
+  const detector = new LivekitWakeWordDetector(model);
+  return { ok: true, detector, meter: detector };
 }
 
-class LivekitWakeWordDetector implements WakeWordDetector {
+class LivekitWakeWordDetector implements WakeWordDetector, WakeWordMeter {
   readonly #model: WakeWordModel;
   /**
    * How many detections have started. The model remembers the audio that it heard, which makes it
@@ -87,7 +94,7 @@ class LivekitWakeWordDetector implements WakeWordDetector {
     this.#model = model;
   }
 
-  start(): WakeWordDetection {
+  start(): LivekitWakeWordDetection {
     this.#started += 1;
     const number = this.#started;
     return new LivekitWakeWordDetection(this.#model, () => this.#started === number);
@@ -99,7 +106,7 @@ class LivekitWakeWordDetector implements WakeWordDetector {
  * is the audio's, not the clock's, so that frames handed over faster than a microphone hands them
  * count as much.
  */
-class LivekitWakeWordDetection implements WakeWordDetection {
+class LivekitWakeWordDetection implements WakeWordDetection, WakeWordMetering {
   readonly #model: WakeWordModel;
   /** Whether no other detection has started since, so that the model still has this one's audio. */
   readonly #hasTheModel: () => boolean;
@@ -115,7 +122,13 @@ class LivekitWakeWordDetection implements WakeWordDetection {
     this.#forgotten = model.reset();
   }
 
+  /** The verdict of read, which is all that the conversation core asks of a frame. */
   async detect(frame: AudioFrame): Promise<WakeWordReading> {
+    const figures = await this.read(frame);
+    return figures.ok ? { ok: true, woke: figures.woke } : figures;
+  }
+
+  async read(frame: AudioFrame): Promise<WakeWordFigures> {
     try {
       await this.#forgotten;
       // Nothing is awaited between this check and the model's queue, which another detection that
@@ -129,7 +142,13 @@ class LivekitWakeWordDetection implements WakeWordDetection {
       const scores = await this.#model.predict(frame);
       this.#samplesHeard += frame.length;
       const heardAtMs = (this.#samplesHeard * 1000) / MICROPHONE_SAMPLE_RATE;
-      return { ok: true, woke: this.#gate.check(scores, heardAtMs) !== null };
+      return {
+        ok: true,
+        // The model scores each model that it holds, this one's under its name, and 0 for a frame
+        // that completes no step of 80 ms. A score that is missing could not wake anyone.
+        score: scores[MODEL_NAME] ?? 0,
+        woke: this.#gate.check(scores, heardAtMs) !== null,
+      };
     } catch (error: unknown) {
       return { ok: false, error: `the wake word detector failed: ${describeError(error)}` };
     }

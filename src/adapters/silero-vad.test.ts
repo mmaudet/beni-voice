@@ -17,6 +17,7 @@ import {
   QuestionListening,
   type QuestionSettings,
 } from '../conversation/question-listening.ts';
+import type { VoiceMeter, VoiceMetering } from '../measuring/meters.ts';
 import { makeSayVoice } from './say-voice.ts';
 import { SILERO_MODEL_PATH } from './silero-model.ts';
 import { startSileroVoiceDetector } from './silero-vad.ts';
@@ -56,6 +57,7 @@ const describeOrSkip = describe.skipIf(skipSpeech);
 const itOrSkip = it.skipIf(skipSpeech);
 
 let detector: VoiceDetector;
+let meter: VoiceMeter;
 const spoken = new Map<string, readonly AudioFrame[]>();
 // say cannot write to a pipe, so it writes each question to a file in this folder, which
 // makeSayVoice deletes as soon as it has read it: the audio stays in memory.
@@ -73,6 +75,7 @@ beforeAll(async () => {
     throw new Error(started.error);
   }
   detector = started.detector;
+  meter = started.meter;
   for (const { language, text } of QUESTIONS) {
     spoken.set(text, await sayFrames(sayVoice, language, text));
   }
@@ -169,6 +172,69 @@ describeOrSkip('two detections at once', () => {
 
     expect(together.first).toEqual(aloneFirst);
     expect(together.second).toEqual(aloneSecond);
+  });
+});
+
+/** What the metering reads in each frame, in order. */
+async function readAll(
+  metering: VoiceMetering,
+  frames: readonly AudioFrame[],
+): Promise<{ readonly probability: number; readonly activity: VoiceActivity }[]> {
+  const figures = [];
+  for (const frame of frames) {
+    const read = await metering.read(frame);
+    if (!read.ok) {
+      throw new Error(read.error);
+    }
+    figures.push(read);
+  }
+  return figures;
+}
+
+describeOrSkip.each(QUESTIONS)(
+  'the figures that the voice detector reads in a question said in $name',
+  ({ text }) => {
+    it('gives, for each frame, the verdict that the detector gives', async () => {
+      const speech = getSpoken(spoken, text);
+      const frames = [...silence(SECOND_FRAMES), ...speech, ...silence(SECOND_FRAMES)];
+
+      const figures = await readAll(meter.start(), frames);
+
+      expect(figures.map((figure) => figure.activity)).toEqual(
+        await detectAll(detector.start(), frames),
+      );
+    });
+
+    it('gives a probability from 0 to 1, under the speech threshold in silence, and over it in the speech', async () => {
+      const speech = getSpoken(spoken, text);
+
+      const figures = await readAll(meter.start(), [
+        ...silence(SECOND_FRAMES),
+        ...speech,
+        ...silence(SECOND_FRAMES),
+      ]);
+
+      const probabilities = figures.map((figure) => figure.probability);
+      expect(probabilities.every((probability) => probability >= 0 && probability <= 1)).toBe(true);
+      expect(Math.max(...probabilities.slice(0, SECOND_FRAMES))).toBeLessThan(0.5);
+      expect(
+        Math.max(...probabilities.slice(SECOND_FRAMES, SECOND_FRAMES + speech.length)),
+      ).toBeGreaterThanOrEqual(0.5);
+    });
+  },
+);
+
+describe('the figures that the voice detector reads in a frame that is not 32 ms of the microphone', () => {
+  it('are refused, with why, as the verdict is', async () => {
+    const frame = new Int16Array(100);
+
+    const figures = await meter.start().read(frame);
+
+    expect(figures).toEqual({
+      ok: false,
+      error: 'the voice detector takes frames of 512 samples, not 100',
+    });
+    expect(figures).toEqual(await detector.start().detect(frame));
   });
 });
 

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type AudioFrame, FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type { WakeWordDetection, WakeWordDetector } from '../conversation/ports.ts';
+import type { WakeWordMeter, WakeWordMetering } from '../measuring/meters.ts';
 import { startLivekitWakeWordDetector, WAKE_WORD_MODEL_PATH } from './livekit-wake-word.ts';
 import { makeSayVoice } from './say-voice.ts';
 import {
@@ -94,6 +95,27 @@ async function findWakeUps(
   return wakeUps;
 }
 
+/** What the metering reads in each frame, in order. */
+async function readAll(
+  metering: WakeWordMetering,
+  frames: readonly AudioFrame[],
+): Promise<{ readonly score: number; readonly woke: boolean }[]> {
+  const figures = [];
+  for (const frame of frames) {
+    const read = await metering.read(frame);
+    if (!read.ok) {
+      throw new Error(read.error);
+    }
+    figures.push(read);
+  }
+  return figures;
+}
+
+/** The index of each frame at which the figures say that the phrase is heard. */
+function findWakeUpsIn(figures: readonly { readonly woke: boolean }[]): number[] {
+  return figures.flatMap((figure, index) => (figure.woke ? [index] : []));
+}
+
 /** Checks that the wake-up falls as the phrase ends, which comes after a second of silence. */
 function expectWakeUpAsThePhraseEnds(wakeUp: number | undefined, phraseFrames: number): void {
   const fromTheEnd = (wakeUp ?? Number.NaN) - (SECOND_FRAMES + phraseFrames);
@@ -107,6 +129,7 @@ function expectWakeUpAsThePhraseEnds(wakeUp: number | undefined, phraseFrames: n
 
 describeOrSkip('the wake word detector, on phrases said by say', () => {
   let detector: WakeWordDetector;
+  let meter: WakeWordMeter;
   const spoken = new Map<string, readonly AudioFrame[]>();
   // say cannot write to a pipe, so it writes each phrase to a file in this folder, which
   // makeSayVoice deletes as soon as it has read it: the audio stays in memory.
@@ -118,6 +141,7 @@ describeOrSkip('the wake word detector, on phrases said by say', () => {
       throw new Error(started.error);
     }
     detector = started.detector;
+    meter = started.meter;
     const voice = makeSayVoice({
       voices: SAY_VOICES,
       tempDir: sayFolder,
@@ -236,6 +260,78 @@ describeOrSkip('the wake word detector, on phrases said by say', () => {
 
     expect(await findWakeUps(detector.start(), soon)).toHaveLength(1);
     expect(await findWakeUps(detector.start(), later)).toHaveLength(2);
+  });
+
+  describe('as the command that measures reads it', () => {
+    it('gives, for each frame, the verdict that the detector gives', async () => {
+      const frames = [
+        ...silence(SECOND_FRAMES),
+        ...getSpoken(spoken, 'Hé Beni'),
+        ...silence(2 * SECOND_FRAMES),
+      ];
+      const wakeUps = await findWakeUps(detector.start(), frames);
+
+      const figures = await readAll(meter.start(), frames);
+
+      expect(wakeUps).toHaveLength(1);
+      expect(findWakeUpsIn(figures)).toEqual(wakeUps);
+    });
+
+    it('gives a score from 0 to 1, under the threshold in silence and over it as the phrase ends', async () => {
+      const phrase = getSpoken(spoken, 'Hé Beni');
+
+      const figures = await readAll(meter.start(), [
+        ...silence(SECOND_FRAMES),
+        ...phrase,
+        ...silence(SECOND_FRAMES),
+      ]);
+
+      const scores = figures.map((figure) => figure.score);
+      expect(scores.every((score) => score >= 0 && score <= 1)).toBe(true);
+      expect(Math.max(...scores.slice(0, SECOND_FRAMES))).toBeLessThan(0.5);
+      expect(Math.max(...scores.slice(SECOND_FRAMES))).toBeGreaterThanOrEqual(0.5);
+    });
+
+    it('gives a score of 0 for a frame that completes no step of 80 ms, and a score for the others', async () => {
+      const figures = await readAll(meter.start(), [
+        ...silence(SECOND_FRAMES),
+        ...getSpoken(spoken, 'Hé Beni'),
+      ]);
+
+      const scores = figures.map((figure) => figure.score);
+      expect(scores.filter((score) => score === 0).length).toBeGreaterThan(0);
+      expect(scores.filter((score) => score > 0).length).toBeGreaterThan(0);
+    });
+
+    it('gives the score before the debounce, which the phrase said again within 2 s still has', async () => {
+      const phrase = getSpoken(spoken, 'Hé Beni');
+      const frames = [
+        ...silence(SECOND_FRAMES),
+        ...phrase,
+        ...silence(SHORT_PAUSE_FRAMES),
+        ...phrase,
+        ...silence(SECOND_FRAMES),
+      ];
+
+      const figures = await readAll(meter.start(), frames);
+
+      const [firstWakeUp] = findWakeUpsIn(figures);
+      const afterIt = figures.slice((firstWakeUp ?? Number.NaN) + 1);
+      expect(findWakeUpsIn(figures)).toHaveLength(1);
+      expect(afterIt.some((figure) => figure.score >= 0.5 && !figure.woke)).toBe(true);
+    });
+
+    it('refuses the frames of a metering that another one has replaced, as it does a detection', async () => {
+      const first = meter.start();
+      meter.start();
+
+      const figures = await first.read(new Int16Array(FRAME_SAMPLES));
+
+      expect(figures).toEqual({
+        ok: false,
+        error: 'the wake word detector went on to another detection, which has the model now',
+      });
+    });
   });
 });
 
