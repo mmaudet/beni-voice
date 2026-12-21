@@ -13,10 +13,10 @@ import {
 import { formatLabel, type TryKey, writeFigure } from './tries.ts';
 import {
   type Hearing,
+  type RunnerSettings,
   type RunStep,
   type TriesRun,
   TryRunner,
-  type TryRunnerOptions,
 } from './try-runner.ts';
 
 export interface RangeSeriesOptions {
@@ -29,7 +29,7 @@ export interface RangeSeriesOptions {
   /** The time after a wake-up in which the wake word detector wakes Beni no more, by its own rule. */
   readonly debounceMs: number;
   /** What the tries of each condition are run with: how many, where they print and say. */
-  readonly runner: Omit<TryRunnerOptions, 'measurement'>;
+  readonly runner: RunnerSettings;
 }
 
 /** A condition of the series, and the run of tries that measures it. */
@@ -61,7 +61,7 @@ export class RangeSeries implements TriesRun {
   readonly asks: string;
   readonly notes: readonly string[];
   readonly #stages: readonly Stage[];
-  readonly #runner: Omit<TryRunnerOptions, 'measurement'>;
+  readonly #runner: RunnerSettings;
   /** Which condition is under way, counted from 0; past the last once the run is done. */
   #current = 0;
   /** The postures at 1 m that are done, with the highest peak that each gave: null for none. */

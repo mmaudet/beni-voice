@@ -128,6 +128,9 @@ export interface TryRunnerOptions {
   readonly hasEnded: () => boolean;
 }
 
+/** What a run of tries is made with, beside the measurement: its count, its output, how it prints. */
+export type RunnerSettings = Omit<TryRunnerOptions, 'measurement'>;
+
 const GO_ON: RunStep = { kind: 'go-on' };
 
 export class TryRunner implements TriesRun {

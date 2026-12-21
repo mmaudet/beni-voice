@@ -6,7 +6,7 @@ import type { VoiceMeter, WakeWordMeter } from './meters.ts';
 import { PhraseEnd, WAKE_PHRASES } from './phrase-end.ts';
 import { RangeSeries } from './range-series.ts';
 import type { RangeCondition } from './range-condition.ts';
-import type { TriesMeasurement, TriesRun, TryRunnerOptions } from './try-runner.ts';
+import type { RunnerSettings, TriesMeasurement, TriesRun } from './try-runner.ts';
 import { TryRunner } from './try-runner.ts';
 
 /**
@@ -48,9 +48,6 @@ export interface MeasurementSettings {
   /** The conditions that the range is run at, in order, which the operator states; none for the others. */
   readonly conditions: readonly RangeCondition[];
 }
-
-/** What a run of tries is made with, beside the measurement: its count, its output, how it prints. */
-export type RunnerSettings = Omit<TryRunnerOptions, 'measurement'>;
 
 /** Makes the run of a measurement whose tries are all of one kind: a runner of them. */
 function runnerOf(
