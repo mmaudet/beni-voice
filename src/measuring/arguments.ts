@@ -1,5 +1,5 @@
 import { isGainDb, MAX_GAIN_DB } from '../audio/gain.ts';
-import { MEASUREMENTS, type MeasurementName } from './measurements.ts';
+import { MEASUREMENTS, type MeasurementName, takesConditions } from './measurements.ts';
 import {
   nameRangeCondition,
   parseRangeCondition,
@@ -59,7 +59,10 @@ export interface TriesRequest {
   readonly measurement: MeasurementName;
   /** How many tries it is run in: for the range, at each of its conditions. */
   readonly count: number;
-  /** For the range, the conditions that it is run at, in the order named; the others have none. */
+  /**
+   * For a measurement that takes conditions, as the range does, the conditions that it is run at,
+   * in the order named; the others have none.
+   */
   readonly conditions?: readonly RangeCondition[];
 }
 
@@ -176,8 +179,8 @@ function readTriesRequest(
         `${MEASUREMENTS.join(', ')}.`,
     };
   }
-  const conditions =
-    measurement === 'range' ? readConditions(others) : readNoConditions(name, others);
+  const takes = takesConditions(measurement);
+  const conditions = takes ? readConditions(others) : readNoConditions(name, others);
   if (!conditions.ok) {
     return conditions;
   }
@@ -187,10 +190,9 @@ function readTriesRequest(
   }
   return {
     ok: true,
-    value:
-      measurement === 'range'
-        ? { measurement, count: count.value, conditions: conditions.value }
-        : { measurement, count: count.value },
+    value: takes
+      ? { measurement, count: count.value, conditions: conditions.value }
+      : { measurement, count: count.value },
   };
 }
 

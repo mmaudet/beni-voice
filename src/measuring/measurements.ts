@@ -17,7 +17,8 @@ import {
  * The measurements that the operator runs in tries, by the name that the command takes them by. A
  * new one is more than a name here: it is a `TriesMeasurement`, which says how a try of it goes,
  * which figures it gives and what it calls its tries, named here and made in `MAKERS`, which the
- * compiler asks for. What it is made from, beyond the detectors, goes in `MeasurementSettings`,
+ * compiler asks for, and what it takes beyond its name is said in `TAKES`, which the compiler asks
+ * for too. What it is made from, beyond the detectors, goes in `MeasurementSettings`,
  * which the session fills from its `TriesOptions` and its ports, and the command from the config
  * and its outputs (session.ts, measure.ts), and the test rig has its defaults (test-rig.ts). The
  * usage says what it measures (arguments.ts), and the end-to-end tests read its lines with parsers
@@ -103,6 +104,33 @@ export function makeTriesRun(
   return MAKERS[name](settings, runner);
 }
 
+/** What a measurement takes beyond its name, which the command asks for or refuses before it starts. */
+interface Takes {
+  /** Whether the operator names after it the conditions that it is run at, one after the other. */
+  readonly conditions: boolean;
+  /**
+   * Why only the robot's microphone can measure it, as the refusal says it; null when the Mac's
+   * microphone measures it too.
+   */
+  readonly onlyTheRobotsMicrophone: string | null;
+}
+
+const TAKES: Readonly<Record<MeasurementName, Takes>> = {
+  'phrase-end': { conditions: false, onlyTheRobotsMicrophone: null },
+  'cue-echo': { conditions: false, onlyTheRobotsMicrophone: null },
+  range: {
+    conditions: true,
+    onlyTheRobotsMicrophone:
+      "the distances and the postures that it is run at are the robot's, and so is the gain " +
+      "that it leads to, which the Mac's microphone would say nothing of",
+  },
+};
+
+/** Whether the operator names after the measurement the conditions that it is run at. */
+export function takesConditions(name: MeasurementName): boolean {
+  return TAKES[name].conditions;
+}
+
 /**
  * Why a measurement cannot run through a microphone, or null when it can. The refusal comes before
  * anything is touched: the microphone is not started, nor the robot asked for anything.
@@ -111,13 +139,13 @@ export function findMicrophoneRefusal(
   name: MeasurementName,
   microphone: MicrophoneInput,
 ): string | null {
-  if (name !== 'range' || microphone === 'robot') {
+  const reason = TAKES[name].onlyTheRobotsMicrophone;
+  if (reason === null || microphone === 'robot') {
     return null;
   }
   return (
-    "The range is measured through the robot's microphone only: the distances and the postures " +
-    "that it is run at are the robot's, and so is the gain that it leads to, which the Mac's " +
-    "microphone would say nothing of. Beni listens through the Mac's microphone now. Set " +
-    'BENI_OUTPUT=robot, and leave BENI_INPUT unset or robot.'
+    `The ${name} is measured through the robot's microphone only: ${reason}. ` +
+    "Beni listens through the Mac's microphone now. Set BENI_OUTPUT=robot, and leave " +
+    'BENI_INPUT unset or robot.'
   );
 }
