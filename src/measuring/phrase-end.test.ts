@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from '../audio/frames.ts';
-import { frameOf, QUESTION_SILENCE, reads, Rig } from './test-rig.ts';
-import type { TryKey } from './tries.ts';
+import { frameOf, QUESTION_SILENCE, reads, Rig, ScriptedAudio } from './test-rig.ts';
 
 // The measurement of the end of "Hé Beni", driven through the measuring session's ports, as the
 // plain measuring's tests are: the audio is the clock, so each frame of a script is 32 ms, and the
@@ -26,16 +25,8 @@ const TIME_TO_GIVE_UP = 200;
  * Each frame holds a sample of its own, the number of the frame from 1, so that a test can tell
  * which frames a detector was given.
  */
-class Script {
-  readonly audio: (AudioFrame | TryKey)[] = [];
+class Script extends ScriptedAudio {
   readonly frames: AudioFrame[] = [];
-  readonly scores: number[] = [];
-  readonly stretches: number[][] = [];
-
-  key(key: TryKey): this {
-    this.audio.push(key);
-    return this;
-  }
 
   /** The operator starts a try, and has time to say the phrase before the wake-up. */
   try(afterTheWakeUp: string): this {
@@ -70,12 +61,6 @@ class Script {
   strayWakeUp(): this {
     this.#frame(0.9);
     return this;
-  }
-
-  play(rig: Rig): void {
-    rig.microphone.audio = this.audio;
-    rig.wakeWord.scores = this.scores;
-    rig.voice.stretches = this.stretches;
   }
 
   #frame(score: number): void {

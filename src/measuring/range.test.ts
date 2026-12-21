@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AudioFrame } from '../audio/frames.ts';
 import type { RangeCondition } from './range-condition.ts';
-import { frameOf, QUESTION_SILENCE, reasonOf, Rig } from './test-rig.ts';
-import type { TryKey } from './tries.ts';
+import { frameOf, QUESTION_SILENCE, reasonOf, Rig, ScriptedAudio } from './test-rig.ts';
 
 // The measurement of the range of "Hé Beni", driven through the measuring session's ports, as the
 // measurement of the end of the phrase is: the audio is the clock, so each frame of a script is 32
@@ -76,16 +74,7 @@ function soundsOf({
  * stretch of its own at the start of each try's listening, and another at its wake-up, which reads
  * the frames after the wake frame.
  */
-class Script {
-  readonly audio: (AudioFrame | TryKey)[] = [];
-  readonly scores: number[] = [];
-  readonly stretches: number[][] = [];
-
-  key(key: TryKey): this {
-    this.audio.push(key);
-    return this;
-  }
-
+class Script extends ScriptedAudio {
   /** Frames of the room, as it is between the tries. */
   quiet(count: number, amplitude = 100): this {
     for (let index = 0; index < count; index += 1) {
@@ -130,12 +119,6 @@ class Script {
       this.stretches.push(sounds.slice(wakeFrame + 1).map((sound) => sound.probability));
     }
     return this;
-  }
-
-  play(rig: Rig): void {
-    rig.microphone.audio = this.audio;
-    rig.wakeWord.scores = this.scores;
-    rig.voice.stretches = this.stretches;
   }
 
   #frame(amplitude: number, score: number): void {

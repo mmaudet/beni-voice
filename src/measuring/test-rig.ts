@@ -352,6 +352,32 @@ export class ScriptedWakeWord implements WakeWordMeter {
   }
 }
 
+/**
+ * What the script of a measurement's tests holds, which it hands to the rig to play: the audio that
+ * the microphone plays, with the operator's keys between its frames, the score that the wake word
+ * detector reads for each frame, and the probabilities that the voice detector reads in each of its
+ * stretches. A script adds what is its measurement's: the frames of a try, and the sounds of the
+ * cue, which `Sound` names, among them.
+ */
+export class ScriptedAudio<Sound extends CueSounding | CueSaid = never> {
+  readonly audio: (AudioFrame | TryKey | Sound)[] = [];
+  readonly scores: number[] = [];
+  readonly stretches: number[][] = [];
+
+  /** The operator presses a key, where the audio is. */
+  key(key: TryKey): this {
+    this.audio.push(key);
+    return this;
+  }
+
+  /** Hands the script to the rig, which plays it when it runs. */
+  play(rig: Rig): void {
+    rig.microphone.audio = this.audio;
+    rig.wakeWord.scores = this.scores;
+    rig.voice.stretches = this.stretches;
+  }
+}
+
 /** The session's ports and what they were told, in the order that they were told it. */
 export class Rig {
   /** What the ports were asked, and what they printed, in order: lines show as "line". */
