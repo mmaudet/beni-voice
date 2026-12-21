@@ -115,6 +115,81 @@ export function parseSummaryLine(line: string): SummaryLine | null {
   };
 }
 
+/** What the line of a try of the echo of the cue gives: how the try ended, and its figures if it measured. */
+export interface CueTryLine extends TriesLabel {
+  readonly number: number;
+  readonly outcome: 'measured' | 'no echo' | 'cut';
+  /** In ms, counted from the moment the cue was said, which a negative figure comes before. */
+  readonly echoMs: number | null;
+  /** In ms, of a try on the robot's output that measured one; null on the Mac's, which has none. */
+  readonly takeMs: number | null;
+}
+
+/** The median and the maximum of a figure over the tries that gave it, null for no try. */
+export interface FigureSummary {
+  readonly medianMs: number | null;
+  readonly maximumMs: number | null;
+}
+
+/** What the line that sums the tries of the echo of the cue up gives. */
+export interface CueSummaryLine extends TriesLabel {
+  readonly echoes: number;
+  readonly tries: number;
+  readonly echo: FigureSummary;
+  /** Null for the Mac's output, whose line has no take. */
+  readonly take: FigureSummary | null;
+}
+
+const CUE_TRY_LINE_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}try +(?<number>\\d+) {2}` +
+    '(?:echo (?<echo>-?\\d+) ms(?: {2}take (?<take>\\d+) ms)?|(?<noEcho>no echo)|(?<cut>cut))$',
+);
+/** What the summary says of a figure: its median and its maximum, each a figure in ms or "none". */
+function describeFigureSummary(name: string): string {
+  return (
+    `${name} median (?:(?<${name}Median>-?\\d+) ms|none) {2}` +
+    `maximum (?:(?<${name}Maximum>-?\\d+) ms|none)`
+  );
+}
+const CUE_SUMMARY_LINE_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}echoes (?<echoes>\\d+) of (?<tries>\\d+) {2}` +
+    `${describeFigureSummary('echo')}(?: {2}(?<hasTake>)${describeFigureSummary('take')})?$`,
+);
+
+/** Reads the line of a try of the echo of the cue, or gives null for a line that is not one. */
+export function parseCueTryLine(line: string): CueTryLine | null {
+  const groups = CUE_TRY_LINE_PATTERN.exec(line)?.groups;
+  if (groups === undefined) {
+    return null;
+  }
+  return {
+    ...readLabel(groups),
+    number: Number(groups.number),
+    outcome: groups.echo !== undefined ? 'measured' : groups.cut !== undefined ? 'cut' : 'no echo',
+    echoMs: groups.echo === undefined ? null : Number(groups.echo),
+    takeMs: groups.take === undefined ? null : Number(groups.take),
+  };
+}
+
+/** Reads the line that sums the tries of the echo of the cue up, or gives null for another line. */
+export function parseCueSummaryLine(line: string): CueSummaryLine | null {
+  const groups = CUE_SUMMARY_LINE_PATTERN.exec(line)?.groups;
+  if (groups === undefined) {
+    return null;
+  }
+  const read = (name: string): number | null =>
+    groups[name] === undefined ? null : Number(groups[name]);
+  // The empty group of the pattern is there, empty, only when the line has the take's figures too.
+  const hasTake = groups.hasTake !== undefined;
+  return {
+    ...readLabel(groups),
+    echoes: Number(groups.echoes),
+    tries: Number(groups.tries),
+    echo: { medianMs: read('echoMedian'), maximumMs: read('echoMaximum') },
+    take: hasTake ? { medianMs: read('takeMedian'), maximumMs: read('takeMaximum') } : null,
+  };
+}
+
 /**
  * The measuring command, run with node as `npm run measure` runs it, with these arguments and this
  * environment on top of the one of the tests, which a person's terminal would give.
