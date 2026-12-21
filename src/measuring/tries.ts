@@ -1,4 +1,5 @@
 import type { MicrophoneInput, OutputSettings } from '../config.ts';
+import { cutFigure } from './cut-figure.ts';
 import { maximum, median } from './statistics.ts';
 
 // What every measurement that the operator runs in tries shares: how a try ends, the label that
@@ -24,18 +25,29 @@ export interface Label {
 /** A figure that a try gives, with the name and the unit that its lines give it. */
 export interface FigureKind {
   readonly name: string;
+  /** What the figure is in, such as `ms`; empty for a figure that is in none, such as a score. */
   readonly unit: string;
   /** How many decimals a figure is written with. */
   readonly decimals: number;
+  /**
+   * Whether a figure is cut after its decimals and not rounded to them, as a probability or a score
+   * is, so that a figure that reads 0.50 is 0.5 or more.
+   */
+  readonly isTruncated?: boolean;
 }
 
 /**
- * How a try ended: with its figures, in the order of the measurement's, missed, which counts as a
- * try that gave no figure, such as one with no wake-up, or cut by the operator, which counts as
- * none.
+ * A figure of a try, in the order of the measurement's, or null for one that the try could not
+ * give, such as a gap that no second stretch of voice followed.
+ */
+export type TryFigure = number | null;
+
+/**
+ * How a try ended: with its figures, missed, which counts as a try that gave no figure, such as one
+ * with no wake-up, or cut by the operator, which counts as none.
  */
 export type TryOutcome =
-  | { readonly kind: 'measured'; readonly figures: readonly number[] }
+  | { readonly kind: 'measured'; readonly figures: readonly TryFigure[] }
   | { readonly kind: 'missed' }
   | { readonly kind: 'cut' };
 
@@ -96,7 +108,7 @@ export function formatTry(listing: Listing, number: number, outcome: TryOutcome)
   }
 }
 
-function formatFigures(kinds: readonly FigureKind[], figures: readonly number[]): string {
+function formatFigures(kinds: readonly FigureKind[], figures: readonly TryFigure[]): string {
   if (figures.length !== kinds.length) {
     throw new RangeError(
       `a try of this measurement gives ${describeCount(kinds.length, 'figure')}, ` +
@@ -104,10 +116,7 @@ function formatFigures(kinds: readonly FigureKind[], figures: readonly number[])
     );
   }
   return kinds
-    .map(({ name, unit, decimals }, index) => {
-      const figure = figures[index] ?? Number.NaN;
-      return `${name} ${figure.toFixed(decimals)} ${unit}`;
-    })
+    .map((kind, index) => `${kind.name} ${writeFigure(kind, figures[index] ?? null)}`)
     .join('  ');
 }
 
@@ -132,9 +141,11 @@ export function summarizeTries(
     tries: made.length,
     withFigures: figuresByTry.length,
     figures: kinds.map((_, index) => {
+      // A try that could not give a figure, such as a gap that no second stretch of voice followed,
+      // is left out of that figure's statistics, and is in those of the others.
       const figures = figuresByTry.flatMap((tryFigures) => {
         const figure = tryFigures[index];
-        return figure === undefined ? [] : [figure];
+        return figure === undefined || figure === null ? [] : [figure];
       });
       return { median: median(figures), maximum: maximum(figures) };
     }),
@@ -152,8 +163,7 @@ export function formatSummary(listing: Listing, summary: Summary): string {
       maximum: null,
     };
     return (
-      `${kind.name} median ${formatFigure(kind, middle)}  ` +
-      `maximum ${formatFigure(kind, largest)}`
+      `${kind.name} median ${writeFigure(kind, middle)}  ` + `maximum ${writeFigure(kind, largest)}`
     );
   });
   return (
@@ -162,7 +172,26 @@ export function formatSummary(listing: Listing, summary: Summary): string {
   );
 }
 
-/** A figure with its unit, or none, with no unit, for a figure that no try gave. */
-function formatFigure({ unit, decimals }: FigureKind, figure: number | null): string {
-  return figure === null ? 'none' : `${figure.toFixed(decimals)} ${unit}`;
+/**
+ * A figure as its kind writes it, to its decimals and with its unit, if it has one: cut and not
+ * rounded if the kind says so. `none`, with no unit, is a figure that the try could not give, and
+ * `-inf`, `inf` and `nan` are those that are beyond measure: the level of a stretch with no sound in
+ * it is minus infinity.
+ */
+function writeFigure(kind: FigureKind, figure: TryFigure): string {
+  if (figure === null) {
+    return 'none';
+  }
+  const written = writeNumber(kind, figure);
+  return kind.unit === '' ? written : `${written} ${kind.unit}`;
+}
+
+function writeNumber({ decimals, isTruncated }: FigureKind, figure: number): string {
+  if (Number.isNaN(figure)) {
+    return 'nan';
+  }
+  if (!Number.isFinite(figure)) {
+    return figure < 0 ? '-inf' : 'inf';
+  }
+  return isTruncated === true ? cutFigure(figure, decimals) : figure.toFixed(decimals);
 }

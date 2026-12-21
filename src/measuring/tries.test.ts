@@ -27,7 +27,7 @@ const WAKE_UPS: TryWords = { counted: 'wake-ups', missed: 'no wake-up' };
 /** The lines of ten tries of one figure, with the label above. */
 const TEN_TAILS: Listing = { label: LABEL, figures: [TAIL], words: WAKE_UPS, total: 10 };
 
-function measured(...figures: number[]): TryOutcome {
+function measured(...figures: (number | null)[]): TryOutcome {
   return { kind: 'measured', figures };
 }
 
@@ -41,6 +41,21 @@ const ECHO: FigureKind = { name: 'echo', unit: 'ms', decimals: 0 };
 const TAKE: FigureKind = { name: 'take', unit: 'ms', decimals: 0 };
 const ECHOES: TryWords = { counted: 'echoes', missed: 'no echo' };
 const TEN_CUES: Listing = { label: CUE_LABEL, figures: [ECHO, TAKE], words: ECHOES, total: 10 };
+
+/**
+ * The measurement of the range, whose figures are levels, a score that is cut and not rounded, and a
+ * gap that a try may not give.
+ */
+const RANGE_LABEL: Label = { ...LABEL, measurement: 'range at 1 m, seated' };
+const NOISE: FigureKind = { name: 'noise', unit: 'dBFS', decimals: 1 };
+const WAKE: FigureKind = { name: 'wake', unit: '', decimals: 2, isTruncated: true };
+const GAP: FigureKind = { name: 'gap', unit: 'ms', decimals: 0 };
+const TEN_RANGES: Listing = {
+  label: RANGE_LABEL,
+  figures: [NOISE, WAKE, GAP],
+  words: WAKE_UPS,
+  total: 10,
+};
 
 describe('the label that every figure carries', () => {
   it('says what is measured, the output, the microphone and the gain', () => {
@@ -119,6 +134,41 @@ describe('the line of a try', () => {
   });
 });
 
+describe('the line of a try whose figures may be missing, cut or beyond measure', () => {
+  const RANGE_PREFIX = 'range at 1 m, seated  output robot  microphone robot  gain 0 dB';
+
+  it('says none, with no unit, for a figure that the try could not give', () => {
+    expect(formatTry(TEN_RANGES, 3, measured(-61.2, 0.78, null))).toBe(
+      `${RANGE_PREFIX}  try  3  noise -61.2 dBFS  wake 0.78  gap none`,
+    );
+  });
+
+  it.each([
+    { figure: 0.499, written: '0.49' },
+    { figure: 0.5, written: '0.50' },
+    { figure: 0.78, written: '0.78' },
+    { figure: 0.999, written: '0.99' },
+    { figure: 0, written: '0.00' },
+  ])(
+    'cuts a figure of a kind that is cut and does not round it, $figure reading $written',
+    ({ figure, written }) => {
+      expect(formatTry(TEN_RANGES, 1, measured(-61.2, figure, 0))).toContain(`  wake ${written}  `);
+    },
+  );
+
+  it('writes a figure with no unit with no space after it', () => {
+    const listing: Listing = { ...TEN_RANGES, figures: [WAKE] };
+
+    expect(formatTry(listing, 1, measured(0.78)).endsWith('  wake 0.78')).toBe(true);
+  });
+
+  it('writes minus infinity as -inf, with its unit, for the level of digital silence', () => {
+    expect(formatTry(TEN_RANGES, 1, measured(Number.NEGATIVE_INFINITY, 0, 0))).toContain(
+      '  noise -inf dBFS  ',
+    );
+  });
+});
+
 describe('the tries that are summed up', () => {
   it('count the tries that gave figures out of the tries, and leave out a cut try, which is neither', () => {
     const summary = summarizeTries(
@@ -175,6 +225,27 @@ describe('the tries that are summed up', () => {
     expect(summary.withFigures).toBe(0);
     expect(summary.figures).toEqual([{ median: null, maximum: null }]);
   });
+
+  it('take the median and the maximum of a figure over the tries that could give it', () => {
+    const summary = summarizeTries(
+      [NOISE, GAP],
+      [measured(-60, 96), measured(-61, null), measured(-62, 160), measured(-63, null)],
+    );
+
+    // The gap was given by two of the four wake-ups, 96 and 160: their mean is the median.
+    expect(summary.withFigures).toBe(4);
+    expect(summary.figures).toEqual([
+      { median: -61.5, maximum: -60 },
+      { median: 128, maximum: 160 },
+    ]);
+  });
+
+  it('have no median and no maximum for a figure that no try could give', () => {
+    const summary = summarizeTries([GAP], [measured(null), measured(null)]);
+
+    expect(summary.withFigures).toBe(2);
+    expect(summary.figures).toEqual([{ median: null, maximum: null }]);
+  });
 });
 
 describe('the line that sums the tries up', () => {
@@ -214,6 +285,24 @@ describe('the line that sums the tries up', () => {
 
     expect(line).toBe(
       'echo of the listening cue  output robot  microphone robot  gain 0 dB  echoes 9 of 10  echo median 288 ms  maximum 352 ms  take median 104 ms  maximum 140 ms',
+    );
+  });
+
+  it('cuts the figures of a kind that is cut, and says none for a figure that no try gave', () => {
+    const line = formatSummary(TEN_RANGES, {
+      tries: 10,
+      withFigures: 9,
+      figures: [
+        { median: -61.04, maximum: -58.25 },
+        { median: 0.496, maximum: 0.999 },
+        { median: null, maximum: null },
+      ],
+    });
+
+    expect(line).toBe(
+      'range at 1 m, seated  output robot  microphone robot  gain 0 dB  wake-ups 9 of 10  ' +
+        'noise median -61.0 dBFS  maximum -58.3 dBFS  wake median 0.49  maximum 0.99  ' +
+        'gap median none  maximum none',
     );
   });
 
