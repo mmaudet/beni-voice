@@ -5,39 +5,74 @@ import { describeError } from '../errors.ts';
 
 // Once resumed, a robot relights the LEDs that beni-voice locked while it was stopped, so an LED
 // change skipped meanwhile is made as soon as the body's mode, read this often, shows it resumed.
-const RESUME_CHECK_MS = 500;
+// The same reading, this often, shows a change of the robot's posture to a change that follows it.
+const BODY_CHECK_MS = 500;
 
-/** The body's mode, such as READY or PAUSED, or why it could not be read. */
-export type ModeReading =
-  { readonly ok: true; readonly mode: string } | { readonly ok: false; readonly error: string };
+/**
+ * The body's mode, such as READY or PAUSED, and whether the robot stands, or why it could not be
+ * read.
+ */
+export type BodyReading =
+  | { readonly ok: true; readonly mode: string; readonly isStanding: boolean }
+  | { readonly ok: false; readonly error: string };
 
-/** An LED change to make, and the request to the robot that makes it. */
+/**
+ * The requests that show an LED change that looks one way on a robot that sits, and another on one
+ * that stands.
+ */
+export interface PostureRequests {
+  readonly whenSeated: () => Promise<BodyCommandResult>;
+  readonly whenStanding: () => Promise<BodyCommandResult>;
+}
+
+/** An LED change to make, and the request to the robot that makes it, for its posture. */
 interface LedChange {
   readonly leds: LedState;
-  readonly apply: () => Promise<BodyCommandResult>;
+  readonly apply: (isStanding: boolean) => Promise<BodyCommandResult>;
+  /** Whether the change is made again when the robot's posture changes, while it is the newest. */
+  readonly followsPosture: boolean;
+}
+
+/** The LED change that the gate follows the posture for, and the posture it was last made for. */
+interface FollowedChange {
+  readonly change: LedChange;
+  isStanding: boolean;
 }
 
 export interface LedGateOptions {
   readonly logger: Logger;
-  /** Aborting it stops waiting for the robot to be resumed. */
+  /** Aborting it stops waiting for the robot to be resumed, and following its posture. */
   readonly signal: AbortSignal;
-  /** Reads the body's mode, to tell whether the robot is stopped. */
-  readonly readMode: () => Promise<ModeReading>;
+  /** Reads the body's mode and posture, to tell whether the robot is stopped, and whether it stands. */
+  readonly readBody: () => Promise<BodyReading>;
   /** Whether the robot is stopped, paused or faulted, in this mode, so its LEDs are left alone. */
   readonly isStopped: (mode: string) => boolean;
-  /** How often the mode is read while a skipped change waits for the resume; 500 ms if unset. */
-  readonly resumeCheckMs?: number | undefined;
+  /**
+   * How often the body's mode and posture are read while a skipped change waits for the resume, or
+   * a change follows the robot's posture; 500 ms if unset.
+   */
+  readonly bodyCheckMs?: number | undefined;
 }
 
 /**
  * Makes a robot's LED changes in order, skipping each while the robot is paused or faulted so that
  * the operator keeps seeing its stopped light, and making the newest skipped change once the robot
- * is resumed, never after a newer one. The robot's body gives how it reads the body's mode and how
- * it applies one change.
+ * is resumed, never after a newer one. A change that looks one way on a robot that sits and another
+ * on one that stands is made the way of the posture that the robot has then, and again the other
+ * way whenever the posture changes, for as long as it is the newest change. The robot's body gives
+ * how it reads the body's mode and posture and how it applies one change.
  */
 export interface LedGate {
   /** Makes the change unless the robot is stopped, else holds it for the resume. */
   change(leds: LedState, apply: () => Promise<BodyCommandResult>): Promise<BodyCommandResult>;
+  /**
+   * Makes the change, which looks one way on a robot that sits and another on one that stands,
+   * unless the robot is stopped, else holds it for the resume. The robot's posture when the change
+   * is made, and while it is the newest, decides which way it looks. A status that cannot be read
+   * counts as a robot that sits, unless the robot was found stopped, then the change fails as any
+   * other does.
+   */
+  changeByPosture(leds: LedState, requests: PostureRequests): Promise<BodyCommandResult>;
 }
 
 /**
@@ -47,6 +82,8 @@ export interface LedGate {
 export function makeLedGate(options: LedGateOptions): LedGate {
   /** The newest LED change skipped while the robot is stopped, made once it is resumed. */
   let skippedChange: LedChange | null = null;
+  /** The newest LED change made, when it shows as the robot's posture asks. */
+  let followedChange: FollowedChange | null = null;
   let isWatching = false;
   let ledChanges: Promise<unknown> = Promise.resolve();
 
@@ -60,8 +97,15 @@ export function makeLedGate(options: LedGateOptions): LedGate {
 
   const changeLedsUnlessStopped = (change: LedChange): Promise<BodyCommandResult> =>
     queueLedChange(async () => {
-      const reading = await options.readMode();
+      // A newer change ends the following of the one before it, whatever comes of the newer one.
+      followedChange = null;
+      const reading = await options.readBody();
       if (!reading.ok) {
+        // A status that cannot be read names no posture, so the robot counts as one that sits for a
+        // change that depends on it, unless it was found stopped: it may still be.
+        if (change.followsPosture && skippedChange === null) {
+          return makeChange(change, false);
+        }
         // The change that waits would show an older state than this one.
         if (skippedChange !== null) {
           skippedChange = change;
@@ -71,12 +115,21 @@ export function makeLedGate(options: LedGateOptions): LedGate {
       if (options.isStopped(reading.mode)) {
         options.logger.info('leds_skipped', { leds: change.leds, mode: reading.mode });
         skippedChange = change;
-        watchForResumeAndForget();
+        watchTheBodyAndForget();
         return { ok: true };
       }
       skippedChange = null;
-      return change.apply();
+      return makeChange(change, reading.isStanding);
     });
+
+  /** Makes the change for the posture, then follows the posture if the change asks to. */
+  const makeChange = (change: LedChange, isStanding: boolean): Promise<BodyCommandResult> => {
+    if (change.followsPosture) {
+      followedChange = { change, isStanding };
+      watchTheBodyAndForget();
+    }
+    return change.apply(isStanding);
+  };
 
   /** Makes the skipped change once the robot is neither paused nor faulted. */
   const restoreSkippedChangeIfResumed = async (): Promise<BodyCommandResult> => {
@@ -84,12 +137,12 @@ export function makeLedGate(options: LedGateOptions): LedGate {
     if (change === null) {
       return { ok: true };
     }
-    const reading = await options.readMode();
+    const reading = await options.readBody();
     if (!reading.ok || options.isStopped(reading.mode)) {
       return { ok: true };
     }
     skippedChange = null;
-    const done = await change.apply();
+    const done = await makeChange(change, reading.isStanding);
     if (done.ok) {
       options.logger.info('leds_restored', { leds: change.leds, mode: reading.mode });
     } else {
@@ -98,16 +151,48 @@ export function makeLedGate(options: LedGateOptions): LedGate {
     return done;
   };
 
-  /** Reads the body's mode while a skipped change waits, until the session ends. */
-  const watchForResume = async (): Promise<void> => {
+  /** Makes the followed change again once the robot's posture is not the one it was made for. */
+  const switchFollowedChangeIfPostureChanged = async (): Promise<BodyCommandResult> => {
+    const followed = followedChange;
+    if (followed === null) {
+      return { ok: true };
+    }
+    const reading = await options.readBody();
+    // A stopped robot shows its own light, whatever its posture, which is looked at once it runs.
+    if (
+      !reading.ok ||
+      options.isStopped(reading.mode) ||
+      reading.isStanding === followed.isStanding
+    ) {
+      return { ok: true };
+    }
+    followed.isStanding = reading.isStanding;
+    const done = await followed.change.apply(reading.isStanding);
+    if (!done.ok) {
+      options.logger.warn('leds_failed', { leds: followed.change.leds, message: done.error });
+    }
+    return done;
+  };
+
+  /** Catches up with what the body's mode shows: the resume of the robot, or its new posture. */
+  const catchUpWithTheBody = (): Promise<BodyCommandResult> =>
+    skippedChange === null
+      ? switchFollowedChangeIfPostureChanged()
+      : restoreSkippedChangeIfResumed();
+
+  /**
+   * Reads the body's mode while a skipped change waits for the resume, or a change follows the
+   * posture, until the session ends.
+   */
+  const watchTheBody = async (): Promise<void> => {
     try {
-      while (skippedChange !== null) {
+      while (skippedChange !== null || followedChange !== null) {
         // Unreferenced, so that the wait never holds beni-voice open on exit.
-        await sleep(options.resumeCheckMs ?? RESUME_CHECK_MS, undefined, { ref: false });
+        await sleep(options.bodyCheckMs ?? BODY_CHECK_MS, undefined, { ref: false });
         if (options.signal.aborted) {
           return;
         }
-        await queueLedChange(restoreSkippedChangeIfResumed);
+        await queueLedChange(catchUpWithTheBody);
       }
     } finally {
       isWatching = false;
@@ -118,17 +203,24 @@ export function makeLedGate(options: LedGateOptions): LedGate {
    * Starts reading the body's mode unless it is read already. The reading outlives the LED change
    * that started it, so a failure is only logged.
    */
-  const watchForResumeAndForget = (): void => {
+  const watchTheBodyAndForget = (): void => {
     if (isWatching) {
       return;
     }
     isWatching = true;
-    watchForResume().catch((error: unknown) => {
+    watchTheBody().catch((error: unknown) => {
       options.logger.warn('leds_failed', { message: describeError(error) });
     });
   };
 
   return {
-    change: (leds, apply) => changeLedsUnlessStopped({ leds, apply }),
+    change: (leds, apply) =>
+      changeLedsUnlessStopped({ leds, apply: () => apply(), followsPosture: false }),
+    changeByPosture: (leds, { whenSeated, whenStanding }) =>
+      changeLedsUnlessStopped({
+        leds,
+        apply: (isStanding) => (isStanding ? whenStanding() : whenSeated()),
+        followsPosture: true,
+      }),
   };
 }

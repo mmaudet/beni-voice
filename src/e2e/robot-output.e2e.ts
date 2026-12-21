@@ -61,6 +61,10 @@ import {
 // These tests do not cover a paused robot, as the simulator cannot pause one (nebi-robot.e2e.ts
 // covers a fault, and the unit tests a pause), nor a speech that another client cuts, as only one
 // client talks to the robot at a time.
+//
+// The simulated robot sits, folded, as startCockpit leaves it, so that Beni shows its soft white
+// while it waits for "Hé Beni". One test stands the robot, from the test, through nebi-cockpit's
+// motion route, as beni-voice never moves the robot: Beni then leaves the eyes to the robot.
 
 const QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
 const KEY_WORDS = ['agenda', 'aujourd'];
@@ -72,8 +76,8 @@ interface ExpectedRequest {
 }
 
 /**
- * nebi-body.ts reads the robot's mode before each LED change, to leave the LEDs of a stopped robot
- * alone.
+ * nebi-body.ts reads the robot's mode, and its posture, before each LED change, to leave the LEDs
+ * of a stopped robot alone, and to light the soft white only on a robot that sits.
  */
 const STATUS_READ: ExpectedRequest = { route: 'GET /api/status', body: null };
 
@@ -211,8 +215,8 @@ const NAMING_ANSWER = 'Je suis Beni, votre assistant vocal.';
 /** How much longer than the window's margin the test waits for it to be over. */
 const MARGIN_AFTER_THE_NAME_MS = 500;
 
-/** The phases of a session in which the answer, which names Beni, is heard to its end. */
-const PHASES_OF_A_NAMED_ANSWER: readonly Phase[] = [
+/** The phases of a session in which the first answer is heard to its end, and Beni waits again. */
+const PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END: readonly Phase[] = [
   'opening',
   'waiting',
   'listening',
@@ -222,9 +226,12 @@ const PHASES_OF_A_NAMED_ANSWER: readonly Phase[] = [
   'waiting',
 ];
 
-/** The phases of that session once the wake phrase, said a second after the answer, wakes Beni. */
+/**
+ * The phases of such a session, when the answer names Beni, once the wake phrase, said a second
+ * after the answer, wakes Beni again.
+ */
 const PHASES_OF_A_NAMED_ANSWER_THEN_ANOTHER: readonly Phase[] = [
-  ...PHASES_OF_A_NAMED_ANSWER,
+  ...PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END,
   'listening',
   'transcribing',
   'thinking',
@@ -566,7 +573,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
         makeBrainThatNamesBeniOnce(),
         async (session) => {
           sayToBeni(session, null);
-          await waitForPhases(session.shown, PHASES_OF_A_NAMED_ANSWER);
+          await waitForPhases(session.shown, PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END);
           // The detector hears nothing for a second after the voice that said the name.
           await sleep(NAME_MARGIN_MS + MARGIN_AFTER_THE_NAME_MS);
           sayToBeni(session, session.sounds.laterQuestion);
@@ -857,6 +864,63 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(1);
       expect(logs).not.toContain('leds_failed');
       expect(logs).not.toContain(SPOKEN_MESSAGES.fr.listeningCue);
+    });
+  });
+
+  // The same real models and replayed microphone, with the simulated robot standing, which the
+  // test has nebi-cockpit do: a color held on the eyes of a robot that stands flickers over the
+  // robot's own idle eye animation, so Beni leaves them to the robot while it waits (ADR 0003).
+  describe('waiting for "Hé Beni" with the robot standing', () => {
+    /** Why these tests cannot run on this machine, or null when they can. */
+    let skipReason: string | null = null;
+    let detectors: HandsFreeDetectors;
+
+    beforeAll(async () => {
+      const started = await startHandsFreeDetectors(config, 'the robot standing and the wake word');
+      if (started.ok) {
+        detectors = started;
+      } else {
+        skipReason = started.skipReason;
+      }
+    });
+
+    it('hands the eyes to the robot while Beni waits, lights them blue at the wake-up, and hands them back', async ({
+      skip,
+    }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      clearRecordedRequests();
+
+      // The robot is folded again whatever comes of this test, even when it never stood.
+      try {
+        await cockpit.stand();
+        const { shown, logs, requests } = await runHandsFreeRobotSession(
+          detectors,
+          ECHO_BRAIN,
+          async (session) => {
+            await waitForPhases(session.shown, PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END);
+          },
+        );
+
+        expect(problemsOf(shown)).toEqual([]);
+        // Waiting for the phrase: no color, as the robot stands, so its own eyes are released.
+        // Listening: blue. Transcribing: amber. Speaking: released. The answer said, Beni waits
+        // again, with the robot's own eyes. The exit: off.
+        expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
+          ledChanges(
+            LED_REQUESTS.released,
+            LED_REQUESTS.blue,
+            LED_REQUESTS.amber,
+            LED_REQUESTS.released,
+            LED_REQUESTS.released,
+            LED_REQUESTS.off,
+          ),
+        );
+        expect(logs).not.toContain('leds_failed');
+      } finally {
+        await cockpit.sit();
+      }
     });
   });
 });
@@ -1413,9 +1477,19 @@ function clearRecordedRequests(): void {
   cockpitProxy.requests.length = 0;
 }
 
-/** What the proxy recorded, as a test expects it: the route and the body of each request. */
+/**
+ * What the proxy recorded, as a test expects it: the route and the body of each request, but for
+ * the checks of the robot's posture. While Beni waits for "Hé Beni", the soft white, or the
+ * robot's own eyes, follows the posture, which the body reads every half second, as many times as
+ * the wait lasts. The read of an LED change is the one that the request of the change follows.
+ */
 function toExpectedRequests(requests: readonly RecordedRequest[]): ExpectedRequest[] {
-  return requests.map(({ route, body }) => ({ route, body }));
+  const recorded = requests.map(({ route, body }) => ({ route, body }));
+  return recorded.filter(
+    ({ route }, index) =>
+      route !== STATUS_READ.route ||
+      (recorded[index + 1]?.route.startsWith('POST /api/eyes/') ?? false),
+  );
 }
 
 /** The requests, but for the upgrades of the intercom. */

@@ -10,7 +10,7 @@ import type {
 } from '../conversation/ports.ts';
 import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
 import { isRecord } from '../json.ts';
-import { makeLedGate, type ModeReading } from './led-gate.ts';
+import { makeLedGate, type BodyReading } from './led-gate.ts';
 import type { IntercomSession } from './nebi-intercom.ts';
 
 // nebi-cockpit answers a command at once, from the robot link it holds.
@@ -50,6 +50,10 @@ const PAUSED_MODE = 'PAUSED';
 const READY_MODE = 'READY';
 const STOPPED_MODES: readonly string[] = [FAULT_MODE, PAUSED_MODE];
 
+// nebi's telemetry names the posture of a robot that sits FOLDED; it names BALANCING one that
+// stands, and the postures of its stand-up, MOTOR_RESET and JOINT_POS_CTRL, on the way.
+const FOLDED_POSTURE = 'FOLDED';
+
 export interface NebiBodyOptions {
   /** Base URL of nebi-cockpit's HTTP API, such as http://127.0.0.1:8000. */
   readonly url: string;
@@ -57,8 +61,11 @@ export interface NebiBodyOptions {
   readonly signal: AbortSignal;
   /** Logs each LED change left undone while the robot is paused or faulted, then made. */
   readonly logger: Logger;
-  /** How often the body's mode is read while an LED change waits for the resume; 500 ms if unset. */
-  readonly resumeCheckMs?: number | undefined;
+  /**
+   * How often the body's mode and posture are read while an LED change waits for the resume, or the
+   * soft white follows the robot's posture; 500 ms if unset.
+   */
+  readonly bodyCheckMs?: number | undefined;
   /** Renders what Beni says with its voice chain, as Conversation.renderSpeech does. */
   readonly renderSpeech: (text: string) => Promise<Synthesis>;
   /** Paces Beni's audio to the robot, and times how long the intercom stays open. */
@@ -86,10 +93,10 @@ const WHAT_TO_DO =
 
 /**
  * The robot's body through nebi-cockpit. Its LEDs go through /api/eyes/color and
- * /api/eyes/release, the robot's mode comes from /api/status, the robot's own voice wake-up is
- * paused and resumed through /api/audio/voice_wakeup, and Beni's voice goes over /ws/intercom:
- * beni-voice renders it, and nebi-cockpit's own text-to-speech is never used. It never calls a
- * route that moves the robot.
+ * /api/eyes/release, the robot's mode and posture come from /api/status, the robot's own voice
+ * wake-up is paused and resumed through /api/audio/voice_wakeup, and Beni's voice goes over
+ * /ws/intercom: beni-voice renders it, and nebi-cockpit's own text-to-speech is never used. It
+ * never calls a route that moves the robot, standing or sitting included.
  */
 export function makeNebiBody(options: NebiBodyOptions): RobotBody {
   const fetchAnswer = (
@@ -121,7 +128,7 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     return { ok: true };
   };
 
-  const fetchBodyMode = async (): Promise<ModeReading> => {
+  const fetchBodyReading = async (): Promise<BodyReading> => {
     const answer = await fetchAnswer('api/status', { method: 'GET' }, COMMAND_TIMEOUT_MS);
     if (!answer.ok) {
       return answer;
@@ -133,18 +140,27 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     if (!isRecord(telemetry)) {
       return { ok: false, error: 'nebi-cockpit reports no robot telemetry' };
     }
-    return { ok: true, mode: bodyMode(telemetry) };
+    return { ok: true, mode: bodyMode(telemetry), isStanding: isStanding(telemetry) };
   };
 
   const ledGate = makeLedGate({
     logger: options.logger,
     signal: options.signal,
-    readMode: fetchBodyMode,
+    readBody: fetchBodyReading,
     isStopped: isStoppedMode,
-    resumeCheckMs: options.resumeCheckMs,
+    bodyCheckMs: options.bodyCheckMs,
   });
 
   const { intercom } = options;
+
+  const showColor = (color: LedColor): Promise<BodyCommandResult> =>
+    command('api/eyes/color', {
+      ...LED_RGBW[color],
+      hold_sec: null,
+      refresh_hz: HELD_COLOR_REFRESH_HZ,
+    });
+
+  const showOwnEyes = (): Promise<BodyCommandResult> => command('api/eyes/release', {});
 
   const turnLedsOff = (): Promise<BodyCommandResult> =>
     ledGate.change('off', () =>
@@ -152,15 +168,16 @@ export function makeNebiBody(options: NebiBodyOptions): RobotBody {
     );
 
   return {
+    // A standing robot has its own eyes show that Beni waits, as a color held on them flickers
+    // over the robot's own idle eye animation (ADR 0003).
     lightLeds: (color: LedColor) =>
-      ledGate.change(color, () =>
-        command('api/eyes/color', {
-          ...LED_RGBW[color],
-          hold_sec: null,
-          refresh_hz: HELD_COLOR_REFRESH_HZ,
-        }),
-      ),
-    releaseLeds: () => ledGate.change('released', () => command('api/eyes/release', {})),
+      color === 'soft-white'
+        ? ledGate.changeByPosture(color, {
+            whenSeated: () => showColor(color),
+            whenStanding: showOwnEyes,
+          })
+        : ledGate.change(color, () => showColor(color)),
+    releaseLeds: () => ledGate.change('released', showOwnEyes),
     turnLedsOff,
     say: async (text: string): Promise<BodySayResult> => {
       const speech = await options.renderSpeech(text);
@@ -212,6 +229,16 @@ function bodyMode(telemetry: Readonly<Record<string, unknown>>): string {
     return PAUSED_MODE;
   }
   return READY_MODE;
+}
+
+/**
+ * Whether the robot stands, from the posture that nebi's telemetry names: in any posture but
+ * FOLDED, the stand-up's and one that nebi does not name included. A status with no posture counts
+ * as a seated robot.
+ */
+function isStanding(telemetry: Readonly<Record<string, unknown>>): boolean {
+  const posture = telemetry.posture_name;
+  return typeof posture === 'string' && posture !== FOLDED_POSTURE;
 }
 
 /** Whether an HMS alert of nebi's telemetry is fatal. */
