@@ -7,6 +7,7 @@ import {
   formatTry,
   type Label,
   type Listing,
+  printedFigure,
   summarizeTries,
   type TryOutcome,
   type TryWords,
@@ -360,5 +361,23 @@ describe('the line that sums the tries up', () => {
     expect(line).toBe(
       'echo of the listening cue  output robot  microphone robot  gain 0 dB  echoes 10 of 10  echo median -80 ms  maximum 160 ms  take median 0.105 s  maximum 0.140 s',
     );
+  });
+});
+
+describe('a figure as its lines print it, read back as a number', () => {
+  it('is the figure to the decimals of its kind, so that what is worked out from it agrees with the line', () => {
+    expect(printedFigure(NOISE, -6.04)).toBe(-6);
+    expect(printedFigure(NOISE, -6.06)).toBe(-6.1);
+    expect(printedFigure(TAIL, 352.4)).toBe(352);
+  });
+
+  it('is cut and not rounded for a kind that is cut', () => {
+    expect(printedFigure(WAKE, 0.996)).toBe(0.99);
+  });
+
+  it('leaves a figure that is beyond measure as it is', () => {
+    expect(printedFigure(NOISE, Number.NEGATIVE_INFINITY)).toBe(Number.NEGATIVE_INFINITY);
+    expect(printedFigure(NOISE, Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY);
+    expect(printedFigure(NOISE, Number.NaN)).toBeNaN();
   });
 });

@@ -686,20 +686,20 @@ describe('the highest voice peak and the largest gain', () => {
     'range at 1 m, robot seated and standing  output robot  microphone robot  gain 0 dB  ';
 
   it('are printed once both 1 m conditions are done, from the highest of their peaks', async () => {
-    // The seated peak is 4096 (-18.1 dBFS) and the standing 8192 (-12.0 dBFS). 12 dB brings the
-    // 8192 to 8192 * 3.981 = 32612, which is under 32768, and 13 dB to 36592, which is over.
-    const script = new Script().try(SENTENCE, { voice: 4096 }).try(SENTENCE, { voice: 8192 });
+    // The seated peak is 4096 (-18.1 dBFS) and the standing 8000 (-12.2 dBFS). 12 dB brings the
+    // 8000 to 8000 * 3.981 = 31849, which is under 32768, and 13 dB to 35735, which is over.
+    const script = new Script().try(SENTENCE, { voice: 4096 }).try(SENTENCE, { voice: 8000 });
 
     const rig = await runScript(script, {
       tries: { count: 1, conditions: [ONE_METER_SEATED, ONE_METER_STANDING] },
     });
 
     expect(rig.lines).toHaveLength(5);
-    expect(rig.lines[4]).toBe(`${LINE}highest peak -12.0 dBFS  largest gain 12 dB`);
+    expect(rig.lines[4]).toBe(`${LINE}highest peak -12.2 dBFS  largest gain 12 dB`);
   });
 
   it('come from the 1 m conditions whichever the order of the run, and from no other', async () => {
-    // A 3 m condition with a peak of 16384 (-6.0 dBFS), which would leave 6 dB, is not in it; the
+    // A 3 m condition with a peak of 16384 (-6.0 dBFS), which would leave 5 dB, is not in it; the
     // 1 m peaks are 2048 (-24.1 dBFS) and 4096 (-18.1 dBFS): 4096 at 18 dB is 4096 * 7.943 =
     // 32535, under 32768, and at 19 dB 36508, over.
     const script = new Script()
@@ -719,18 +719,31 @@ describe('the highest voice peak and the largest gain', () => {
 
   it('are those of the tries that woke Beni, as the maxima of the summaries are', async () => {
     // The seated condition has a try with no wake-up, as loud as can be (16384, -6.0 dBFS), which
-    // the summary does not count, and so does not the gain: the highest peak is the standing 8192.
+    // the summary does not count, and so does not the gain: the highest peak is the standing 8000.
     const script = new Script()
       .try('.....' + 'nnn' + '.'.repeat(149), { voice: 16_384 })
       .try(SENTENCE, { voice: 4096 })
-      .try(SENTENCE, { voice: 8192 })
+      .try(SENTENCE, { voice: 8000 })
       .try(SENTENCE, { voice: 2048 });
 
     const rig = await runScript(script, {
       tries: { count: 2, conditions: [ONE_METER_SEATED, ONE_METER_STANDING] },
     });
 
-    expect(rig.lines.at(-1)).toBe(`${LINE}highest peak -12.0 dBFS  largest gain 12 dB`);
+    expect(rig.lines.at(-1)).toBe(`${LINE}highest peak -12.2 dBFS  largest gain 12 dB`);
+  });
+
+  it('are worked out from the peak as the line prints it, to a tenth of a dB, so that the line can be checked by hand', async () => {
+    // 16384 is -6.02 dBFS, which the line prints as -6.0. A peak on a whole number of dB leaves the
+    // one below, 5 dB, as the README says; the gain of the unrounded peak, 6 dB, would read as
+    // clipping next to a peak of -6.0.
+    const script = new Script().try(SENTENCE, { voice: 16_384 }).try(SENTENCE, { voice: 1024 });
+
+    const rig = await runScript(script, {
+      tries: { count: 1, conditions: [ONE_METER_SEATED, ONE_METER_STANDING] },
+    });
+
+    expect(rig.lines.at(-1)).toBe(`${LINE}highest peak -6.0 dBFS  largest gain 5 dB`);
   });
 
   it('are none when no try woke Beni at 1 m', async () => {

@@ -209,6 +209,15 @@ export function writeFigure(kind: FigureKind, figure: TryFigure): string {
   return kind.unit === '' ? written : `${written} ${kind.unit}`;
 }
 
+/**
+ * A figure as its lines print it, read back as a number: to the decimals of its kind, cut or rounded
+ * as the kind says. What is worked out from a figure can then be checked by hand against the line
+ * that prints it. A figure that is beyond measure stays as it is.
+ */
+export function printedFigure(kind: FigureKind, figure: number): number {
+  return Number.isFinite(figure) ? Number(writeNumber(kind, figure)) : figure;
+}
+
 function writeNumber({ decimals, isTruncated }: FigureKind, figure: number): string {
   if (Number.isNaN(figure)) {
     return 'nan';

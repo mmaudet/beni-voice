@@ -10,7 +10,7 @@ import {
   type Posture,
   type RangeCondition,
 } from './range-condition.ts';
-import { formatLabel, type TryKey, writeFigure } from './tries.ts';
+import { formatLabel, printedFigure, type TryKey, writeFigure } from './tries.ts';
 import {
   type Hearing,
   type RunnerSettings,
@@ -53,7 +53,8 @@ const GO_ON: RunStep = { kind: 'go-on' };
  * peak that their tries gave, and the largest whole number of dB that keeps it under full scale
  * (see `largestGainDb`). The peak is the larger of the two conditions' maxima, which their
  * summaries print, so that the line can be checked against them: the peaks of the tries that woke
- * Beni, as the summaries' figures are.
+ * Beni, as the summaries' figures are. The gain is worked out from the peak as the line prints it,
+ * so that the line agrees with itself.
  */
 export class RangeSeries implements TriesRun {
   readonly name: string;
@@ -154,7 +155,12 @@ export class RangeSeries implements TriesRun {
       microphone,
       gainDb,
     });
-    const largest = highest === null ? 'none' : `${String(largestGainDb(highest))} dB`;
+    // The gain comes from the peak as the line prints it, to a tenth of a dB, so that the line can
+    // be checked by hand: a peak of -6.04 dBFS prints as -6.0, which leaves 5 dB and not 6.
+    const largest =
+      highest === null
+        ? 'none'
+        : `${String(largestGainDb(printedFigure(PEAK_FIGURE, highest)))} dB`;
     this.#runner.print(
       `${label}  highest peak ${writeFigure(PEAK_FIGURE, highest)}  largest gain ${largest}`,
     );
