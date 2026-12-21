@@ -156,8 +156,13 @@ const ECHO_TOLERANCE_MS = 300;
  */
 const CHIRP_EXTENSION_MS = 1_100;
 
-/** The most that a take may be for the simulator, which the cockpit answers at once: a number. */
-const MOST_TAKE_MS = 2_000;
+/**
+ * The most that a take may be for the simulator, which the cockpit answers at once, in 0 or 1 ms in
+ * the runs. It is held under the length of the cue, which `say` renders in about a second: a take
+ * that was read up to the end of the cue, and not up to the cockpit's report that Beni is talking,
+ * would be about that long, and would pass a bound of 2 s.
+ */
+const MOST_TAKE_MS = 500;
 
 /** What the command says to the person who runs it, which holds no figure. */
 const STARTING_WORDS =
