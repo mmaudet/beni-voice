@@ -411,7 +411,7 @@ function makeTriesMode(
       if (!figures.ok) {
         return { kind: 'failed', error: figures.error };
       }
-      return runner.hear({ frame, woke: figures.woke });
+      return runner.hear({ frame, woke: figures.woke, score: figures.score });
     },
   };
 }

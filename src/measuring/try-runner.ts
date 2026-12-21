@@ -21,6 +21,11 @@ export interface Hearing {
   readonly frame: AudioFrame;
   /** The wake word detector's verdict on the frame: whether it wakes Beni. */
   readonly woke: boolean;
+  /**
+   * The wake word detector's score for the frame, from 0 to 1, from which the verdict comes: the
+   * highest score of the 80 ms steps that the frame completed, and 0 when it completed none.
+   */
+  readonly score: number;
 }
 
 /** How a try stands after a frame: still under way, ended with its outcome, or failed. */
