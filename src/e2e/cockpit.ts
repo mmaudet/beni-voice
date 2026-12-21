@@ -3,6 +3,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { LEAD_MS } from '../adapters/nebi-intercom.ts';
 import { waitUntil } from '../adapters/wait-until.ts';
 import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import { isRecord } from '../json.ts';
@@ -25,9 +26,6 @@ const STANDING_POSTURE = 'BALANCING';
 
 /** How long the simulated robot may take to reach a posture once nebi-cockpit was told to. */
 const POSTURE_REACHED_MS = 10_000;
-
-/** How far ahead of its time a frame goes to the cockpit, as Beni's own voice does. */
-const LEAD_MS = 80;
 
 /**
  * nebi-cockpit, as the cockpit script started it. What it reports is read from the cockpit itself,
