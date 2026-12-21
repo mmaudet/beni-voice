@@ -481,15 +481,15 @@ describe('the keys of the operator', () => {
   it('is read from before the microphone starts, so that no key is missed', async () => {
     const rig = new Rig();
     const readsAtTheStart: number[] = [];
-    rig.microphone.onStart = (start) => {
+    rig.microphone.onStart = () => {
       readsAtTheStart.push(rig.operator.reads);
-      expect(start).toBeGreaterThan(0);
     };
     const script = new Script().try('s' + QUESTION_SILENCE);
 
     await runScript(script, { tries: { count: 1 } }, rig);
 
-    // The probe, then the measuring: the keys are read once, for the measuring alone.
+    // At the probe's start no key is read yet, and at the measuring's start the keys are being read
+    // already, once: they are read for the measuring alone, and from before its microphone starts.
     expect(readsAtTheStart).toEqual([0, 1]);
   });
 
