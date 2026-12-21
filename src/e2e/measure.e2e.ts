@@ -149,58 +149,29 @@ const RANGE_TEST_LIMIT_MS =
   EXIT_LIMIT_MS;
 
 /**
- * What the figures of a try of the range may be against the simulator, and what its echo and its
- * chirp have to do with the noise and the gap. What the simulator's microphone gives the command is
- * the room tone, the chirp and the echo of what the second client says. The figures below are those
- * of two runs of the command against it, read once to write this: 65 s of half-second lines with
- * nobody speaking, and a run of two conditions in two tries each, with pauses of 400, 800, 150 and
- * 400 ms (README: The range of the wake phrase).
- *
- * - The room tone reads -62 dBFS: -61.9 to -62.0 in the 117 half seconds of the 65 s with no chirp
- *   in them.
- *
- * - The chirp is 200 ms of sound that rises from 900 to 1800 Hz, at the start of every 3 s of the
- *   simulator's uplink (nebi/sim/intercom.py). It bears on the noise, which is the level of a try's
- *   2 s of silence: a window that holds a chirp reads about -33 to -35 dBFS, which the two half
- *   seconds that hold it give (-37.4 and -29.9, or -32.8 and -28.2) worked out over 2 s, in place of
- *   -62. So the noise is held to a range from the room tone to that, and not to a figure. In the
- *   65 s the command heard the chirp 7 times, on that 3 s grid, where 19 were due: the other 12 did
- *   not reach it, and I have not found why, so how often a window holds one is not known (none of
- *   the four tries of the second run did). It bears on the gap only if the voice detector takes it
- *   for speech and it falls in the pause, where it would end the gap at the chirp, a figure under
- *   the band below: the detector gave it 0.56 once of the 7 and 0.15 at most in the 6 others,
- *   and the wake word model 0.05 at most. A chirp is no part of the voice's levels, which are those
- *   of the frames that the detector hears as speech, so that it counts only when it is heard so.
- *
- * - The echo is what the second client says, replayed 360 ms later (18 frames of 20 ms that the
- *   simulator buffers, less the 80 ms by which beni-voice's frames come ahead) and mixed in at 0.6
- *   of its level, which is -4.4 dB. It bears on the levels, and not on the gap: it delays "Hé Beni",
- *   the pause and the question by as much, so the pause comes back as long as it was left, within
- *   a few frames of 32 ms: for pauses of 150, 400 and 800 ms the gaps were 224, 448 and 896 ms, 48
- *   to 96 ms over, which is the silence that `say` adds around its words, less the frames between
- *   the end of "Hé Beni" and the wake frame. And it does not reach the next try's room: a try ends
- *   0.8 s after its question, and the echo is 0.36 s behind what is said.
+ * What the figures of a try of the range may be against the simulator, whose room tone, chirp and
+ * echo bear on them: the README says what they are and what each does to the figures (Checks, "The
+ * simulator's echo and chirp"), and each bound says only what it needs of that. The noise is held
+ * to a range, from the room tone to a window of 2 s that holds a chirp, and not to a figure, as a
+ * try's window may or may not hold one.
  */
 const RANGE_NOISE_DBFS = { lowest: -65, highest: -25 };
-/** The voice's levels, which the sentence gives at the simulator's 0.6 of its level (-19.3 to -19.5 and -6.4 to -7.8 in the run). */
+/** The voice's levels, which the sentence gives at the echo's 0.6 of its level: well inside these. */
 const RANGE_VOICE_DBFS = { lowest: -40, highest: 0 };
-/** How far the gap may be from the pause that the second client leaves, which is a few frames at most in the runs. */
+/** How far the gap may be from the pause that the second client leaves: the echo delays all of it, so a few frames. */
 const RANGE_GAP_TOLERANCE_MS = 350;
 
 /**
- * What nebi's simulated intercom does with the audio that it is played, from its code
- * (nebi/sim/intercom.py, at the commit that robot/ pins, 2bc9cec): it holds the frames until 18 of
- * them, of 20 ms, are buffered, which it calls a "~360 ms room round trip", and then replays one
- * frame in each of its 20 ms ticks, mixed in at 0.6 of the level.
+ * What nebi's simulated intercom does to the audio that it is played, from its code (README,
+ * Checks): it replays it 360 ms later, which is 18 frames of 20 ms, at 0.6 of its level.
  */
 const SIMULATOR_ECHO_DELAY_MS = 360;
 const SIMULATOR_ECHO_LEVEL = 0.6;
 
 /**
  * Where the simulator replays the end of the cue, counted from the moment that Beni says the cue is
- * said. beni-voice sends each frame of the cue LEAD_MS (80 ms) before it plays it, so the simulator
- * has each frame that much sooner, and its replay of the cue's last frame comes (360 − 80) ms after
- * the end of the cue, which is when the cue is said.
+ * said: its echo's delay, less the LEAD_MS by which beni-voice sends each frame before it plays it
+ * (README, Checks).
  */
 const SIMULATOR_ECHO_AFTER_SAID_MS = SIMULATOR_ECHO_DELAY_MS - LEAD_MS;
 
@@ -945,11 +916,11 @@ function middleOf(figures: readonly number[]): number {
 
 /**
  * The figures of a try of the range that woke Beni are numbers, each in the range that it is held to
- * against the simulator (RANGE_NOISE_DBFS says what they are, and why the noise has a range and not a
- * figure): the noise and the levels of the voice in dBFS, the probability of speech and the score
- * for "Hé Beni" from 0.5, which they have if the voice was heard and Beni woke, to 1, and the gap
- * about the pause that the second client leaves, which no chirp or echo of the simulator moves by
- * more than a few frames of 32 ms.
+ * against the simulator (RANGE_NOISE_DBFS and the README say what they are, and why the noise has a
+ * range and not a figure): the noise and the levels of the voice in dBFS, the probability of speech
+ * and the score for "Hé Beni" from 0.5, which they have if the voice was heard and Beni woke, to 1,
+ * and the gap about the pause that the second client leaves, which no chirp or echo of the
+ * simulator moves by more than a few frames of 32 ms.
  */
 function expectTheFiguresToBeInTheirRanges(figures: RangeFigures | null, message: string): void {
   expect(figures, message).not.toBeNull();
