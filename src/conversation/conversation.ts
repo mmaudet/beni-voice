@@ -17,7 +17,7 @@ import {
 import { computeDurationMs, computeTotalMs } from './durations.ts';
 import type { SessionLanguage } from './language.ts';
 import { SPOKEN_MESSAGES } from './messages.ts';
-import { NAME_MARGIN_MS, OwnNameWindow } from './own-name.ts';
+import { OwnNameWindow } from './own-name.ts';
 import type {
   Answer,
   BodyCommandResult,
@@ -138,15 +138,29 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
 };
 
 /**
- * How long the margin lasts after the end of Beni's voice, before the window opens. It is the
- * second that keeps Beni's own name from waking the wake word detector, for the same reason: the
- * end of Beni's voice may still be reaching the microphone, and the window would take it for the
- * start of a question. One guess serves both, and an answer that names Beni keeps the detector
- * deaf until the very moment that the window opens. The window that follows the listening cue has
- * no such margin, but a wait of its own, where its microphone hears the cue (see
- * LISTENING_CUE_ECHO_WAIT_MS).
+ * How long the margin lasts after the end of Beni's voice, before the window opens: 300 ms, in
+ * which the frames go to the wake word detector alone and no question hears them, as the end of
+ * Beni's voice may still be reaching the microphone, and the window would take it for the start of
+ * a question. A presenter who speaks within it loses what they said in it, which is why it is
+ * short. It is no longer the own-name guard's second (NAME_MARGIN_MS), which keeps Beni's name from
+ * waking the wake word detector, and which the window does not need, as it gives its frames to a
+ * question. The window that follows the listening cue has no such margin, but a wait of its own,
+ * where its microphone hears the cue (see LISTENING_CUE_ECHO_WAIT_MS).
+ *
+ * What was measured is the echo of the listening cue, next to the real robot on 2026-12-21 (the
+ * comment of that day on #172, https://github.com/mmaudet/beni-voice/issues/172#issuecomment-7925536928).
+ * Through the robot's microphone, the voice detector heard none in 11 tries of 12. Through the
+ * Mac's, which heard the cue every time, in 15 tries of 15, the echo ended at least 1.18 s before
+ * Beni took the cue as said, and the cue's audio ended with 1.14 to 1.18 s of silence after its
+ * voice (it now keeps 50 ms, #196), so the echo was over by the time that the voice was. What is
+ * assumed is that the echo of an answer ends like the cue's, with its voice. No answer's echo was
+ * measured, and on 2026-12-19 the robot's microphone heard a long answer loud (ADR 0002), so the
+ * margin is wider than the cue's 100 ms, a choice and not a measurement. #189 checks next to the
+ * robot that after each answer that nobody follows up, the log ends the window with
+ * `follow_up_ended`, `after` `answer` and `how` `no-speech`, never `question`, `no-words` or
+ * `unheard`.
  */
-const FOLLOW_UP_MARGIN_MS = NAME_MARGIN_MS;
+const FOLLOW_UP_MARGIN_MS = 300;
 
 /**
  * How long Beni waits for a follow-up question after an answer, from the end of its voice: the
@@ -154,7 +168,10 @@ const FOLLOW_UP_MARGIN_MS = NAME_MARGIN_MS;
  */
 const FOLLOW_UP_TIME_MS = 5_000;
 
-/** How long nobody may speak in the window before Beni gives it up, once the margin is over. */
+/**
+ * How long nobody may speak in the window before Beni gives it up, once the margin is over: 4.7 s,
+ * which the question's listening counts in whole frames of 32 ms, so 147 of them.
+ */
 const FOLLOW_UP_WINDOW_MS = FOLLOW_UP_TIME_MS - FOLLOW_UP_MARGIN_MS;
 
 /** Why hands-free listening stopped: the presenter muted it, or a failure of what it needs did. */
@@ -1204,7 +1221,7 @@ export class Conversation {
    * The margin is over: Beni listens for a follow-up in the microphone that stays open, whose frames
    * go to a question of its own from now on, with no wake word. Nothing else hears them, so the
    * wake phrase said in the window is part of the question. The first speech makes it a question,
-   * and 4 s of silence give it up.
+   * and 4.7 s of silence give it up.
    */
   #openTheFollowUpWindow(): void {
     this.#openTheWindow('answer', [], FOLLOW_UP_WINDOW_MS);
