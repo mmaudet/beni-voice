@@ -81,7 +81,7 @@ export class SilentEndCutter {
     // The half sample comes after the silence that is held, as it came after it.
     const held = this.#halfSample === null ? [] : [Uint8Array.of(this.#halfSample)];
     const tail = joinBytes([...this.#silence, ...held]);
-    this.#forget();
+    this.#passFromNowOn();
     return tail.length <= this.#keptBytes ? tail : tail.subarray(0, this.#keptBytes);
   }
 
@@ -92,11 +92,15 @@ export class SilentEndCutter {
   release(): Uint8Array {
     const held = this.#halfSample === null ? [] : [Uint8Array.of(this.#halfSample)];
     const everything = joinBytes([this.#header, ...this.#silence, ...held]);
-    this.#forget();
+    this.#passFromNowOn();
     return everything;
   }
 
-  #forget(): void {
+  /**
+   * Has everything that comes go on as it is, and drops what is held, which the caller has handed
+   * out, or leaves out as the end of the audio.
+   */
+  #passFromNowOn(): void {
     this.#header = new Uint8Array(0);
     this.#stage = 'passing';
     this.#silence = [];
@@ -112,7 +116,7 @@ export class SilentEndCutter {
     }
     const { format, dataOffset, dataBytes } = layout;
     if (!isMono16BitPcm(format) || format.sampleRate <= 0) {
-      this.#forget();
+      this.#passFromNowOn();
       return header;
     }
     this.#header = new Uint8Array(0);
