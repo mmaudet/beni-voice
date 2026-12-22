@@ -1,3 +1,7 @@
+// Before the library, which loads onnxruntime, so that onnxruntime starts with its telemetry
+// switched off.
+import './onnxruntime-telemetry-off.ts';
+
 import { InferenceSession, Tensor } from 'onnxruntime-node';
 
 import { type AudioFrame, FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
