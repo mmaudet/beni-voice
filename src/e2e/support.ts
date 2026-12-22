@@ -39,6 +39,7 @@ import type {
   Phase,
   Recorder,
   Speaker,
+  Stage,
   TurnEvent,
   VoiceDetector,
   VoiceProvider,
@@ -875,6 +876,71 @@ export function describeLoad(): string {
   return `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`;
 }
 
+/**
+ * The lines of Beni on the terminal: the phrase that it says as it starts to read, and its answer.
+ */
+export function findBeniLines(terminal: string): string[] {
+  return terminal.split('\n').filter((line) => line.startsWith('Beni: '));
+}
+
+/**
+ * The stages that the core logs a problem with: the only ones that a description names. The type
+ * keeps the list complete, so a stage that the core gains fails to compile until it is added.
+ */
+const LOGGED_STAGES: Readonly<Record<Stage, true>> = {
+  recording: true,
+  'wake word detection': true,
+  'voice detection': true,
+  transcription: true,
+  thinking: true,
+  synthesis: true,
+  playback: true,
+  robot: true,
+};
+
+/**
+ * The phases that the core logs: the only ones that a description names, kept complete likewise.
+ */
+const LOGGED_PHASES: Readonly<Record<Phase, true>> = {
+  idle: true,
+  opening: true,
+  waiting: true,
+  'following-up': true,
+  listening: true,
+  cueing: true,
+  transcribing: true,
+  thinking: true,
+  speaking: true,
+};
+
+/** The value when it is one of the names, else "unknown": a description gives no other word. */
+function nameOrUnknown(names: Readonly<Record<string, true>>, value: unknown): string {
+  return typeof value === 'string' && Object.hasOwn(names, value) ? value : 'unknown';
+}
+
+/**
+ * What a turn of the command did, for the message of the expectations of a test that has it read
+ * Twake (see showsTwakeData): the number of Beni's lines, the stage of each problem and the phases,
+ * the last two from the logs. It holds no line of the terminal, no message of a problem and no
+ * other field of a record, which may quote what a service returned, and no stage or phase that the
+ * core does not have, whatever a record says in its place. It runs before the expectations do, so
+ * it never fails: a failure would hide theirs, and a line that does not parse is left out.
+ */
+export function describeCommandTurn(command: Pick<BeniVoiceProcess, 'stdout' | 'stderr'>): string {
+  const records = parseLogRecordsLeniently(command.stderr);
+  const stages = records
+    .filter(({ event }) => event === 'problem')
+    .map(({ stage }) => nameOrUnknown(LOGGED_STAGES, stage));
+  const phases = records
+    .filter(({ event }) => event === 'phase')
+    .map(({ phase }) => nameOrUnknown(LOGGED_PHASES, phase));
+  return [
+    `Beni's lines: ${String(findBeniLines(command.stdout).length)}`,
+    `problems with: ${stages.join(', ') || 'none'}`,
+    `phases: ${phases.join(', ') || 'none'}`,
+  ].join('; ');
+}
+
 /** The middle number once sorted, or the mean of the two in the middle; null for no number. */
 export function computeMedian(numbers: readonly number[]): number | null {
   const sorted = numbers.toSorted((a, b) => a - b);
@@ -887,16 +953,45 @@ export function computeMedian(numbers: readonly number[]): number | null {
 }
 
 /**
+ * The log record that a line of stderr is, or null for a plain line. Throws when the line begins
+ * like a record and does not parse.
+ */
+function parseLogLine(line: string): Record<string, unknown> | null {
+  if (!line.startsWith('{')) {
+    return null;
+  }
+  const record: unknown = JSON.parse(line);
+  return isRecord(record) ? record : null;
+}
+
+/**
+ * Like parseLogLine, but null too for a line that begins like a record and does not parse, as the
+ * error of JSON.parse may quote a piece of the line.
+ */
+function parseLogLineLeniently(line: string): Record<string, unknown> | null {
+  try {
+    return parseLogLine(line);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The log records on stderr, one JSON object a line. The plain lines that beni-voice writes for the
  * presenter, such as the warning about a source, are not records.
  */
 export function parseLogRecords(stderr: string): Record<string, unknown>[] {
   return stderr.split('\n').flatMap((line) => {
-    if (!line.startsWith('{')) {
-      return [];
-    }
-    const record: unknown = JSON.parse(line);
-    return isRecord(record) ? [record] : [];
+    const record = parseLogLine(line);
+    return record === null ? [] : [record];
+  });
+}
+
+/** The log records on stderr, leaving out a line that begins like one and does not parse. */
+function parseLogRecordsLeniently(stderr: string): Record<string, unknown>[] {
+  return stderr.split('\n').flatMap((line) => {
+    const record = parseLogLineLeniently(line);
+    return record === null ? [] : [record];
   });
 }
 
