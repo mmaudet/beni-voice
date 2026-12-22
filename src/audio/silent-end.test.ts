@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { encodeIntercomFrames } from './intercom-frames.ts';
+import { joinBytes } from './join-bytes.ts';
 import { SilentEndCutter } from './silent-end.ts';
 import { makeStreamedWav } from './streamed-wav.ts';
 import {
@@ -46,17 +47,6 @@ function readSamples(wav: Uint8Array): number[] {
   return Array.from({ length: view.byteLength / 2 }, (_, index) => view.getInt16(index * 2, true));
 }
 
-/** The pieces, in order, in one run of bytes. */
-function join(pieces: readonly Uint8Array[]): Uint8Array {
-  const whole = new Uint8Array(pieces.reduce((length, piece) => length + piece.length, 0));
-  let offset = 0;
-  for (const piece of pieces) {
-    whole.set(piece, offset);
-    offset += piece.length;
-  }
-  return whole;
-}
-
 /** What the cutter hands out for the audio, pushed in pieces of so many bytes, then ended. */
 function cutInPieces(audio: Uint8Array, pieceBytes: number): Uint8Array {
   const cutter = new SilentEndCutter();
@@ -65,7 +55,7 @@ function cutInPieces(audio: Uint8Array, pieceBytes: number): Uint8Array {
     handedOut.push(cutter.push(audio.subarray(start, start + pieceBytes)));
   }
   handedOut.push(cutter.end());
-  return join(handedOut);
+  return joinBytes(handedOut);
 }
 
 /** What the cutter hands out for the audio when it comes in one piece. */
@@ -207,7 +197,7 @@ describe('an audio with nothing to cut', () => {
   });
 
   it('is left as it is when the sound is followed by a half sample, which is no audio to cut', () => {
-    const audio = join([makeWav([...silence(100), ...voice(2_000)]), new Uint8Array([0x2a])]);
+    const audio = joinBytes([makeWav([...silence(100), ...voice(2_000)]), new Uint8Array([0x2a])]);
 
     expect(cutWhole(audio)).toEqual(audio);
   });
@@ -249,7 +239,7 @@ describe('an audio with nothing to cut', () => {
   it('is left as it is when a chunk follows its samples, which a cut would leave out of place', () => {
     const audio = makeWav([...voice(3_000), ...silence(30_000)]);
     const chunk = [...new TextEncoder().encode('LIST'), 4, 0, 0, 0, 1, 2, 3, 4];
-    const withChunk = join([audio, new Uint8Array(chunk)]);
+    const withChunk = joinBytes([audio, new Uint8Array(chunk)]);
 
     expect(cutWhole(withChunk)).toEqual(withChunk);
     expect(cutInPieces(withChunk, 1_000)).toEqual(withChunk);
@@ -261,12 +251,12 @@ describe('the audio in pieces', () => {
   function makeWavWithFiller(samples: readonly number[]): Uint8Array {
     const wav = makeWav(samples);
     const fillerBytes = 4_096 - WAV_HEADER_BYTES - 8;
-    const filler = join([
+    const filler = joinBytes([
       new TextEncoder().encode('FLLR'),
       new Uint8Array([fillerBytes & 0xff, fillerBytes >> 8, 0, 0]),
       new Uint8Array(fillerBytes),
     ]);
-    return join([wav.subarray(0, 36), filler, wav.subarray(36)]);
+    return joinBytes([wav.subarray(0, 36), filler, wav.subarray(36)]);
   }
 
   const samples = [
@@ -313,14 +303,14 @@ describe('what the cutter hands out as the audio comes', () => {
 
   it('hands out the header, and a voice that follows it, at once', () => {
     const cutter = new SilentEndCutter();
-    const piece = join([header, encodePcm(voice(100))]);
+    const piece = joinBytes([header, encodePcm(voice(100))]);
 
     expect(cutter.push(piece)).toEqual(piece);
   });
 
   it('hands out the silence before the voice at once, and nothing at the end', () => {
     const cutter = new SilentEndCutter();
-    const piece = join([header, encodePcm(silence(20_000))]);
+    const piece = joinBytes([header, encodePcm(silence(20_000))]);
 
     expect(cutter.push(piece)).toEqual(piece);
     expect(cutter.end()).toEqual(new Uint8Array(0));
@@ -328,7 +318,7 @@ describe('what the cutter hands out as the audio comes', () => {
 
   it('waits to hand out the silence after a sound until a sound follows it, then hands it out whole', () => {
     const cutter = new SilentEndCutter();
-    cutter.push(join([header, encodePcm(voice(100))]));
+    cutter.push(joinBytes([header, encodePcm(voice(100))]));
 
     const first = cutter.push(encodePcm(silence(5_000)));
     const second = cutter.push(encodePcm(silence(5_000)));
@@ -342,7 +332,7 @@ describe('what the cutter hands out as the audio comes', () => {
 
   it('hands out the sound that ends a piece at once, and the silence that ends it once a sound follows', () => {
     const cutter = new SilentEndCutter();
-    cutter.push(join([header, encodePcm(voice(100))]));
+    cutter.push(joinBytes([header, encodePcm(voice(100))]));
 
     expect(cutter.push(encodePcm([...voice(10), ...silence(300)]))).toEqual(encodePcm(voice(10)));
     expect(cutter.push(encodePcm([...silence(300), ...voice(10)]))).toEqual(
@@ -355,9 +345,9 @@ describe('what the cutter hands out as the audio comes', () => {
 
     expect(cutter.push(header.subarray(0, 20))).toEqual(new Uint8Array(0));
     expect(cutter.push(header.subarray(20, WAV_HEADER_BYTES - 1))).toEqual(new Uint8Array(0));
-    expect(cutter.push(join([header.subarray(WAV_HEADER_BYTES - 1), encodePcm(voice(4))]))).toEqual(
-      join([header, encodePcm(voice(4))]),
-    );
+    expect(
+      cutter.push(joinBytes([header.subarray(WAV_HEADER_BYTES - 1), encodePcm(voice(4))])),
+    ).toEqual(joinBytes([header, encodePcm(voice(4))]));
   });
 
   it('holds the header that never ends, and hands it out at the end', () => {
@@ -369,11 +359,11 @@ describe('what the cutter hands out as the audio comes', () => {
 
   it('hands out, when the voice fails, what it holds, whole, and then lets what comes pass', () => {
     const cutter = new SilentEndCutter();
-    cutter.push(join([header, encodePcm(voice(100))]));
+    cutter.push(joinBytes([header, encodePcm(voice(100))]));
     cutter.push(encodePcm(silence(10_000)));
     cutter.push(new Uint8Array([7]));
 
-    expect(cutter.release()).toEqual(join([encodePcm(silence(10_000)), new Uint8Array([7])]));
+    expect(cutter.release()).toEqual(joinBytes([encodePcm(silence(10_000)), new Uint8Array([7])]));
     expect(cutter.end()).toEqual(new Uint8Array(0));
     expect(cutter.push(encodePcm(silence(9)))).toEqual(encodePcm(silence(9)));
   });

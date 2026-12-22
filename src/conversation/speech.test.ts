@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { joinBytes } from '../audio/join-bytes.ts';
 import { makeStreamedWav } from '../audio/streamed-wav.ts';
 import { computeWavAudioMs, encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import {
@@ -127,8 +128,7 @@ describe("the silence that ends a voice's audio, as the pieces of a voice go by"
   const header = makeStreamedWav(new Uint8Array(0), 24_000);
   const voice = encodeVoiceThenSilence(1_000, 0);
   const silence = (samples: number): Uint8Array => new Uint8Array(samples * 2);
-  const join = (...parts: Uint8Array[]): Uint8Array =>
-    Uint8Array.from(parts.flatMap((part) => [...part]));
+  const join = (...parts: Uint8Array[]): Uint8Array => joinBytes(parts);
 
   it('has the voice go on as it comes, and the silence after it wait for a sound, or for the end', async () => {
     const soundAfterwards = encodeVoiceThenSilence(10, 500);
