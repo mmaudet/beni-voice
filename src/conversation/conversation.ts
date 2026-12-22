@@ -378,11 +378,12 @@ function isHeard(attempt: SynthesisAttempt): boolean {
 
 /**
  * What Beni asks the robot's body to show on its LEDs in each phase: a soft white while Beni waits
- * for its wake word, which the body lights if the robot sits and leaves to the robot's own eyes if
- * it stands, blue while it listens, whether after its wake word or for a follow-up, amber from the
- * end of the question until Beni speaks, off at idle. While Beni speaks they are released to the
- * robot's own animations; null leaves them as they are, which is what the cue does: it is Beni
- * listening, and the LEDs stay blue through it.
+ * for its wake word, blue while it listens, whether after its wake word or for a follow-up, amber
+ * from the end of the question until Beni speaks, off at idle. The body lights each of them if the
+ * robot sits and leaves the eyes to the robot if it stands, in every phase, so that Beni's voice
+ * tells what the colors tell. While Beni speaks they are released to the robot's own animations;
+ * null leaves them as they are, which is what the cue does: it is Beni listening, and the LEDs stay
+ * blue through it.
  */
 const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   idle: 'off',
@@ -703,9 +704,10 @@ export class Conversation {
   }
 
   /**
-   * Stops listening, drops the question and turns the robot's LEDs off, for a clean exit. The
-   * audio is simply gone. A turn under way then ends as a quit once its requests are aborted: no
-   * other voice is asked, and nothing that fails is a problem.
+   * Stops listening, drops the question and hands the robot's eyes back to it for good, for a clean
+   * exit: nobody follows the robot's posture once Beni is gone, and nebi-cockpit goes on holding
+   * what it was given. The audio is simply gone. A turn under way then ends as a quit once its
+   * requests are aborted: no other voice is asked, and nothing that fails is a problem.
    */
   async shutdown(): Promise<void> {
     this.#closed = true;
@@ -718,7 +720,7 @@ export class Conversation {
       openMicrophone?.discard(),
     ]);
     if (this.#ports.output.kind === 'robot') {
-      this.#showOnTheLedsAndForget(this.#ports.output.body, 'off');
+      this.#handTheEyesBackForGoodAndForget(this.#ports.output.body);
       await this.#ledChanges;
     }
   }
@@ -2169,7 +2171,7 @@ export class Conversation {
    * Readies the robot to speak: the LED changes still in flight go first, so the robot gets the
    * turn's requests in order; then the LEDs are released to the robot's own animations while it
    * speaks. Returns why the robot may not speak. After a quit or a stop, the robot gets no request
-   * but the LEDs off of the exit or of idle.
+   * but the hand-back of the eyes at the exit, or the LEDs off of idle.
    */
   async #readyTheRobotToSpeak(body: RobotBody): Promise<BodyCommandResult> {
     await this.#ledChanges;
@@ -2209,23 +2211,34 @@ export class Conversation {
    * up the turn. The LEDs only show what Beni is doing, so a failure is only logged.
    */
   #showOnTheLedsAndForget(body: RobotBody, leds: LedState): void {
+    this.#changeTheLedsAndForget(leds, () =>
+      leds === 'off'
+        ? body.turnLedsOff()
+        : leds === 'released'
+          ? body.releaseLeds()
+          : body.lightLeds(leds),
+    );
+  }
+
+  /**
+   * Queues the last LED change of the session, which hands the eyes back to the robot for good,
+   * after the changes still in flight, so that the robot gets nothing of Beni after it.
+   */
+  #handTheEyesBackForGoodAndForget(body: RobotBody): void {
+    this.#changeTheLedsAndForget('released', () => body.releaseLedsForGood());
+  }
+
+  #changeTheLedsAndForget(leds: LedState, change: () => Promise<BodyCommandResult>): void {
     this.#ledChanges = this.#ledChanges
-      .then(() => this.#showOnTheLeds(body, leds))
+      .then(async () => {
+        const done = await change();
+        if (!done.ok) {
+          this.#ports.logger.warn('leds_failed', { leds, message: done.error });
+        }
+      })
       .catch((error: unknown) => {
         this.#ports.logger.warn('leds_failed', { leds, message: describeError(error) });
       });
-  }
-
-  async #showOnTheLeds(body: RobotBody, leds: LedState): Promise<void> {
-    const done =
-      leds === 'off'
-        ? await body.turnLedsOff()
-        : leds === 'released'
-          ? await body.releaseLeds()
-          : await body.lightLeds(leds);
-    if (!done.ok) {
-      this.#ports.logger.warn('leds_failed', { leds, message: done.error });
-    }
   }
 
   /**

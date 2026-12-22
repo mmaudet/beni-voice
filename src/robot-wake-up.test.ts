@@ -46,6 +46,7 @@ function makeRobotOutput(answers: WakeUpAnswers = {}): { output: OutputTarget; c
   const body: RobotBody = {
     lightLeds: ok,
     releaseLeds: ok,
+    releaseLedsForGood: ok,
     turnLedsOff: ok,
     say: () => Promise.resolve({ ok: true, completed: true }),
     cancelSpeech: ok,

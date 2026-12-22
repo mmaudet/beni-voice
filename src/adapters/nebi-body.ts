@@ -33,10 +33,10 @@ const LED_RGBW: Readonly<
 };
 
 // How many times a second nebi-cockpit sends the robot each color that Beni holds, from 5, nebi's
-// own rate, to 50. While the robot stands, a held color flickers and looks broken up by the
-// robot's own eye animation, for a reason that is not known (ADR 0003), and at 25 the color
-// dominates more, though the animation still shows (#167, and mmaudet/nebi#10). Off is held at
-// nebi's rate, as black stays dark.
+// own rate, to 50. Beni holds a color only while the robot sits, where it was seen steady at 25
+// (#77); while the robot stands, any color held on its eyes flickers, broken up by the robot's own
+// eye animation, for a reason that is not known (ADR 0003), so Beni leaves a standing robot's eyes
+// to it. Black is held at nebi's rate.
 const HELD_COLOR_REFRESH_HZ = 25;
 
 // The robot is stopped, its LEDs left alone, when it is faulted (a fatal HMS alert) or paused (an
@@ -64,8 +64,8 @@ export interface NebiBodyOptions {
   /** Logs each LED change left undone while the robot is paused or faulted, then made. */
   readonly logger: Logger;
   /**
-   * How often the body's mode and posture are read while an LED change waits for the resume, or the
-   * soft white follows the robot's posture; 500 ms if unset.
+   * How often the body's mode and posture are read while an LED change waits for the resume, or
+   * the newest LED change follows the robot's posture; 500 ms if unset.
    */
   readonly bodyCheckMs?: number | undefined;
   /** Renders what Beni says with its voice chain, as Conversation.renderSpeech does. */
@@ -121,6 +121,7 @@ export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
     path: string,
     request: CockpitRequest,
     timeoutMs: number,
+    signal: AbortSignal = options.signal,
   ): Promise<ServiceAnswer> =>
     fetchServiceAnswer(
       makeServiceUrl(options.url, path),
@@ -131,12 +132,19 @@ export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(request.payload),
           },
-      { signal: options.signal, timeoutMs, service: `nebi-cockpit at ${options.url}` },
+      { signal, timeoutMs, service: `nebi-cockpit at ${options.url}` },
     );
 
-  /** Posts the payload for a command, successful when nebi-cockpit answers with a 2xx. */
-  const command = async (path: string, payload: object): Promise<BodyCommandResult> => {
-    const answer = await fetchAnswer(path, { method: 'POST', payload }, COMMAND_TIMEOUT_MS);
+  /**
+   * Posts the payload for a command, successful when nebi-cockpit answers with a 2xx. Aborting the
+   * session cancels it, unless the command is given a signal of its own.
+   */
+  const command = async (
+    path: string,
+    payload: object,
+    signal?: AbortSignal,
+  ): Promise<BodyCommandResult> => {
+    const answer = await fetchAnswer(path, { method: 'POST', payload }, COMMAND_TIMEOUT_MS, signal);
     if (!answer.ok) {
       return answer;
     }
@@ -178,12 +186,33 @@ export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
       refresh_hz: HELD_COLOR_REFRESH_HZ,
     });
 
+  const showBlack = (): Promise<BodyCommandResult> =>
+    command('api/eyes/color', { r: 0, g: 0, b: 0, w: 0, hold_sec: null });
+
   const showOwnEyes = (): Promise<BodyCommandResult> => command('api/eyes/release', {});
 
-  const turnLedsOff = (): Promise<BodyCommandResult> =>
-    ledGate.change('off', () =>
-      command('api/eyes/color', { r: 0, g: 0, b: 0, w: 0, hold_sec: null }),
-    );
+  /**
+   * The hand-back as beni-voice ends, which is the only request that the abort of the session does
+   * not cancel: a quit during the startup checks, after they turned the LEDs off, aborts the
+   * session before the exit hands the eyes back, and nebi-cockpit then goes on holding black once
+   * beni-voice has gone. The request still ends within the time that any command has.
+   */
+  const handEyesBackAtExit = (): Promise<BodyCommandResult> =>
+    command('api/eyes/release', {}, new AbortController().signal);
+
+  /**
+   * Shows what Beni asks of the eyes, a color or black, as the robot's posture lets it: a robot
+   * that sits shows it, and one that stands keeps its own eyes, which Beni hands back to it, as any
+   * color held on them flickers (ADR 0003). The gate shows it the other way when the posture
+   * changes, for as long as it is the newest change.
+   */
+  const showUnlessStanding = (
+    leds: LedColor | 'off',
+    showWhenSeated: () => Promise<BodyCommandResult>,
+  ): Promise<BodyCommandResult> =>
+    ledGate.changeByPosture(leds, { whenSeated: showWhenSeated, whenStanding: showOwnEyes });
+
+  const turnLedsOff = (): Promise<BodyCommandResult> => showUnlessStanding('off', showBlack);
 
   /**
    * Has the robot say the text: the voice chain renders it, and the intercom plays it. What the
@@ -200,16 +229,10 @@ export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
   };
 
   const body: RobotBody = {
-    // A standing robot has its own eyes show that Beni waits, as a color held on them flickers
-    // over the robot's own idle eye animation (ADR 0003).
-    lightLeds: (color: LedColor) =>
-      color === 'soft-white'
-        ? ledGate.changeByPosture(color, {
-            whenSeated: () => showColor(color),
-            whenStanding: showOwnEyes,
-          })
-        : ledGate.change(color, () => showColor(color)),
+    lightLeds: (color: LedColor) => showUnlessStanding(color, () => showColor(color)),
+    // The hand-back looks the same whatever the posture, so there is none to follow.
     releaseLeds: () => ledGate.change('released', showOwnEyes),
+    releaseLedsForGood: () => ledGate.handBackForGood(handEyesBackAtExit),
     turnLedsOff,
     say: (text: string) => say(text),
     // The robot then plays what it holds in its buffer, about 0.1 to 0.3 s, and falls silent.

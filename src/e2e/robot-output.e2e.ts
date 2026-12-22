@@ -64,9 +64,10 @@ import {
 // covers a fault, and the unit tests a pause), nor a speech that another client cuts, as only one
 // client talks to the robot at a time.
 //
-// The simulated robot sits, folded, as startCockpit leaves it, so that Beni shows its soft white
-// while it waits for "Hé Beni". One test stands the robot, from the test, through nebi-cockpit's
-// motion route, as beni-voice never moves the robot: Beni then leaves the eyes to the robot.
+// The simulated robot sits, folded, as startCockpit leaves it, so that Beni shows its colors, its
+// soft white while it waits for "Hé Beni". One test stands the robot, from the test, through
+// nebi-cockpit's motion route, as beni-voice never moves the robot: Beni then leaves the eyes to
+// the robot in every phase, and asks no color.
 
 const QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
 const KEY_WORDS = ['agenda', 'aujourd'];
@@ -79,7 +80,7 @@ interface ExpectedRequest {
 
 /**
  * nebi-body.ts reads the robot's mode, and its posture, before each LED change, to leave the LEDs
- * of a stopped robot alone, and to light the soft white only on a robot that sits.
+ * of a stopped robot alone, and to light a color only on a robot that sits.
  */
 const STATUS_READ: ExpectedRequest = { route: 'GET /api/status', body: null };
 
@@ -115,14 +116,21 @@ function ledChanges(...ledRequests: readonly ExpectedRequest[]): ExpectedRequest
 }
 
 /**
+ * The last request of a session, which hands the eyes back to the robot as beni-voice ends. It
+ * reads nothing first, whatever the robot is, as it is made even when the robot is stopped.
+ */
+const EXIT_REQUEST: ExpectedRequest = LED_REQUESTS.released;
+
+/**
  * What nebi-cockpit is sent in one robot turn: blue while Beni listens, amber while it
  * transcribes, the LEDs released while it speaks, the intercom that carries its voice, then off at
- * idle and again at exit.
+ * idle, and the LEDs handed back to the robot at exit.
  */
 const TURN_REQUESTS: readonly ExpectedRequest[] = [
   ...ledChanges(LED_REQUESTS.blue, LED_REQUESTS.amber, LED_REQUESTS.released),
   INTERCOM_UPGRADE,
-  ...ledChanges(LED_REQUESTS.off, LED_REQUESTS.off),
+  ...ledChanges(LED_REQUESTS.off),
+  EXIT_REQUEST,
 ];
 
 /**
@@ -132,7 +140,8 @@ const TURN_REQUESTS: readonly ExpectedRequest[] = [
 const READING_TURN_REQUESTS: readonly ExpectedRequest[] = [
   ...ledChanges(LED_REQUESTS.blue, LED_REQUESTS.amber, LED_REQUESTS.released),
   INTERCOM_UPGRADE,
-  ...ledChanges(LED_REQUESTS.amber, LED_REQUESTS.released, LED_REQUESTS.off, LED_REQUESTS.off),
+  ...ledChanges(LED_REQUESTS.amber, LED_REQUESTS.released, LED_REQUESTS.off),
+  EXIT_REQUEST,
 ];
 
 /** The robot's own voice wake-up, paused once the startup checks pass. */
@@ -347,7 +356,8 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       { voice: 'say', durationMs: expect.any(Number) as number, outcome: 'spoke' },
     ]);
     expect(timings?.type === 'timings' && timings.timings.firstAudioMs).toBeGreaterThan(0);
-    expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
+    // The session's exit handed the eyes back to the robot, so nebi-cockpit holds no color.
+    expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
     expect(logs).not.toContain('leds_failed');
     expect(logs).not.toContain('speech_cancel_failed');
     // Nothing of the question or the answer goes to nebi-cockpit but as audio, nor into a log.
@@ -389,7 +399,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
     expect(logs).not.toContain('acknowledgement_failed');
   });
 
-  it('stops the talk when the presenter stops the turn, then turns the LEDs off', async ({
+  it('stops the talk when the presenter stops the turn, then turns the LEDs off, and hands the eyes back at exit', async ({
     annotate,
   }) => {
     clearRecordedRequests();
@@ -414,27 +424,92 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
     expect(toExpectedRequests(cockpitProxy.requests)).toEqual(TURN_REQUESTS);
     expect(logs).toContain('"event":"turn_stopped","during":"speaking"');
     expect(logs).not.toContain('speech_cancel_failed');
-    expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
+    // The session's exit handed the eyes back to the robot, so nebi-cockpit holds no color.
+    expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
   });
 
-  it("runs as a command that turns the LEDs off at startup and on exit, checks the intercom, and pauses the robot's own voice wake-up until it exits", async () => {
+  it.each([
+    {
+      how: 'Ctrl-C',
+      quit: (beniVoice: BeniVoiceProcess): void => {
+        beniVoice.interrupt();
+      },
+    },
+    {
+      how: 'SIGTERM',
+      quit: (beniVoice: BeniVoiceProcess): void => {
+        beniVoice.quitWith('SIGTERM');
+      },
+    },
+    {
+      how: 'SIGHUP, as the closing of the terminal sends it',
+      quit: (beniVoice: BeniVoiceProcess): void => {
+        beniVoice.quitWith('SIGHUP');
+      },
+    },
+  ])(
+    "runs as a command that turns the LEDs off at startup, checks the intercom, pauses the robot's own voice wake-up until it exits, and hands the eyes back to the robot on exit, quit with $how",
+    async ({ quit }) => {
+      clearRecordedRequests();
+      const beniVoice = startBeniVoiceOnTheRobot(cockpitProxy.url);
+
+      await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
+      const atStartup = toExpectedRequests(cockpitProxy.requests);
+      quit(beniVoice);
+
+      expect(await beniVoice.exited, `its output:\n${beniVoice.output}`).toBe(0);
+      expect(beniVoice.stdout).toContain(
+        `Beni speaks through the robot, driven by nebi-cockpit at ${cockpitProxy.url}/.`,
+      );
+      expect(atStartup).toEqual(STARTUP_REQUESTS);
+      expect(toExpectedRequests(cockpitProxy.requests)).toEqual([
+        ...STARTUP_REQUESTS,
+        EXIT_REQUEST,
+        WAKE_UP_RESUMED,
+      ]);
+      // nebi-cockpit holds no color once beni-voice has gone.
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
+    },
+  );
+
+  it('hands the eyes back to the robot when it quits during the startup checks, after they turned the LEDs off', async () => {
     clearRecordedRequests();
     const beniVoice = startBeniVoiceOnTheRobot(cockpitProxy.url);
 
-    await beniVoice.until(() => beniVoice.stdout.includes('Press Enter to talk'));
-    const atStartup = toExpectedRequests(cockpitProxy.requests);
+    // The checks turn the LEDs off, then check the intercom and the microphone, which lasts a
+    // moment longer: the quit comes while the checks run, and cancels what they wait for.
+    await beniVoice.until(() => hasRecorded(LED_REQUESTS.off));
     beniVoice.interrupt();
 
     expect(await beniVoice.exited, `its output:\n${beniVoice.output}`).toBe(0);
-    expect(beniVoice.stdout).toContain(
-      `Beni speaks through the robot, driven by nebi-cockpit at ${cockpitProxy.url}/.`,
-    );
-    expect(atStartup).toEqual(STARTUP_REQUESTS);
-    expect(toExpectedRequests(cockpitProxy.requests)).toEqual([
-      ...STARTUP_REQUESTS,
-      ...ledChanges(LED_REQUESTS.off),
-      WAKE_UP_RESUMED,
+    expect(beniVoice.stdout).not.toContain('Beni is ready');
+    expect(findEyesRequests(cockpitProxy.requests)).toEqual([
+      LED_REQUESTS.off,
+      LED_REQUESTS.released,
     ]);
+    // The robot's own voice wake-up was not paused, as the checks did not pass, so none comes back.
+    expect(toExpectedRequests(cockpitProxy.requests)).not.toContainEqual(WAKE_UP_RESUMED);
+    expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
+  });
+
+  it('hands the eyes back to the robot when it refuses to start after the startup checks turned them off', async () => {
+    clearRecordedRequests();
+    const unreachable = `http://127.0.0.1:${String(await findFreePort())}`;
+    const beniVoice = startBeniVoiceOnTheRobot(cockpitProxy.url, {
+      BENI_TRANSCRIPTION_URL: unreachable,
+    });
+
+    expect(await beniVoice.exited, `its output:\n${beniVoice.output}`).toBe(1);
+    expect(beniVoice.stderr).toContain(
+      `The transcription service is not reachable at ${unreachable}`,
+    );
+    expect(beniVoice.stdout).not.toContain('Beni is ready');
+    expect(toExpectedRequests(cockpitProxy.requests)).toEqual([
+      ...ledChanges(LED_REQUESTS.off),
+      INTERCOM_UPGRADE,
+      EXIT_REQUEST,
+    ]);
+    expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
   });
 
   it('refuses to start when nebi-cockpit is unreachable, and says how to start it', async () => {
@@ -443,8 +518,8 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
 
     expect(await beniVoice.exited).toBe(1);
     expect(beniVoice.stderr).toContain(
-      'The robot is not ready, as its LEDs could not be turned off: the body mode could not be ' +
-        `read: nebi-cockpit at ${unreachable}/ did not answer`,
+      'The robot is not ready, as its LEDs could not be turned off: ' +
+        `nebi-cockpit at ${unreachable}/ did not answer`,
     );
     expect(beniVoice.stderr).toContain('scripts/robot-cockpit.sh start');
     expect(beniVoice.stdout).not.toContain('Beni is ready');
@@ -501,9 +576,10 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(textsOf(shown, 'answer')).toEqual([firstHeard, laterHeard]);
       expect(shown.filter((event) => event.type === 'stopped')).toHaveLength(1);
       // The LEDs show that Beni listens again, in blue, once the first answer was released to the
-      // robot, and the later question's answer follows. The intercom opens for the talks.
-      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
-        ledChanges(
+      // robot, and the later question's answer follows. The intercom opens for the talks. The exit
+      // hands the eyes back to the robot.
+      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual([
+        ...ledChanges(
           LED_REQUESTS.softWhite,
           LED_REQUESTS.blue,
           LED_REQUESTS.amber,
@@ -512,9 +588,9 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
           LED_REQUESTS.amber,
           LED_REQUESTS.released,
           LED_REQUESTS.softWhite,
-          LED_REQUESTS.off,
         ),
-      );
+        EXIT_REQUEST,
+      ]);
       expectTheIntercomToOpenAtMostOncePerTalk(requests, 2);
       // The robot was sent the later answer whole, and only the start of the first, which the
       // wake phrase cut: its talk stopped.
@@ -620,7 +696,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(problemsOf(shown)).toEqual([]);
       // Waiting for the phrase: soft white. Listening: blue. Transcribing: amber. Speaking: the
       // LEDs go back to the robot, and none is lit until the window, a margin after the end of the
-      // talk: blue. The window given up: soft white. The exit: off.
+      // talk: blue. The window given up: soft white. The exit: the eyes go back to the robot.
       expect(toExpectedRequests(requests)).toEqual([
         ...ledChanges(
           LED_REQUESTS.softWhite,
@@ -629,7 +705,8 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
           LED_REQUESTS.released,
         ),
         INTERCOM_UPGRADE,
-        ...ledChanges(LED_REQUESTS.blue, LED_REQUESTS.softWhite, LED_REQUESTS.off),
+        ...ledChanges(LED_REQUESTS.blue, LED_REQUESTS.softWhite),
+        EXIT_REQUEST,
       ]);
       // The talk outlasted the margin, and the window opened a margin after its end, not after its
       // start: the robot's speech is paced as it plays, so the end of the talk is the end of the
@@ -703,9 +780,10 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       // The LEDs: waiting for the phrase, soft white. Listening, blue. Transcribing, amber. The
       // first answer: the LEDs go to the robot, and the window follows, blue. The first speech in
       // it: blue as well, as Beni listens, then amber, then the LEDs go back to the robot as the
-      // second answer is said, and the new window is blue again, until the exit.
-      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
-        ledChanges(
+      // second answer is said, and the new window is blue again, until the exit hands the eyes
+      // back to the robot.
+      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual([
+        ...ledChanges(
           LED_REQUESTS.softWhite,
           LED_REQUESTS.blue,
           LED_REQUESTS.amber,
@@ -715,9 +793,9 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
           LED_REQUESTS.amber,
           LED_REQUESTS.released,
           LED_REQUESTS.blue,
-          LED_REQUESTS.off,
         ),
-      );
+        EXIT_REQUEST,
+      ]);
       expectTheIntercomToOpenAtMostOncePerTalk(requests, 2);
       const records = parseLogRecords(logs);
       expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(1);
@@ -820,17 +898,18 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(textsOf(shown, 'heard')).toHaveLength(1);
       expect(textsOf(shown, 'answer')).toEqual([heard]);
       // Blue again as the recording of the question begins, once the cue and its margin are over.
-      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
-        ledChanges(
+      // The exit hands the eyes back to the robot.
+      expect(withoutUpgrades(toExpectedRequests(requests))).toEqual([
+        ...ledChanges(
           LED_REQUESTS.softWhite,
           LED_REQUESTS.blue,
           LED_REQUESTS.blue,
           LED_REQUESTS.amber,
           LED_REQUESTS.released,
           LED_REQUESTS.softWhite,
-          LED_REQUESTS.off,
         ),
-      );
+        EXIT_REQUEST,
+      ]);
       expectTheIntercomToOpenAtMostOncePerTalk(requests, 2);
       expect(framesSent).toBe(sumFrames(rendered));
       const records = parseLogRecords(logs);
@@ -845,8 +924,8 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
 
   // The same real models and replayed microphone, with the simulated robot standing, which the
   // test has nebi-cockpit do: a color held on the eyes of a robot that stands flickers over the
-  // robot's own idle eye animation, so Beni leaves them to the robot while it waits (ADR 0003).
-  describe('waiting for "Hé Beni" with the robot standing', () => {
+  // robot's own eye animation, so Beni leaves them to the robot in every phase (ADR 0003).
+  describe('with the robot standing', () => {
     /** Why these tests cannot run on this machine, or null when they can. */
     let skipReason: string | null = null;
     let detectors: HandsFreeDetectors;
@@ -860,7 +939,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       }
     });
 
-    it('hands the eyes to the robot while Beni waits, lights them blue at the wake-up, and hands them back', async ({
+    it('asks for no color in any phase, the wake-up, the answer and the muted wait included, and hands the eyes back at exit', async ({
       skip,
     }) => {
       if (skipReason !== null) {
@@ -876,23 +955,28 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
           ECHO_BRAIN,
           async (session) => {
             await waitForPhases(session.shown, PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END);
+            await session.muteOrUnmute();
+            await waitForPhases(session.shown, [...PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END, 'idle']);
           },
         );
 
         expect(problemsOf(shown)).toEqual([]);
-        // Waiting for the phrase: no color, as the robot stands, so its own eyes are released.
-        // Listening: blue. Transcribing: amber. Speaking: released. The answer said, Beni waits
-        // again, with the robot's own eyes. The exit: off.
-        expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
-          ledChanges(
-            LED_REQUESTS.released,
-            LED_REQUESTS.blue,
-            LED_REQUESTS.amber,
+        // Waiting for the phrase, listening, transcribing, speaking, waiting again and muted: each
+        // hands the eyes to the robot, as it stands, and none asks for a color, black included.
+        // The exit hands them back as well.
+        expect(withoutUpgrades(toExpectedRequests(requests))).toEqual([
+          ...ledChanges(
             LED_REQUESTS.released,
             LED_REQUESTS.released,
-            LED_REQUESTS.off,
+            LED_REQUESTS.released,
+            LED_REQUESTS.released,
+            LED_REQUESTS.released,
+            LED_REQUESTS.released,
           ),
-        );
+          EXIT_REQUEST,
+        ]);
+        // Every color and black go to the same route, which a standing robot is never sent.
+        expect(requests.filter(({ route }) => route === 'POST /api/eyes/color')).toEqual([]);
         expect(logs).not.toContain('leds_failed');
       } finally {
         await cockpit.sit();
@@ -1099,6 +1183,8 @@ interface HandsFreeSession {
   readonly shown: readonly TurnEvent[];
   /** How many frames of audio nebi-cockpit has sent to the robot since the session began. */
   fetchFramesSent(): Promise<number>;
+  /** The presenter presses M: hands-free listening is muted, or turned back on. */
+  muteOrUnmute(): Promise<void>;
 }
 
 interface HandsFreeRobotRun<Acted> extends RobotSessionOutcome {
@@ -1161,6 +1247,7 @@ function runHandsFreeRobotSession<Acted = undefined>(
       sounds,
       shown: robot.shown,
       fetchFramesSent: () => robot.fetchFramesSent(),
+      muteOrUnmute: () => conversation.muteOrUnmute(),
     };
     if (sessionConfig.listeningCue) {
       await conversation.renderAcknowledgements();
@@ -1265,10 +1352,19 @@ function getReceivedAt(request: RecordedRequest | undefined): number {
 
 /**
  * beni-voice as a command, speaking through the robot that the nebi-cockpit at the URL drives, and
- * listening through the Mac's microphone, as these tests are about the robot's output.
+ * listening through the Mac's microphone, as these tests are about the robot's output. The
+ * settings that the test gives are added to its environment.
  */
-function startBeniVoiceOnTheRobot(url: string): BeniVoiceProcess {
-  return new BeniVoiceProcess({ BENI_OUTPUT: 'robot', BENI_COCKPIT_URL: url, BENI_INPUT: 'mac' });
+function startBeniVoiceOnTheRobot(
+  url: string,
+  settings: Readonly<Record<string, string>> = {},
+): BeniVoiceProcess {
+  return new BeniVoiceProcess({
+    BENI_OUTPUT: 'robot',
+    BENI_COCKPIT_URL: url,
+    BENI_INPUT: 'mac',
+    ...settings,
+  });
 }
 
 /** The machine's load, which explains a timing that a test finds off. */
@@ -1283,17 +1379,35 @@ function clearRecordedRequests(): void {
 
 /**
  * What the proxy recorded, as a test expects it: the route and the body of each request, but for
- * the checks of the robot's posture. While Beni waits for "Hé Beni", the soft white, or the
- * robot's own eyes, follows the posture, which the body reads every half second, as many times as
- * the wait lasts. The read of an LED change is the one that the request of the change follows.
+ * the checks of the robot's posture. While a color, or black, is the newest change that Beni asked
+ * for, which is so in every phase but while the robot speaks, it follows the posture, which the
+ * body reads every half second, as many times as the phase lasts. The read of an LED change is the
+ * one that the request of the change follows. The hand-back as beni-voice ends, the last that the
+ * robot is sent, reads nothing, so the read before it, if a check made one, is left out as well.
  */
 function toExpectedRequests(requests: readonly RecordedRequest[]): ExpectedRequest[] {
   const recorded = requests.map(({ route, body }) => ({ route, body }));
+  const exit = recorded.findLastIndex(({ route }) => route === EXIT_REQUEST.route);
   return recorded.filter(
     ({ route }, index) =>
       route !== STATUS_READ.route ||
-      (recorded[index + 1]?.route.startsWith('POST /api/eyes/') ?? false),
+      (index + 1 !== exit && (recorded[index + 1]?.route.startsWith('POST /api/eyes/') ?? false)),
   );
+}
+
+/** Whether nebi-cockpit has been sent the request, as the proxy saw it. */
+function hasRecorded(request: ExpectedRequest): boolean {
+  return cockpitProxy.requests.some(
+    ({ route, body }) =>
+      route === request.route && JSON.stringify(body) === JSON.stringify(request.body),
+  );
+}
+
+/** What the proxy recorded of the LEDs: the colors, black and the hand-backs, and no read. */
+function findEyesRequests(requests: readonly RecordedRequest[]): ExpectedRequest[] {
+  return requests
+    .filter(({ route }) => route.startsWith('POST /api/eyes/'))
+    .map(({ route, body }) => ({ route, body }));
 }
 
 /** The requests, but for the upgrades of the intercom. */

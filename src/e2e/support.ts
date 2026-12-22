@@ -702,6 +702,14 @@ export class BeniVoiceProcess {
     this.#cli.kill('SIGINT');
   }
 
+  /**
+   * Sends a signal that quits from outside the terminal, as Ctrl-C does from inside it: SIGTERM,
+   * or SIGHUP, which the closing of the terminal sends. Its exit code tells how it went.
+   */
+  quitWith(signal: 'SIGTERM' | 'SIGHUP'): void {
+    this.#cli.kill(signal);
+  }
+
   /** Waits until isDone holds, at most limitMs, and fails at once if beni-voice stops first. */
   async until(isDone: () => boolean, limitMs = 20_000): Promise<void> {
     const deadline = Date.now() + limitMs;
