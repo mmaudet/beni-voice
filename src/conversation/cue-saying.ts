@@ -1,11 +1,37 @@
 import type { BodySayResult, Clock, Logger, Playback } from './ports.ts';
 
 /**
- * How long the voice detector hears the frames that follow "Hé Beni" for speech, before Beni says
- * its listening cue: a question said in the same breath as the phrase, or just after it, is heard
- * as it is, with no cue to talk over it. A choice, to be measured next to the robot (#77).
+ * How long after the wake-up the voice detector hears the frames for speech, before Beni says its
+ * listening cue: a question said in the same breath as the phrase, or just after it, is heard as it
+ * is, with no cue to talk over it. The 0.6 s count from the wake-up in all, so that the cue comes no
+ * later than it would, but the first LISTENING_CUE_PHRASE_TAIL_MS of them do not count: the 200 ms
+ * that are left tell speech from silence. A choice, to be measured next to the robot (#77).
  */
 export const LISTENING_CUE_DELAY_MS = 600;
+
+/**
+ * How long from the wake-up the voice detector's verdicts do not count in those 0.6 s: the end of
+ * "Hé Beni" may still sound in the frames that follow the one where the wake word detector hears
+ * the phrase, and Beni would take it for the start of a question, skip its cue and record a
+ * question that holds no words. The frames stay in the question, which the transcription gets whole,
+ * but their verdicts do not decide on the cue. Speech that goes on past them counts from the first
+ * frame after them, and speech that begins in the 200 ms that are left skips the cue, one frame of
+ * it as well. The 400 ms are 13 whole frames of 32 ms, as every limit is. Speech that is over
+ * within them, such as one short word said as the phrase ends, is not heard as a question: Beni
+ * says its cue.
+ *
+ * The figure comes from two measurements next to the real robot, posted on #172, the first in its
+ * text and the second in its comment of 2026-12-21, which `npm run measure -- phrase-end` can take
+ * again, counting the end of the phrase as the conversation does:
+ * - On 2026-12-20, with the robot's microphone, Beni skipped the cue 4 times in 10 wake-ups, on
+ *   speech that began 25 to 46 ms after the wake-up. The questions lasted 0.84 to 1.18 s, the 0.8 s
+ *   of silence that ended them included, so the speech was over within 380 ms.
+ * - On 2026-12-21, from 20:04 to 21:03, in a calm room, with the robot seated and the presenter at
+ *   1 m, the end of "Hé Beni" lasted 0 ms in median and 128 ms at most through the robot's
+ *   microphone, in 9 wake-ups out of 10 tries, and 0 ms every time through the Mac's, in 9 out of 10.
+ * The 400 ms cover the 380 ms of the first, and leave 272 ms over the maximum of the second.
+ */
+export const LISTENING_CUE_PHRASE_TAIL_MS = 400;
 
 /**
  * How long after the end of Beni's listening cue the question's recording begins, so that the end

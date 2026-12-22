@@ -5,10 +5,12 @@ import {
   CueSaying,
   LISTENING_CUE_DELAY_MS,
   LISTENING_CUE_MARGIN_MS,
+  LISTENING_CUE_PHRASE_TAIL_MS,
   logListeningCue,
   makeRobotCuePlayback,
 } from './cue-saying.ts';
 import type { LogFields } from './ports.ts';
+import { computeFrameCount } from './question-listening.ts';
 
 /** A cue that a test drives: its saying ends, fails or is cut as the test says, on a clock of its own. */
 function setUp(): {
@@ -53,6 +55,24 @@ describe('the delay and the margin of the listening cue', () => {
   it('are 0.6 s that the voice detector hears the phrase go on, and 0.5 s after the cue', () => {
     expect(LISTENING_CUE_DELAY_MS).toBe(600);
     expect(LISTENING_CUE_MARGIN_MS).toBe(500);
+  });
+});
+
+describe('the end of "Hé Beni", which the first of the 0.6 s leave out', () => {
+  it('is 0.4 s, which leave 0.2 s of the 0.6 s that count', () => {
+    expect(LISTENING_CUE_PHRASE_TAIL_MS).toBe(400);
+    expect(LISTENING_CUE_DELAY_MS - LISTENING_CUE_PHRASE_TAIL_MS).toBe(200);
+  });
+
+  it('is 13 whole frames of 32 ms, and the 0.6 s are 19, as the conversation counts them', () => {
+    expect(computeFrameCount(LISTENING_CUE_PHRASE_TAIL_MS)).toBe(13);
+    expect(computeFrameCount(LISTENING_CUE_DELAY_MS)).toBe(19);
+  });
+
+  it('covers the end of the phrase that the measuring command counts in the same frames: the 128 ms of the session and the 380 ms of the skipped cues', () => {
+    expect(computeFrameCount(128)).toBe(4);
+    expect(computeFrameCount(380)).toBe(12);
+    expect(computeFrameCount(LISTENING_CUE_PHRASE_TAIL_MS)).toBeGreaterThanOrEqual(12);
   });
 });
 

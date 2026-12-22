@@ -6,6 +6,7 @@ import { hasWords } from '../text.ts';
 import {
   CueSaying,
   LISTENING_CUE_DELAY_MS,
+  LISTENING_CUE_PHRASE_TAIL_MS,
   logListeningCue,
   makeRobotCuePlayback,
 } from './cue-saying.ts';
@@ -203,8 +204,9 @@ function isASilentWindow(followUp: FollowUpWindow | null): boolean {
  * How a question's listening begins, which decides what it does with the first speech that it
  * hears, and with the wait for speech that nobody breaks: a question that a key, or the end of the
  * listening cue, began is only listened to; one that "Hé Beni" began, when Beni has its cue, waits
- * for speech for the cue's delay, then says the cue; and a window of a follow-up turns into a
- * question at the first speech, and is given up when nobody speaks in it.
+ * for speech for the cue's delay, the first frames of which may hold the end of the phrase and are
+ * not listened to for speech, then says the cue; and a window of a follow-up turns into a question
+ * at the first speech, and is given up when nobody speaks in it.
  */
 type ListeningStart =
   | { readonly kind: 'asked' }
@@ -216,6 +218,11 @@ const ASKED: ListeningStart = { kind: 'asked' };
 /** What a question's listening does, as its start decides. */
 interface ListeningTerms {
   readonly settings: QuestionSettings;
+  /**
+   * How long from the question's first frame the voice detector's verdicts do not count, 0 for
+   * every verdict to count: the question still holds those frames, and they still time its waits.
+   */
+  readonly ignoredMs: number;
   /** Told of the first speech that the voice detector hears, when anything is to be told of it. */
   readonly onSpeech: (() => void) | null;
   /** Told that nobody spoke in the time that the settings give for it. */
@@ -1325,6 +1332,7 @@ export class Conversation {
     const listening = new QuestionListening({
       detection: this.#ports.voiceDetector.start(),
       settings: terms.settings,
+      ignoredMs: terms.ignoredMs,
       clock: this.#ports.clock,
       logger: this.#ports.logger,
       ...(terms.onSpeech === null ? {} : { onSpeech: terms.onSpeech }),
@@ -1361,7 +1369,10 @@ export class Conversation {
    * 5 s by default, unless the start shortens it: the cue's delay after "Hé Beni", where nobody
    * speaking has Beni say the cue, and the window's, which the margin has shortened, where nobody
    * speaking has Beni give the window up. In a window, the first speech makes it a question, and
-   * after "Hé Beni" it tells that the cue was skipped.
+   * after "Hé Beni" it tells that the cue was skipped. After "Hé Beni" too, the first frames are
+   * heard, and kept in the question, but their verdicts do not count: the end of the phrase may
+   * still sound in them, and it is no question that follows the phrase. Every other start counts
+   * every verdict.
    */
   #decideTheTermsOfTheListening(start: ListeningStart): ListeningTerms {
     const { question } = this.#settings;
@@ -1369,6 +1380,7 @@ export class Conversation {
       case 'asked':
         return {
           settings: question,
+          ignoredMs: 0,
           onSpeech: null,
           onNoSpeech: () => {
             this.#giveUpTheQuestionAndForget('no-speech');
@@ -1377,6 +1389,7 @@ export class Conversation {
       case 'after-the-phrase':
         return {
           settings: { ...question, noSpeechMs: LISTENING_CUE_DELAY_MS },
+          ignoredMs: LISTENING_CUE_PHRASE_TAIL_MS,
           onSpeech: () => {
             logListeningCue(this.#ports.logger, { outcome: 'skipped' });
           },
@@ -1388,6 +1401,7 @@ export class Conversation {
       case 'window':
         return {
           settings: { ...question, noSpeechMs: FOLLOW_UP_WINDOW_MS },
+          ignoredMs: 0,
           onSpeech: () => {
             this.#turnTheWindowIntoAQuestion(start.followUp);
           },
