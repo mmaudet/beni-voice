@@ -746,6 +746,7 @@ function setUp(script: Script = {}): Beni {
   const body = {
     lightLeds: (color: string) => ledCommand(`lightLeds ${color}`),
     releaseLeds: () => ledCommand('releaseLeds'),
+    releaseLedsForGood: () => ledCommand('releaseLedsForGood'),
     turnLedsOff: () => ledCommand('turnLedsOff'),
     // Answers once the speech has stopped.
     cancelSpeech: async (): Promise<BodyCommandResult> => {
@@ -3358,7 +3359,7 @@ describe('what Beni says while it reads Twake', () => {
     },
   );
 
-  it('leaves the LEDs off when the presenter quits while the robot says it', async () => {
+  it('hands the eyes back for good when the presenter quits while the robot says it', async () => {
     const beni = setUp({
       output: 'robot',
       robot: { quitWhileSaying: 'Je regarde votre agenda.' },
@@ -3375,7 +3376,7 @@ describe('what Beni says while it reads Twake', () => {
       'phase thinking',
       'releaseLeds',
       'say',
-      'turnLedsOff',
+      'releaseLedsForGood',
     ]);
     expect(problemsOf(beni)).toEqual([]);
     expect(beni.logs).toContainEqual({
@@ -4572,14 +4573,42 @@ describe('the robot output target', () => {
     ]);
   });
 
-  it('turns the LEDs off on exit', async () => {
+  it('hands the eyes back to the robot for good on exit, the last thing that Beni asks of them', async () => {
     const beni = setUp({ output: 'robot' });
 
     await beni.conversation.pushToTalk();
     await beni.conversation.shutdown();
 
-    expect(beni.timeline.slice(-2)).toEqual(['lightLeds blue', 'turnLedsOff']);
+    expect(beni.timeline.slice(-2)).toEqual(['lightLeds blue', 'releaseLedsForGood']);
     expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('hands the eyes back for good even when it never started, as when the startup refuses', async () => {
+    const beni = setUp({ output: 'robot' });
+
+    await beni.conversation.shutdown();
+
+    expect(beni.timeline).toEqual(['releaseLedsForGood']);
+  });
+
+  it('logs the hand-back that fails on exit, and still ends', async () => {
+    const beni = setUp({ output: 'robot', robot: { ledError: 'HTTP 503' } });
+
+    await beni.conversation.shutdown();
+
+    expect(beni.logs).toContainEqual({
+      level: 'warn',
+      event: 'leds_failed',
+      fields: { leds: 'released', message: 'HTTP 503' },
+    });
+  });
+
+  it('asks nothing of the Mac output on exit, which has no eyes', async () => {
+    const beni = setUp({ output: 'mac' });
+
+    await beni.conversation.shutdown();
+
+    expect(beni.timeline).toEqual([]);
   });
 });
 
@@ -6848,14 +6877,25 @@ describe('the LEDs that Beni asks the robot for in hands-free listening', () => 
     ]);
   });
 
-  it('go off with the last of the session', async () => {
+  it('go back to the robot for good with the last of the session', async () => {
     const beni = setUp({ output: 'robot', wakeWord: {} });
     await beni.conversation.start();
 
     await beni.conversation.shutdown();
 
-    expect(beni.timeline.slice(-2)).toEqual(['lightLeds soft-white', 'turnLedsOff']);
+    expect(beni.timeline.slice(-2)).toEqual(['lightLeds soft-white', 'releaseLedsForGood']);
     expect(beni.microphone).toEqual(['start', 'discard']);
+  });
+
+  it('go back to the robot for good with the last of the session even when hands-free listening is muted', async () => {
+    const beni = setUp({ output: 'robot', wakeWord: {} });
+    await beni.conversation.start();
+    await beni.conversation.muteOrUnmute();
+    await settle();
+
+    await beni.conversation.shutdown();
+
+    expect(beni.timeline.slice(-3)).toEqual(['phase idle', 'turnLedsOff', 'releaseLedsForGood']);
   });
 });
 

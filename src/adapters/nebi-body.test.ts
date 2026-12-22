@@ -774,6 +774,171 @@ describe("Beni's eyes, seated and standing", () => {
   });
 });
 
+describe("Beni's eyes as beni-voice ends", () => {
+  it.each([
+    { state: 'running and seated', answer: cockpitWith(inPosture('FOLDED')) },
+    { state: 'running and standing', answer: cockpitWith(inPosture('BALANCING')) },
+    { state: 'paused, seated', answer: cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }) },
+    { state: 'paused, standing', answer: cockpitWith({ ...PAUSED, ...inPosture('BALANCING') }) },
+    { state: 'faulted, seated', answer: cockpitWith({ ...FAULT, ...inPosture('FOLDED') }) },
+    { state: 'faulted, standing', answer: cockpitWith({ ...FAULT, ...inPosture('BALANCING') }) },
+    { state: 'with no status to read', answer: cockpitRefusingItsStatus() },
+  ])(
+    'hands the eyes back for good, whatever the robot is, when it is $state, and logs no change skipped',
+    async ({ answer }) => {
+      const cockpit = await startFakeHttpServer(answer);
+      const logs: LogRecord[] = [];
+
+      const result = await makeBody(cockpit, logs).releaseLedsForGood();
+
+      expect(result).toEqual({ ok: true });
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+      expect(logs).toEqual([]);
+    },
+  );
+
+  it('hands the eyes back for good without waiting for a read of the robot, which a quit that cancels the session could not make', async () => {
+    const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+
+    await makeBody(cockpit).releaseLedsForGood();
+
+    expect(countStatusReads(cockpit)).toBe(0);
+  });
+
+  it('hands the eyes back for good after the session was aborted, as a quit during the startup checks leaves the black that they held', async () => {
+    const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+    const session = new AbortController();
+    const body = makeBody(cockpit, [], session);
+    await body.turnLedsOff();
+
+    session.abort();
+    const blue = await body.lightLeds('blue');
+    const result = await body.releaseLedsForGood();
+
+    expect(blue.ok).toBe(false);
+    expect(result).toEqual({ ok: true });
+    expect(findLedRequests(cockpit)).toEqual([OFF_REQUEST, RELEASE_REQUEST]);
+  });
+
+  it.each([
+    { mode: 'PAUSED', stopped: PAUSED },
+    { mode: 'FAULT', stopped: FAULT },
+  ])(
+    'hands the eyes back for good after the session was aborted while the robot is $mode, with a color that waited for the resume',
+    async ({ stopped }) => {
+      const cockpit = await startFakeHttpServer(
+        cockpitWith({ ...stopped, ...inPosture('FOLDED') }),
+      );
+      const session = new AbortController();
+      const body = makeBody(cockpit, [], session);
+      await body.lightLeds('blue');
+
+      session.abort();
+      const result = await body.releaseLedsForGood();
+
+      expect(result).toEqual({ ok: true });
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'never makes the $leds that waited for the resume once the eyes are handed back for good, whatever the robot becomes',
+    async ({ run }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      const body = makeBody(cockpit);
+      await run(body);
+
+      await body.releaseLedsForGood();
+
+      // The hand-back did not wait for the robot to run again.
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+
+      cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
+      await sleep(NOTHING_HAPPENS_MS);
+      cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { before: 'FOLDED', after: 'BALANCING' },
+      { before: 'BALANCING', after: 'FOLDED' },
+    ]),
+  )(
+    'neither follows the posture nor reads the robot once the eyes are handed back for good after $leds, $before then $after',
+    async ({ run, request, before, after }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture(before)));
+      const body = makeBody(cockpit);
+      await run(body);
+      await body.releaseLedsForGood();
+      const readsAtTheExit = countStatusReads(cockpit);
+
+      cockpit.changeAnswer(cockpitWith(inPosture(after)));
+      await sleep(NOTHING_HAPPENS_MS);
+
+      const [first] = requestsFor(request, before === 'FOLDED' ? 'seated' : 'standing');
+      expect(findLedRequests(cockpit)).toEqual([first, RELEASE_REQUEST]);
+      expect(countStatusReads(cockpit)).toBe(readsAtTheExit);
+    },
+  );
+
+  it('asks nothing of the eyes after it hands them back for good, and says that it went well', async () => {
+    const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+    const logs: LogRecord[] = [];
+    const body = makeBody(cockpit, logs);
+    await body.releaseLedsForGood();
+
+    const afterwards = [
+      await body.lightLeds('blue'),
+      await body.turnLedsOff(),
+      await body.releaseLeds(),
+      await body.releaseLedsForGood(),
+    ];
+
+    expect(afterwards).toEqual([{ ok: true }, { ok: true }, { ok: true }, { ok: true }]);
+    expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+    expect(logs).toEqual([]);
+  });
+
+  it('makes the change that is under way before it hands the eyes back, the last request that the robot gets', async () => {
+    const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+    const body = makeBody(cockpit);
+    // The answer to the read of the change is held back, as a cockpit that is slow gives it.
+    const releaseTheRead = cockpit.holdNextAnswer();
+    const blue = body.lightLeds('blue');
+    expect(await waitUntil(() => countStatusReads(cockpit) > 0, POSTURE_SHOWN_MS)).toBe(true);
+
+    const handedBack = body.releaseLedsForGood();
+    await sleep(NOTHING_HAPPENS_MS);
+
+    expect(findLedRequests(cockpit)).toEqual([]);
+
+    releaseTheRead();
+
+    expect(await blue).toEqual({ ok: true });
+    expect(await handedBack).toEqual({ ok: true });
+    expect(findLedRequests(cockpit)).toEqual([BLUE_REQUEST, RELEASE_REQUEST]);
+  });
+
+  it("returns nebi-cockpit's reason when it refuses the hand-back, and logs no change skipped", async () => {
+    const cockpit = await startFakeHttpServer({
+      routes: {
+        ...cockpitWith(READY).routes,
+        'POST /api/eyes/release': { status: 503, body: { detail: 'robot not connected' } },
+      },
+    });
+    const logs: LogRecord[] = [];
+
+    const result = await makeBody(cockpit, logs).releaseLedsForGood();
+
+    expect(result).toEqual({ ok: false, error: 'robot not connected' });
+    expect(logs).toEqual([]);
+  });
+});
+
 /** Beni's audio, 48 kHz as the intercom takes it, so that its frames are its own samples. */
 interface Speech {
   readonly wav: Uint8Array;

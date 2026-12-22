@@ -437,8 +437,9 @@ export type LedState = LedColor | 'released' | 'off';
 
 /**
  * The robot's body, through nebi-cockpit. It offers only what beni-voice may do with the robot:
- * speak, light its LEDs and pause its own voice wake-up, never move. While the robot is paused or faulted, its LEDs show it, so
- * the LED commands leave them alone until it is resumed.
+ * speak, light its LEDs and pause its own voice wake-up, never move. While the robot is paused or
+ * faulted, its LEDs show it, so the LED commands leave them alone until it is resumed, but for the
+ * hand-back as beni-voice ends.
  */
 export interface RobotBody {
   /**
@@ -450,6 +451,14 @@ export interface RobotBody {
   lightLeds(color: LedColor): Promise<BodyCommandResult>;
   /** Hands the LEDs back to the robot's own animations, such as the one while Beni speaks. */
   releaseLeds(): Promise<BodyCommandResult>;
+  /**
+   * Hands the LEDs back to the robot's own animations as beni-voice ends, and leaves them its own:
+   * what Beni asked before, and was held for the robot's resume or followed the robot's posture,
+   * is never sent after it, and nor is a later LED command. It is made whatever the robot is, even
+   * stopped, as the robot's own light is never hidden by a hand-back, and whatever came of the
+   * session's abort, as nebi-cockpit goes on holding the last color once beni-voice has gone.
+   */
+  releaseLedsForGood(): Promise<BodyCommandResult>;
   /**
    * Turns every LED off, and keeps them off until the next LED command. A robot that stands keeps
    * its own eyes instead, as it does for a color.

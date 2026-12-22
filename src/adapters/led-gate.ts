@@ -62,7 +62,8 @@ export interface LedGateOptions {
  * way whenever the posture changes, for as long as it is the newest change. A status that cannot be
  * read names no posture and counts as a robot that sits, unless the robot was found stopped: it may
  * still be, and the change then fails as any other does. The robot's body gives how it reads the
- * body's mode and posture and how it applies one change.
+ * body's mode and posture and how it applies one change. The last change, as beni-voice ends, is
+ * made whatever the robot is, and nothing is made after it.
  */
 export interface LedGate {
   /**
@@ -77,6 +78,15 @@ export interface LedGate {
    * is made, and while it is the newest, decides which way it looks.
    */
   changeByPosture(leds: LedState, requests: PostureRequests): Promise<BodyCommandResult>;
+  /**
+   * Makes the last change, which hands the eyes back to the robot as beni-voice ends, after the
+   * changes that were asked before it. It is made whatever the robot is, paused or faulted too, as
+   * the robot's own light is never hidden by a hand-back, and without reading the robot, which a
+   * quit that cancels the session would fail. Nothing is made after it: not the change that waited
+   * for the resume, not the one that followed the posture, and no later change, which is dropped
+   * and said to have gone well, as it asks nothing of the robot.
+   */
+  handBackForGood(apply: () => Promise<BodyCommandResult>): Promise<BodyCommandResult>;
 }
 
 /**
@@ -88,6 +98,8 @@ export function makeLedGate(options: LedGateOptions): LedGate {
   let skippedChange: LedChange | null = null;
   /** The newest LED change made, when it shows as the robot's posture asks. */
   let followedChange: FollowedChange | null = null;
+  /** Whether the eyes were handed back for good, so that no change is made after it. */
+  let hasEnded = false;
   let isWatching = false;
   let ledChanges: Promise<unknown> = Promise.resolve();
 
@@ -101,6 +113,9 @@ export function makeLedGate(options: LedGateOptions): LedGate {
 
   const changeLedsUnlessStopped = (change: LedChange): Promise<BodyCommandResult> =>
     queueLedChange(async () => {
+      if (hasEnded) {
+        return { ok: true };
+      }
       // A newer change ends the following of the one before it, whatever comes of the newer one.
       followedChange = null;
       const reading = await options.readBody();
@@ -215,6 +230,22 @@ export function makeLedGate(options: LedGateOptions): LedGate {
     });
   };
 
+  /** Ends the changes with the hand-back, whatever the robot is, once those before it are made. */
+  const handBackWhateverTheRobotIs = (
+    apply: () => Promise<BodyCommandResult>,
+  ): Promise<BodyCommandResult> =>
+    queueLedChange(async () => {
+      if (hasEnded) {
+        return { ok: true };
+      }
+      hasEnded = true;
+      // What waited for the resume, or followed the posture, would hide the hand-back if it came
+      // after it, and the watch of the body ends with nothing left to watch for.
+      skippedChange = null;
+      followedChange = null;
+      return apply();
+    });
+
   return {
     change: (leds, apply) =>
       changeLedsUnlessStopped({ leds, apply: () => apply(), followsPosture: false }),
@@ -224,5 +255,6 @@ export function makeLedGate(options: LedGateOptions): LedGate {
         apply: (isStanding) => (isStanding ? whenStanding() : whenSeated()),
         followsPosture: true,
       }),
+    handBackForGood: handBackWhateverTheRobotIs,
   };
 }

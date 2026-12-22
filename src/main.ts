@@ -55,8 +55,11 @@ const MICROPHONE_START_TIMEOUT_MS = 5_000;
 const LLM_TIMEOUT_MS = 8_000;
 /** How long the exit waits for the turn under way to end as a quit. */
 const QUIT_GRACE_MS = 1_000;
-/** What quits from outside the terminal, as Ctrl-C does from inside it. */
-const QUIT_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+/**
+ * What quits from outside the terminal, as Ctrl-C does from inside it: closing the terminal sends
+ * SIGHUP, which would otherwise end beni-voice before it hands the robot's eyes back to it.
+ */
+const QUIT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 async function main(): Promise<number> {
   const loaded = await fetchConfig(CONFIG_PATH, process.env);
@@ -204,26 +207,35 @@ async function main(): Promise<number> {
   );
 
   // The phrases render, and the brain reads what is slow to read cold, while the checks run, so
-  // that they add as little as they can to the startup.
-  const [problems] = await Promise.all([
-    findStartupProblems({
-      config,
-      recorder,
-      output,
-      languageModel: chatModel,
-      signal: session.signal,
-    }),
-    conversation.renderAcknowledgements(),
-    conversation.keepTheBrainWarm(),
-  ]);
+  // that they add as little as they can to the startup. The checks turn the robot's LEDs off, which
+  // the robot gets back when Beni does not start: after a quit, a refusal, or an error.
+  let problems: readonly string[];
+  try {
+    [problems] = await Promise.all([
+      findStartupProblems({
+        config,
+        recorder,
+        output,
+        languageModel: chatModel,
+        signal: session.signal,
+      }),
+      conversation.renderAcknowledgements(),
+      conversation.keepTheBrainWarm(),
+    ]);
+  } catch (error) {
+    await conversation.shutdown();
+    throw error;
+  }
   if (hasQuit()) {
+    await conversation.shutdown();
     return endAsAQuit(closeServers);
   }
   // From here a quit ends the session, which the startup no longer cancels.
   startup.done = true;
   if (problems.length > 0) {
-    await closeServers();
     process.stderr.write(problems.map((problem) => `${problem}\n`).join(''));
+    await conversation.shutdown();
+    await closeServers();
     return 1;
   }
 
@@ -231,28 +243,32 @@ async function main(): Promise<number> {
   // Whatever ends the session, the robot's own voice wake-up comes back as beni-voice lets the
   // robot go, before the session ends, which would cancel the request.
   try {
-    warnAboutStartup(
-      [
-        ...findSourceWarnings(sourceServers),
-        ...(inboxLookup.ok ? [] : inboxLookup.warnings),
-        ...wakeUpWarnings,
-      ],
-      logger,
-    );
-    process.stdout.write(
-      `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
-        `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
-        `${describeOutput(config.output)}\n`,
-    );
-    // Beni waits for its wake word, if it can hear one, and else for the talk key.
-    await conversation.start();
+    try {
+      warnAboutStartup(
+        [
+          ...findSourceWarnings(sourceServers),
+          ...(inboxLookup.ok ? [] : inboxLookup.warnings),
+          ...wakeUpWarnings,
+        ],
+        logger,
+      );
+      process.stdout.write(
+        `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
+          `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
+          `${describeOutput(config.output)}\n`,
+      );
+      // Beni waits for its wake word, if it can hear one, and else for the talk key.
+      await conversation.start();
 
-    await waitUntilTheOperatorQuits(conversation, logger, quitting.signal);
-    // The signals are let go as the exit begins, so that a second Ctrl-C ends an exit that hangs.
-    for (const signal of QUIT_SIGNALS) {
-      process.off(signal, quit);
+      await waitUntilTheOperatorQuits(conversation, logger, quitting.signal);
+    } finally {
+      // The signals are let go as the exit begins, so that a second Ctrl-C ends an exit that hangs.
+      for (const signal of QUIT_SIGNALS) {
+        process.off(signal, quit);
+      }
+      // Whatever ends the session, a quit, a signal or an error, the eyes go back to the robot.
+      await conversation.shutdown();
     }
-    await conversation.shutdown();
   } finally {
     await resumeTheRobotsOwnWakeUp(output, logger);
   }
