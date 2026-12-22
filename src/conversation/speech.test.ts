@@ -12,7 +12,7 @@ import {
   makeThrowingVoice,
 } from './fake-voices.ts';
 import type { SpeechPiece } from './ports.ts';
-import { askForSpeech, renderPhrase } from './speech.ts';
+import { askForSpeech, type CutSpeechPiece, renderPhrase } from './speech.ts';
 
 /** A WAV of 20 ms of silence, which a voice speaks in two pieces. */
 const WAV = encodeWav(new Uint8Array(1_920), 48_000);
@@ -114,11 +114,28 @@ function encodeVoiceThenSilence(voiceSamples: number, silentSamples: number): Ui
   return pcm;
 }
 
-/** The pieces that askForSpeech gives, in order, as the bytes of each, or the failure. */
+/**
+ * The pieces that askForSpeech gives, in order, as the bytes of each that has some, or the failure.
+ */
 async function listPieces(pieces: AsyncIterable<SpeechPiece>): Promise<(Uint8Array | string)[]> {
   const listed: (Uint8Array | string)[] = [];
   for await (const piece of pieces) {
-    listed.push(piece.ok ? piece.bytes : `failed: ${piece.error}`);
+    if (!piece.ok) {
+      listed.push(`failed: ${piece.error}`);
+    } else if (piece.bytes.length > 0) {
+      listed.push(piece.bytes);
+    }
+  }
+  return listed;
+}
+
+/** How much audio each piece that askForSpeech gives says that it holds back, in milliseconds. */
+async function listHeldMs(pieces: AsyncIterable<CutSpeechPiece>): Promise<number[]> {
+  const listed: number[] = [];
+  for await (const piece of pieces) {
+    if (piece.ok) {
+      listed.push(piece.heldMs);
+    }
   }
   return listed;
 }
@@ -143,6 +160,23 @@ describe("the silence that ends a voice's audio, as the pieces of a voice go by"
       join(silence(3_000), encodeVoiceThenSilence(10, 0)),
       silence(1_200),
     ]);
+  });
+
+  it('tells with each piece how much of the audio that the voice has given it holds back, even when it hands out no byte', async () => {
+    const pieces = [
+      join(header, voice),
+      silence(2_400),
+      encodeVoiceThenSilence(10, 4_800),
+      silence(2_400),
+    ];
+
+    const heldMs = await listHeldMs(
+      askForSpeech(makeSpeakingVoice('phonon', pieces), 'Oui.', 'fr'),
+    );
+
+    // At 24 000 samples a second, 2400 samples are 100 ms. The first silence waits for a sound, the
+    // sound that follows hands it out and leaves 200 ms to wait, and the end hands out 50 ms.
+    expect(heldMs).toEqual([0, 100, 200, 300, 0]);
   });
 
   it('gives the same bytes whatever pieces the voice cuts its audio into', async () => {
@@ -214,6 +248,6 @@ describe("the silence that ends a voice's audio, as the pieces of a voice go by"
     await reading.return(undefined);
 
     expect(first.done).toBe(false);
-    expect(first.value).toEqual({ ok: true, bytes: join(header, voice) });
+    expect(first.value).toEqual({ ok: true, bytes: join(header, voice), heldMs: 0 });
   });
 });

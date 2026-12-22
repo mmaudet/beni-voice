@@ -2079,7 +2079,9 @@ export class Conversation {
 
   /**
    * Hands the voice's pieces to the playing audio as they come, from the moment PLAYBACK_START_MS
-   * of audio has come, or once the voice is done if it gave less.
+   * of audio has come, or once the voice is done if it gave less. The audio that has come is all
+   * that the voice has given, so it counts the silence that waits for a sound, which the playing
+   * audio does not get before the sound.
    */
   async #streamTheVoice(
     voice: VoiceProvider,
@@ -2096,11 +2098,15 @@ export class Conversation {
           : { kind: 'cut', error: piece.error, firstAudioAt };
       }
       if (firstAudioAt !== null) {
-        playing.write(piece.bytes);
+        if (piece.bytes.length > 0) {
+          playing.write(piece.bytes);
+        }
         continue;
       }
-      waiting.push(piece.bytes);
-      if (computeWavAudioMs(joinBytes(waiting)) >= PLAYBACK_START_MS) {
+      if (piece.bytes.length > 0) {
+        waiting.push(piece.bytes);
+      }
+      if (computeWavAudioMs(joinBytes(waiting)) + piece.heldMs >= PLAYBACK_START_MS) {
         firstAudioAt = this.#startSpeaking(playing, waiting, text);
       }
     }

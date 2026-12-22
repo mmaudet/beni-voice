@@ -51,6 +51,8 @@ export class SilentEndCutter {
   /** The bytes of the header that came, until the data chunk begins. */
   #header: Uint8Array = new Uint8Array(0);
   #stage: 'header' | 'cutting' | 'passing' = 'header';
+  /** The sample rate of the audio, in hertz, once its header is known. */
+  #sampleRate = 0;
   /** How many bytes of silence the end of the audio keeps at most. */
   #keptBytes = 0;
   /** How many bytes of samples the header says are still to come. */
@@ -71,6 +73,17 @@ export class SilentEndCutter {
       return this.#readHeader(piece);
     }
     return this.#cutSamples(piece);
+  }
+
+  /**
+   * How many milliseconds of audio it holds back: the run of silence that waits for a sound, or for
+   * the end of the audio. The audio that came is what went on, and this.
+   */
+  computeHeldMs(): number {
+    const heldBytes = this.#silence.reduce((total, part) => total + part.length, 0);
+    return heldBytes === 0
+      ? 0
+      : (Math.floor(heldBytes / BYTES_PER_SAMPLE) * 1000) / this.#sampleRate;
   }
 
   /** For when the audio has ended: hands out the end of what is held, the silence cut to its limit. */
@@ -121,6 +134,7 @@ export class SilentEndCutter {
     }
     this.#header = new Uint8Array(0);
     this.#stage = 'cutting';
+    this.#sampleRate = format.sampleRate;
     this.#keptBytes = Math.floor((format.sampleRate * KEPT_SILENCE_MS) / 1000) * BYTES_PER_SAMPLE;
     this.#samplesToCome = dataBytes;
     return joinBytes([

@@ -376,6 +376,73 @@ describe('what the cutter hands out as the audio comes', () => {
   });
 });
 
+describe('the audio that the cutter holds back', () => {
+  const header = makeStreamedWav(new Uint8Array(0), RATE);
+
+  it('is none for a header that is not whole yet, and for silence before the first sound', () => {
+    const cutter = new SilentEndCutter();
+
+    cutter.push(header.subarray(0, 30));
+    expect(cutter.computeHeldMs()).toBe(0);
+    cutter.push(joinBytes([header.subarray(30), encodePcm(silence(2_400))]));
+    expect(cutter.computeHeldMs()).toBe(0);
+  });
+
+  it('is the silence that follows the last sound that came, in milliseconds', () => {
+    const cutter = new SilentEndCutter();
+
+    cutter.push(joinBytes([header, encodePcm(voice(100))]));
+    expect(cutter.computeHeldMs()).toBe(0);
+    // At 24 000 samples a second, 2400 samples are 100 ms.
+    cutter.push(encodePcm(silence(2_400)));
+    expect(cutter.computeHeldMs()).toBe(100);
+    cutter.push(encodePcm(silence(4_800)));
+    expect(cutter.computeHeldMs()).toBe(300);
+  });
+
+  it('counts the silence that ends a piece that holds a sound, and not the half of a sample', () => {
+    const cutter = new SilentEndCutter();
+    cutter.push(header);
+
+    cutter.push(encodePcm([...voice(100), ...silence(2_400)]));
+    expect(cutter.computeHeldMs()).toBe(100);
+    cutter.push(new Uint8Array([0]));
+    expect(cutter.computeHeldMs()).toBe(100);
+  });
+
+  it('is none again once a sound follows the silence, which goes on whole', () => {
+    const cutter = new SilentEndCutter();
+    cutter.push(joinBytes([header, encodePcm([...voice(100), ...silence(2_400)])]));
+
+    cutter.push(encodePcm(voice(10)));
+
+    expect(cutter.computeHeldMs()).toBe(0);
+  });
+
+  it('is none once the audio has ended, or the voice has failed', () => {
+    const ended = new SilentEndCutter();
+    ended.push(joinBytes([header, encodePcm([...voice(100), ...silence(2_400)])]));
+    const failed = new SilentEndCutter();
+    failed.push(joinBytes([header, encodePcm([...voice(100), ...silence(2_400)])]));
+
+    ended.end();
+    failed.release();
+
+    expect(ended.computeHeldMs()).toBe(0);
+    expect(failed.computeHeldMs()).toBe(0);
+  });
+
+  it('is none for audio that is not 16-bit mono PCM, which goes on as it is', () => {
+    const cutter = new SilentEndCutter();
+    const stereo = makeWav([...voice(100), ...silence(2_400)]);
+    new DataView(stereo.buffer).setUint16(22, 2, true);
+
+    cutter.push(stereo);
+
+    expect(cutter.computeHeldMs()).toBe(0);
+  });
+});
+
 describe('the audio that is cut', () => {
   const cut = cutWhole(makeWav([...voice(12_000), ...silence(28_800)]));
   const streamedCut = cutWhole(

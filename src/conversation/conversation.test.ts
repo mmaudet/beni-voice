@@ -351,11 +351,12 @@ interface FakeVoice {
 }
 
 /**
- * A step of a fake voice, so long after the request: a piece with so many milliseconds of silence,
- * or of a loud voice, the first one with the header, or the failure that ends the voice.
+ * A step of a fake voice, so long after the request: a piece with so many milliseconds of audio,
+ * the first one with the header, or the failure that ends the voice. The audio is silence, but for
+ * the first loudMs of it, which are a loud voice.
  */
 type FakeStep =
-  | { readonly atMs: number; readonly audioMs: number; readonly loud?: true }
+  | { readonly atMs: number; readonly audioMs: number; readonly loudMs?: number }
   | { readonly atMs: number; readonly error: string }
   /** The presenter quits, as with Ctrl-C, which aborts the request: the voice fails with quitError. */
   | { readonly atMs: number; readonly quitError: string }
@@ -449,11 +450,10 @@ function* takeFakeSteps(
   let painted = 0;
   for (const step of steps) {
     if ('audioMs' in step) {
-      const end = painted + step.audioMs / FAKE_MS_PER_BYTE;
-      if ('loud' in step) {
-        pcm.fill(LOUD_BYTE, painted, end);
+      if (step.loudMs !== undefined) {
+        pcm.fill(LOUD_BYTE, painted, painted + step.loudMs / FAKE_MS_PER_BYTE);
       }
-      painted = end;
+      painted += step.audioMs / FAKE_MS_PER_BYTE;
     }
   }
   const wav = encodeWav(pcm, FAKE_SAMPLE_RATE);
@@ -5064,8 +5064,23 @@ describe('the voice chain', () => {
 const VOICE_WITH_A_SILENT_END: FakeVoice = {
   name: 'phonon',
   steps: [
-    { atMs: 0, audioMs: 600, loud: true },
+    { atMs: 0, audioMs: 600, loudMs: 600 },
     { atMs: 0, audioMs: 1_200 },
+  ],
+};
+
+/**
+ * A voice that says a short word, for 0.2 s, and ends its audio with 1.2 s of silence, as a server
+ * that streams gives it, in pieces of 80 ms: the word fills the first two and half of the third.
+ */
+const A_SHORT_WORD_AND_A_SILENT_END: FakeVoice = {
+  name: 'phonon',
+  steps: [
+    { atMs: 0, audioMs: 80, loudMs: 80 },
+    { atMs: 80, audioMs: 80, loudMs: 80 },
+    { atMs: 160, audioMs: 80, loudMs: 40 },
+    ...Array.from({ length: 14 }, (_, index) => ({ atMs: 240 + 80 * index, audioMs: 80 })),
+    { atMs: 1_360, audioMs: 40 },
   ],
 };
 
@@ -5189,9 +5204,9 @@ describe('the silence that ends what Beni says', () => {
         {
           name: 'gradium',
           steps: [
-            { atMs: 100, audioMs: 100, loud: true },
-            { atMs: 200, audioMs: 100, loud: true },
-            { atMs: 300, audioMs: 100, loud: true },
+            { atMs: 100, audioMs: 100, loudMs: 100 },
+            { atMs: 200, audioMs: 100, loudMs: 100 },
+            { atMs: 300, audioMs: 100, loudMs: 100 },
             { atMs: 400, audioMs: 900 },
           ],
         },
@@ -5209,15 +5224,61 @@ describe('the silence that ends what Beni says', () => {
     expect(timingsOf(beni)?.firstAudioMs).toBe(300);
   });
 
+  it('has the Mac start the speaker once the voice has given 0.25 s of audio, the silence that waits for a sound included, as it did', async () => {
+    const beni = setUp({ voices: [A_SHORT_WORD_AND_A_SILENT_END] });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      // The 4th piece comes 0.24 s after the request, and brings what the voice has given to 0.32 s,
+      // of which 0.2 s are the word and the rest waits for a sound, which does not come.
+      { audioMs: 200, atMs: 240 },
+      // Of the 1.2 s that end the audio, 50 ms go on once the voice is done.
+      { audioMs: 50, atMs: 1_360 },
+      'finished',
+    ]);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(240);
+  });
+
+  it('has the Mac start the speaker once the voice has given 0.25 s of audio, though a pause after a short word waits for a sound, and sends the pause on whole with that sound', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'phonon',
+          steps: [
+            { atMs: 0, audioMs: 80, loudMs: 80 },
+            { atMs: 80, audioMs: 80, loudMs: 80 },
+            { atMs: 160, audioMs: 80, loudMs: 40 },
+            { atMs: 240, audioMs: 80 },
+            { atMs: 320, audioMs: 80 },
+            { atMs: 400, audioMs: 80, loudMs: 80 },
+          ],
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      { audioMs: 200, atMs: 240 },
+      // The pause of 0.2 s goes on whole with the sound that follows it.
+      { audioMs: 280, atMs: 400 },
+      'finished',
+    ]);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(240);
+  });
+
   it('holds the silence of a streamed answer until the voice goes on, which sends it on whole', async () => {
     const beni = setUp({
       voices: [
         {
           name: 'gradium',
           steps: [
-            { atMs: 100, audioMs: 300, loud: true },
+            { atMs: 100, audioMs: 300, loudMs: 300 },
             { atMs: 200, audioMs: 400 },
-            { atMs: 300, audioMs: 200, loud: true },
+            { atMs: 300, audioMs: 200, loudMs: 200 },
             { atMs: 400, audioMs: 1_200 },
           ],
         },
@@ -5245,7 +5306,7 @@ describe('the silence that ends what Beni says', () => {
         {
           name: 'gradium',
           steps: [
-            { atMs: 100, audioMs: 300, loud: true },
+            { atMs: 100, audioMs: 300, loudMs: 300 },
             { atMs: 200, audioMs: 400 },
             { atMs: 2_100, error: 'Gradium sent nothing for 2 s' },
           ],
