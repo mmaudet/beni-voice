@@ -269,6 +269,11 @@ interface HeardFrame {
   readonly rms: number;
 }
 
+/** Whether a frame of the microphone is louder than the room. */
+function isLoud({ rms }: HeardFrame): boolean {
+  return rms > LOUD_FRAME_RMS;
+}
+
 /**
  * A second client of the intercom, as a person at the cockpit's page: it starts the intercom too,
  * and hears the simulated robot's microphone, which plays back what the robot is sent.
@@ -278,8 +283,11 @@ interface RobotListener {
   loudShareBetween(from: number, to: number): number;
   /** How many frames of the microphone have come so far. */
   countFrames(): number;
-  /** How many of the frames from the one of this number to before the other, counted from the first that came, are louder than the room. */
-  countLoudFrames(from: number, to: number): number;
+  /**
+   * How many of the frames numbered from fromIndex up to before toIndex are louder than the room.
+   * The frames are numbered in the order that they came, from 0 for the first.
+   */
+  countLoudFrames(fromIndex: number, toIndex: number): number;
   close(): void;
 }
 
@@ -310,12 +318,11 @@ async function listenToTheRobot(cockpitUrl: string = cockpit.url): Promise<Robot
   return {
     loudShareBetween: (from, to) => {
       const frames = heard.filter(({ at }) => at >= from && at < to);
-      const loud = frames.filter(({ rms }) => rms > LOUD_FRAME_RMS);
+      const loud = frames.filter(isLoud);
       return frames.length === 0 ? 0 : loud.length / frames.length;
     },
     countFrames: () => heard.length,
-    countLoudFrames: (from, to) =>
-      heard.slice(from, to).filter(({ rms }) => rms > LOUD_FRAME_RMS).length,
+    countLoudFrames: (fromIndex, toIndex) => heard.slice(fromIndex, toIndex).filter(isLoud).length,
     close: () => {
       socket.send(JSON.stringify({ type: 'stop' }));
       socket.close();
