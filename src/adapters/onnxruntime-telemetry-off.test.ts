@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { isRecord } from '../json.ts';
 import { runProcess } from './processes.ts';
 
-const PROBE = new URL('./native-module-probe.ts', import.meta.url).href;
+const PROBE = new URL('./test-native-module-probe.ts', import.meta.url).href;
 
 /**
  * The programs that load onnxruntime: the command and the measuring tool, which the presenter runs,
