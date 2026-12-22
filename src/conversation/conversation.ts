@@ -1,4 +1,5 @@
 import { type AudioFrame, encodeFramesAsWav } from '../audio/frames.ts';
+import { joinBytes } from '../audio/join-bytes.ts';
 import { computeWavAudioMs, isPlayableWav } from '../audio/wav.ts';
 import { describeError, makeFailureLogger } from '../errors.ts';
 import { hasWords } from '../text.ts';
@@ -52,14 +53,7 @@ import {
   type QuestionSettings,
 } from './question-listening.ts';
 import { SOURCES, type SourceName } from './sources.ts';
-import {
-  askForSpeech,
-  gatherSpeech,
-  joinPieces,
-  NO_AUDIO,
-  renderPhrase,
-  takeUntil,
-} from './speech.ts';
+import { askForSpeech, gatherSpeech, NO_AUDIO, renderPhrase, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
 import { WakeListening } from './wake-listening.ts';
 
@@ -2106,14 +2100,14 @@ export class Conversation {
         continue;
       }
       waiting.push(piece.bytes);
-      if (computeWavAudioMs(joinPieces(waiting)) >= PLAYBACK_START_MS) {
+      if (computeWavAudioMs(joinBytes(waiting)) >= PLAYBACK_START_MS) {
         firstAudioAt = this.#startSpeaking(playing, waiting, text);
       }
     }
     if (firstAudioAt !== null) {
       return { kind: 'whole', firstAudioAt };
     }
-    return isPlayableWav(joinPieces(waiting))
+    return isPlayableWav(joinBytes(waiting))
       ? { kind: 'whole', firstAudioAt: this.#startSpeaking(playing, waiting, text) }
       : { kind: 'failed', error: NO_AUDIO };
   }

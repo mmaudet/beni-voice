@@ -1,3 +1,4 @@
+import { joinBytes } from './join-bytes.ts';
 import { fromDbfs } from './level.ts';
 import { findWavLayout, isMono16BitPcm } from './wav.ts';
 
@@ -196,20 +197,4 @@ function findSound(samples: Uint8Array, which: 'first' | 'last'): number {
     }
   }
   return -1;
-}
-
-/** The parts, in order, in one run of bytes; the part itself when there is only one. */
-function joinBytes(parts: readonly Uint8Array[]): Uint8Array {
-  const present = parts.filter((part) => part.length > 0);
-  const [only] = present;
-  if (present.length === 1 && only !== undefined) {
-    return only;
-  }
-  const whole = new Uint8Array(present.reduce((length, part) => length + part.length, 0));
-  let offset = 0;
-  for (const part of present) {
-    whole.set(part, offset);
-    offset += part.length;
-  }
-  return whole;
 }

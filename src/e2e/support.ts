@@ -28,6 +28,7 @@ import { startSileroVoiceDetector } from '../adapters/silero-vad.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { cutIntoFrames, findWakeWordSkipReason } from '../adapters/test-speech.ts';
 import { type AudioFrame, FrameCutter, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
+import { joinBytes } from '../audio/join-bytes.ts';
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import { Conversation, type ConversationSettings } from '../conversation/conversation.ts';
@@ -44,7 +45,7 @@ import type {
   WakeWordDetector,
 } from '../conversation/ports.ts';
 import type { SourceName } from '../conversation/sources.ts';
-import { gatherSpeech, joinPieces } from '../conversation/speech.ts';
+import { gatherSpeech } from '../conversation/speech.ts';
 import { computeTextLength, SPOKEN_LIMITS } from '../conversation/spoken-answer.ts';
 import { isRecord } from '../json.ts';
 
@@ -771,7 +772,7 @@ export async function recordVoiceTurn(voice: VoiceProvider, text: string): Promi
       return {
         write: (piece) => {
           received.push(piece);
-          const audioMs = computeWavAudioMs(joinPieces(received));
+          const audioMs = computeWavAudioMs(joinBytes(received));
           writes.push({ atMs: performance.now() - askedAt, audioMs });
         },
         finish: () => Promise.resolve({ ok: true }),

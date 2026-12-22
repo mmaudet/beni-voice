@@ -4,10 +4,10 @@ import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
+import { joinBytes } from '../audio/join-bytes.ts';
 import { encodeWav } from '../audio/wav.ts';
 import { fetchConfig } from '../config.ts';
 import type { Recorder, RecorderStart, RecordingStop } from '../conversation/ports.ts';
-import { joinPieces } from '../conversation/speech.ts';
 import {
   computeMailSenderWords,
   computeMedian,
@@ -185,7 +185,7 @@ function withFillerChunk(wav: Uint8Array): Uint8Array {
   filler.set(new TextEncoder().encode('FLLR'));
   new DataView(filler.buffer).setUint32(4, 4, true);
   // The format chunk ends at the 36th byte of a WAV that encodeWav writes.
-  const filled = joinPieces([wav.subarray(0, 36), filler, wav.subarray(36)]);
+  const filled = joinBytes([wav.subarray(0, 36), filler, wav.subarray(36)]);
   new DataView(filled.buffer).setUint32(4, filled.length - 8, true);
   return filled;
 }

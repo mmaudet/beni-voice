@@ -1,3 +1,4 @@
+import { joinBytes } from '../audio/join-bytes.ts';
 import { SilentEndCutter } from '../audio/silent-end.ts';
 import { isPlayableWav } from '../audio/wav.ts';
 import { describeError } from '../errors.ts';
@@ -79,7 +80,7 @@ export async function gatherSpeech(pieces: AsyncIterable<SpeechPiece>): Promise<
     }
     received.push(piece.bytes);
   }
-  const wav = joinPieces(received);
+  const wav = joinBytes(received);
   return isPlayableWav(wav) ? { ok: true, wav } : { ok: false, error: NO_AUDIO };
 }
 
@@ -106,15 +107,4 @@ export async function renderPhrase(
     reasons.push(`${voice.name}: ${speech.error}`);
   }
   return { ok: false, error: reasons.join('; ') };
-}
-
-/** Joins a voice's pieces, in order, into one run of bytes. */
-export function joinPieces(pieces: readonly Uint8Array[]): Uint8Array {
-  const whole = new Uint8Array(pieces.reduce((length, piece) => length + piece.length, 0));
-  let offset = 0;
-  for (const piece of pieces) {
-    whole.set(piece, offset);
-    offset += piece.length;
-  }
-  return whole;
 }
