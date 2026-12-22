@@ -6,7 +6,7 @@ import { hasWords } from '../text.ts';
 import {
   CueSaying,
   LISTENING_CUE_DELAY_MS,
-  LISTENING_CUE_PHRASE_TAIL_MS,
+  LISTENING_CUE_IGNORED_MS,
   logListeningCue,
   makeRobotCuePlayback,
 } from './cue-saying.ts';
@@ -1389,7 +1389,7 @@ export class Conversation {
       case 'after-the-phrase':
         return {
           settings: { ...question, noSpeechMs: LISTENING_CUE_DELAY_MS },
-          ignoredMs: LISTENING_CUE_PHRASE_TAIL_MS,
+          ignoredMs: LISTENING_CUE_IGNORED_MS,
           onSpeech: () => {
             logListeningCue(this.#ports.logger, { outcome: 'skipped' });
           },

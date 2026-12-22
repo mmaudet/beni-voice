@@ -4,7 +4,7 @@ import type { BodySayResult, Clock, Logger, Playback } from './ports.ts';
  * How long after the wake-up the voice detector hears the frames for speech, before Beni says its
  * listening cue: a question said in the same breath as the phrase, or just after it, is heard as it
  * is, with no cue to talk over it. The 0.6 s count from the wake-up in all, so that the cue comes no
- * later than it would, but the first LISTENING_CUE_PHRASE_TAIL_MS of them do not count: the 200 ms
+ * later than it would, but the first LISTENING_CUE_IGNORED_MS of them do not count: the 200 ms
  * that are left tell speech from silence. A choice, to be measured next to the robot (#77).
  */
 export const LISTENING_CUE_DELAY_MS = 600;
@@ -32,7 +32,7 @@ export const LISTENING_CUE_DELAY_MS = 600;
  *   microphone, in 9 wake-ups out of 10 tries, and 0 ms every time through the Mac's, in 9 out of 10.
  * The 400 ms cover the 380 ms of the first, and leave 272 ms over the maximum of the second.
  */
-export const LISTENING_CUE_PHRASE_TAIL_MS = 400;
+export const LISTENING_CUE_IGNORED_MS = 400;
 
 /**
  * How long after the end of Beni's listening cue the question's recording begins, so that the end
