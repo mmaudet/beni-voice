@@ -296,7 +296,7 @@ describe.each(CASES)(
             `the follow-up, said with no phrase, was heard as "${followUpHeard}", in a window ` +
               `open ${String(ends[0]?.windowMs)} ms before the speech; the window that nobody ` +
               `spoke in was given up after ${String(ends[1]?.windowMs)} ms of the real clock, as ` +
-              `the replayed microphone hands out its 4 s of audio faster than it passes; ` +
+              `the replayed microphone hands out its 4.7 s of audio faster than it passes; ` +
               `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`,
           );
           await conversation.shutdown();

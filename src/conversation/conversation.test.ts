@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
+import { type AudioFrame, FRAME_MS, FRAME_SAMPLES } from '../audio/frames.ts';
 import { computeWavAudioMs, encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
@@ -6550,7 +6550,7 @@ describe("Beni's own voice saying its name", () => {
     expect(phasesOf(beni).at(-1)).toBe('waiting');
   });
 
-  it('hears the microphone again a second after the answer, which is the margin', async () => {
+  it("hears the microphone again a second after the answer, which is the own-name guard's margin", async () => {
     const beni = setUp({
       wakeWord: {},
       chatReplies: [{ ok: true, text: NAMING_ANSWER }],
@@ -6565,17 +6565,17 @@ describe("Beni's own voice saying its name", () => {
     beni.clock.advance(NAME_MARGIN_MS - 1);
     beni.hear(PHRASE_END);
     await settle();
-    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    const justBeforeTheNameMargin = phasesOf(beni).at(-1);
     beni.clock.advance(1);
     beni.hear(PHRASE_END);
     await settle();
 
-    expect([rightAfter, justBeforeTheMargin]).toEqual(['waiting', 'waiting']);
+    expect([rightAfter, justBeforeTheNameMargin]).toEqual(['waiting', 'waiting']);
     expect(phasesOf(beni).at(-1)).toBe('listening');
     expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE, PHRASE_END_SAMPLE]);
   });
 
-  it('does not keep the question that the talk key asks within the margin from being heard', async () => {
+  it("does not keep the question that the talk key asks within the own-name guard's margin from being heard", async () => {
     const beni = setUp({
       wakeWord: {},
       questions: ['Qui es-tu ?', 'Et le temps ?'],
@@ -6596,7 +6596,7 @@ describe("Beni's own voice saying its name", () => {
     expect(beni.played).toEqual([NAMING_ANSWER, 'Et le temps ?']);
   });
 
-  it('does not wait for the margin after an answer that does not name Beni', async () => {
+  it("does not wait for the own-name guard's margin after an answer that does not name Beni", async () => {
     const beni = setUp({ wakeWord: {}, chatReplies: [{ ok: true, text: 'Il est midi.' }] });
     await wakeBeniAndAsk(beni);
     await beni.conversation.waitUntilTheTurnEnds();
@@ -6624,7 +6624,7 @@ describe("Beni's own voice saying its name", () => {
     expect(phasesOf(beni).at(-1)).toBe('waiting');
   });
 
-  it('hears the microphone again a second after the robot has said its name', async () => {
+  it("hears the microphone again a second after the robot has said its name, which is the own-name guard's margin", async () => {
     const beni = setUp({
       output: 'robot',
       wakeWord: {},
@@ -6636,12 +6636,12 @@ describe("Beni's own voice saying its name", () => {
     beni.clock.advance(NAME_MARGIN_MS - 1);
     beni.hear(PHRASE_END);
     await settle();
-    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    const justBeforeTheNameMargin = phasesOf(beni).at(-1);
     beni.clock.advance(1);
     beni.hear(PHRASE_END);
     await settle();
 
-    expect(justBeforeTheMargin).toBe('waiting');
+    expect(justBeforeTheNameMargin).toBe('waiting');
     expect(phasesOf(beni).at(-1)).toBe('listening');
   });
 
@@ -6661,7 +6661,7 @@ describe("Beni's own voice saying its name", () => {
     expect(phasesOf(beni).at(-1)).toBe('waiting');
   });
 
-  it("hears the robot's own microphone again a second after the robot has spoken", async () => {
+  it("hears the robot's own microphone again a second after the robot has spoken, which is the own-name guard's margin", async () => {
     const beni = setUp({
       output: 'robot',
       listensThroughTheRobot: true,
@@ -6674,12 +6674,12 @@ describe("Beni's own voice saying its name", () => {
     beni.clock.advance(NAME_MARGIN_MS - 1);
     beni.hear(PHRASE_END);
     await settle();
-    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    const justBeforeTheNameMargin = phasesOf(beni).at(-1);
     beni.clock.advance(1);
     beni.hear(PHRASE_END);
     await settle();
 
-    expect(justBeforeTheMargin).toBe('waiting');
+    expect(justBeforeTheNameMargin).toBe('waiting');
     expect(phasesOf(beni).at(-1)).toBe('listening');
   });
 
@@ -7104,17 +7104,20 @@ describe('shutting down in hands-free listening', () => {
   });
 });
 
-/** The frames of silence that end a window with no speech: 4 s, which is 125 frames of 32 ms. */
-const WINDOW_FRAMES = 125;
+/**
+ * The frames of silence that end a window with no speech: 4.7 s, which are 147 frames of 32 ms,
+ * whole ones, as every limit is.
+ */
+const WINDOW_FRAMES = 147;
 
 /** Lets each fake go on until Beni has said the answers of the given number of turns. */
 function settleUntilAnswered(beni: Beni, turns: number): Promise<void> {
   return settleUntil(() => logsOf(beni, 'turn').length === turns);
 }
 
-/** Lets the margin that follows Beni's voice go by, so that Beni listens for a follow-up. */
+/** Lets the margin that follows Beni's voice go by, 300 ms, so that Beni listens for a follow-up. */
 async function passTheMargin(beni: Beni): Promise<void> {
-  beni.clock.advance(NAME_MARGIN_MS);
+  beni.clock.advance(300);
   await settle();
 }
 
@@ -7156,7 +7159,7 @@ function windowTimelineOf(beni: Beni): string[] {
 }
 
 describe('follow-ups: the margin after an answer', () => {
-  it('keeps Beni in its speaking phase for a second after the end of its voice, then listens for a follow-up', async () => {
+  it('keeps Beni in its speaking phase for 300 ms after the end of its voice, then listens for a follow-up', async () => {
     const beni = setUp({
       wakeWord: {},
       followUps: true,
@@ -7167,7 +7170,7 @@ describe('follow-ups: the margin after an answer', () => {
     await settleUntilAnswered(beni, 1);
 
     const rightAfterTheVoice = phasesOf(beni).at(-1);
-    beni.clock.advance(NAME_MARGIN_MS - 1);
+    beni.clock.advance(299);
     await settle();
     const justBeforeTheEnd = phasesOf(beni).at(-1);
     beni.clock.advance(1);
@@ -7347,7 +7350,7 @@ describe('follow-ups: the margin after an answer', () => {
     expect(beni.microphone).toEqual(['start', 'discard']);
   });
 
-  it('hears nothing of its own voice when the answer names Beni: the wake word detector gets no frame, and the window opens as the covering ends', async () => {
+  it('hears nothing of its own voice when the answer names Beni: the wake word detector gets no frame in the margin, and the window opens as the margin ends, before the covering of its name does', async () => {
     const beni = setUp({
       wakeWord: {},
       followUps: true,
@@ -7366,6 +7369,33 @@ describe('follow-ups: the margin after an answer', () => {
     expect(logsOf(beni, 'turn_stopped')).toEqual([]);
     expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE]);
     expect(phasesOf(beni).at(-1)).toBe('following-up');
+  });
+
+  it('keeps the own-name guard at a second though the margin is 300 ms: with hands-free listening muted and turned back on in the window, the wake phrase is heard only once that second is up', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      followUps: true,
+      questions: ['Qui es-tu ?'],
+      chatReplies: [{ ok: true, text: 'Je suis Beni, votre assistant vocal.' }],
+    });
+    await wakeBeniAndAsk(beni);
+    await settleUntilAnswered(beni, 1);
+    await passTheMargin(beni);
+    await beni.conversation.muteOrUnmute();
+    await beni.conversation.muteOrUnmute();
+
+    // The margin took 300 ms: with these 699, the phrase is heard 999 ms after the end of the voice.
+    beni.clock.advance(699);
+    beni.hear(PHRASE_END);
+    await settle();
+    const justBeforeTheSecondIsUp = phasesOf(beni).at(-1);
+    beni.clock.advance(1);
+    beni.hear(PHRASE_END);
+    await settle();
+
+    expect(justBeforeTheSecondIsUp).toBe('waiting');
+    expect(phasesOf(beni).at(-1)).toBe('listening');
+    expect(beni.wakeDetected.frames).toEqual([3000, PHRASE_END_SAMPLE, PHRASE_END_SAMPLE]);
   });
 
   it('is not waited for when follow-ups are off: Beni waits for the wake word as the answer ends', async () => {
@@ -7396,6 +7426,160 @@ describe('follow-ups: the margin after an answer', () => {
   });
 });
 
+/**
+ * What Beni speaks and listens through, for the tests that hold through each output: the Mac's
+ * speaker and microphone, and the robot's voice and microphone, which the robot output listens
+ * through by default.
+ */
+const FOLLOW_UP_OUTPUTS = [
+  { output: 'mac', listensThroughTheRobot: false },
+  { output: 'robot', listensThroughTheRobot: true },
+] as const;
+
+describe('follow-ups: the margin of 300 ms, through each output', () => {
+  it.each(FOLLOW_UP_OUTPUTS)(
+    'on the $output, has the question hear from its first frame a voice that begins as the 300 ms end',
+    async (setup) => {
+      const beni = setUp({
+        ...setup,
+        wakeWord: {},
+        followUps: true,
+        questions: ['Quelle heure est-il ?', 'Et demain ?'],
+      });
+      await wakeBeniAndAsk(beni);
+      await settleUntilAnswered(beni, 1);
+
+      beni.clock.advance(299);
+      await settle();
+      const justBeforeTheEnd = phasesOf(beni).at(-1);
+      beni.clock.advance(1);
+      await settle();
+      beni.hear(...speechFrames(2), ...END_OF_QUESTION);
+      await settle();
+      await settleUntilAnswered(beni, 2);
+
+      expect(justBeforeTheEnd).toBe('speaking');
+      expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav)).at(-1)).toEqual([
+        ...speechFrameSamples(2),
+        ...END_OF_QUESTION_SAMPLES,
+      ]);
+      expect(windowEndsOf(beni)).toEqual([{ how: 'question', windowMs: 0 }]);
+      expect(beni.played).toEqual(['Quelle heure est-il ?', 'Et demain ?']);
+    },
+  );
+
+  it.each(FOLLOW_UP_OUTPUTS)(
+    'on the $output, has no question hear a voice inside the 300 ms: the window that follows holds none of it',
+    async (setup) => {
+      const beni = setUp({
+        ...setup,
+        wakeWord: {},
+        followUps: true,
+        questions: ['Quelle heure est-il ?', 'Et demain ?'],
+      });
+      await wakeBeniAndAsk(beni);
+      await settleUntilAnswered(beni, 1);
+      const heardByTheVoiceDetector = [...beni.detected.frames];
+
+      beni.hear(makeFrame(51));
+      beni.clock.advance(299);
+      beni.hear(makeFrame(52));
+      await settle();
+      const duringTheMargin = {
+        phase: phasesOf(beni).at(-1),
+        heard: [...beni.detected.frames],
+        questions: beni.detected.questions,
+      };
+      beni.clock.advance(1);
+      await settle();
+      beni.hear(makeFrame(53), ...END_OF_QUESTION);
+      await settle();
+      await settleUntilAnswered(beni, 2);
+
+      expect(duringTheMargin).toEqual({
+        phase: 'speaking',
+        heard: heardByTheVoiceDetector,
+        questions: 1,
+      });
+      expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+        [1000, ...END_OF_QUESTION_SAMPLES],
+        [53, ...END_OF_QUESTION_SAMPLES],
+      ]);
+    },
+  );
+
+  it.each(FOLLOW_UP_OUTPUTS)(
+    "on the $output, does not take Beni's own voice for a follow-up when the microphone hears it through the 300 ms: the window opens on silence, and nobody speaks in it",
+    async (setup) => {
+      const beni = setUp({
+        ...setup,
+        wakeWord: {},
+        followUps: true,
+        questions: ['Quelle heure est-il ?', 'Et demain ?'],
+      });
+      await wakeBeniAndAsk(beni);
+      await settleUntilAnswered(beni, 1);
+      const heardByTheVoiceDetector = [...beni.detected.frames];
+
+      // The last 288 ms of what Beni said, which the microphone gets back as the answer ends.
+      beni.hear(...speechFrames(9));
+      await settle();
+      const duringTheMargin = {
+        phase: phasesOf(beni).at(-1),
+        heard: [...beni.detected.frames],
+      };
+      beni.clock.advance(300);
+      await settle();
+      const asTheMarginEnds = phasesOf(beni).at(-1);
+      beni.hear(...silence(WINDOW_FRAMES - 1));
+      await settle();
+      beni.clock.advance(4700);
+      beni.hear(SILENCE);
+      await settle();
+
+      expect(duringTheMargin).toEqual({ phase: 'speaking', heard: heardByTheVoiceDetector });
+      expect(asTheMarginEnds).toBe('following-up');
+      expect(phasesOf(beni).at(-1)).toBe('waiting');
+      expect(windowEndsOf(beni)).toEqual([{ how: 'no-speech', windowMs: 4700 }]);
+      expect(beni.transcribed).toHaveLength(1);
+      expect(beni.played).toEqual(['Quelle heure est-il ?']);
+      expect(logsOf(beni, 'question_ended')).toHaveLength(1);
+    },
+  );
+
+  it.each(FOLLOW_UP_OUTPUTS)(
+    "on the $output, gives up the window at the 147th frame of silence, 5.004 s after the end of Beni's voice, and not before 4.972 s: the margin of 300 ms, then a frame every 32 ms",
+    async (setup) => {
+      const beni = setUp({
+        ...setup,
+        wakeWord: {},
+        followUps: true,
+        questions: ['Quelle heure est-il ?'],
+      });
+      await wakeBeniAndAsk(beni);
+      await settleUntilAnswered(beni, 1);
+
+      beni.clock.advance(300);
+      await settle();
+      // The frames come as a microphone hands them out, 32 ms apart: the 146th is 4.972 s after
+      // the end of the voice, the 147th 5.004 s after it.
+      for (let frame = 1; frame < WINDOW_FRAMES; frame += 1) {
+        beni.clock.advance(FRAME_MS);
+        beni.hear(SILENCE);
+      }
+      await settle();
+      const justBeforeTheEnd = phasesOf(beni).at(-1);
+      beni.clock.advance(FRAME_MS);
+      beni.hear(SILENCE);
+      await settle();
+
+      expect(justBeforeTheEnd).toBe('following-up');
+      expect(phasesOf(beni).at(-1)).toBe('waiting');
+      expect(windowEndsOf(beni)).toEqual([{ how: 'no-speech', windowMs: 4704 }]);
+    },
+  );
+});
+
 describe('follow-ups: the window', () => {
   it('opens as the margin ends, with its own phase, and the log tells that it follows an answer', async () => {
     const beni = setUp({ wakeWord: {}, followUps: true, questions: ['Quelle heure est-il ?'] });
@@ -7420,7 +7604,7 @@ describe('follow-ups: the window', () => {
     beni.clock.advance(300);
     await askAFollowUp(beni, 2);
     await passTheMargin(beni);
-    beni.clock.advance(4000);
+    beni.clock.advance(4700);
     beni.hear(...silence(WINDOW_FRAMES));
     await settle();
 
@@ -7430,7 +7614,7 @@ describe('follow-ups: the window', () => {
     ]);
     expect(logsOf(beni, 'follow_up_ended').map(({ fields }) => fields)).toEqual([
       { after: 'answer', how: 'question', windowMs: 300 },
-      { after: 'answer', how: 'no-speech', windowMs: 4000 },
+      { after: 'answer', how: 'no-speech', windowMs: 4700 },
     ]);
   });
 
@@ -7551,14 +7735,14 @@ describe('follow-ups: the window', () => {
     expect(beni.played).toEqual(['Quelle heure est-il ?', 'Et demain ?', 'Et après-demain ?']);
   });
 
-  it('is given up when nobody speaks for 4 s: the question is dropped unheard, and Beni waits for the wake word', async () => {
+  it('is given up when nobody speaks for 4.7 s: the question is dropped unheard, and Beni waits for the wake word', async () => {
     const beni = setUp({ wakeWord: {}, followUps: true, questions: ['Quelle heure est-il ?'] });
     await openAWindow(beni);
 
     beni.hear(...silence(WINDOW_FRAMES - 1));
     await settle();
     const justBeforeTheEnd = phasesOf(beni).at(-1);
-    beni.clock.advance(4000);
+    beni.clock.advance(4700);
     beni.hear(SILENCE);
     await settle();
 
@@ -7566,7 +7750,7 @@ describe('follow-ups: the window', () => {
     expect(phasesOf(beni).at(-1)).toBe('waiting');
     expect(beni.transcribed).toHaveLength(1);
     expect(beni.microphone).toEqual(['start']);
-    expect(windowEndsOf(beni)).toEqual([{ how: 'no-speech', windowMs: 4000 }]);
+    expect(windowEndsOf(beni)).toEqual([{ how: 'no-speech', windowMs: 4700 }]);
     // No question had begun, so none ended: only the first one's end is logged.
     expect(logsOf(beni, 'question_ended')).toHaveLength(1);
     expect(problemsOf(beni)).toEqual([]);
@@ -7586,7 +7770,7 @@ describe('follow-ups: the window', () => {
     expect(beni.wakeDetected.waits).toBe(3);
   });
 
-  it('lasts 4 s whatever the wait for speech of a question is set to', async () => {
+  it('lasts 4.7 s whatever the wait for speech of a question is set to', async () => {
     const beni = setUp({
       wakeWord: {},
       followUps: true,
@@ -8186,12 +8370,12 @@ describe('follow-ups through the robot', () => {
     const beni = setUp({
       ...ROBOT_LISTENING_FOR_FOLLOW_UPS,
       questions: ['Quelle heure est-il ?'],
-      durations: { playback: 3 * NAME_MARGIN_MS },
+      durations: { playback: 900 },
     });
     await wakeBeniAndAsk(beni);
     await settleUntilAnswered(beni, 1);
 
-    beni.clock.advance(NAME_MARGIN_MS - 1);
+    beni.clock.advance(299);
     await settle();
     const justBeforeTheEnd = phasesOf(beni).at(-1);
     beni.clock.advance(1);
@@ -8209,7 +8393,7 @@ describe('follow-ups through the robot', () => {
     await wakeBeniAndAsk(beni);
     await settleUntilAnswered(beni, 1);
 
-    beni.clock.advance(NAME_MARGIN_MS - 1);
+    beni.clock.advance(299);
     await settle();
     const duringTheMargin = speakingTimelineOf(beni);
     beni.clock.advance(1);
@@ -10097,12 +10281,12 @@ describe("the listening cue: and Beni's own voice", () => {
     beni.clock.advance(NAME_MARGIN_MS - 1);
     beni.hear(PHRASE_END);
     await settle();
-    const justBeforeTheMargin = phasesOf(beni).at(-1);
+    const justBeforeTheNameMargin = phasesOf(beni).at(-1);
     beni.clock.advance(1);
     beni.hear(PHRASE_END);
     await settle();
 
-    expect([whileTheRobotSaysIt, justBeforeTheMargin]).toEqual(['waiting', 'waiting']);
+    expect([whileTheRobotSaysIt, justBeforeTheNameMargin]).toEqual(['waiting', 'waiting']);
     expect(phasesOf(beni).at(-1)).toBe('listening');
   });
 });
@@ -10596,7 +10780,7 @@ describe('the listening cue: its window asks the presenter to speak, which a fol
       await settle();
       await settleUntilAnswered(beni, 1);
       await passTheMargin(beni);
-      beni.clock.advance(4000);
+      beni.clock.advance(4700);
       beni.hear(...silence(WINDOW_FRAMES));
       await settle();
 
@@ -10606,7 +10790,7 @@ describe('the listening cue: its window asks the presenter to speak, which a fol
       ]);
       expect(logsOf(beni, 'follow_up_ended').map(({ fields }) => fields)).toEqual([
         { after: 'cue', how: 'question', windowMs: 200 },
-        { after: 'answer', how: 'no-speech', windowMs: 4000 },
+        { after: 'answer', how: 'no-speech', windowMs: 4700 },
       ]);
     },
   );

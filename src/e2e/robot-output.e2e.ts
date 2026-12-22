@@ -230,7 +230,7 @@ const PHASES_OF_A_QUESTION_AFTER_THE_CUE: readonly Phase[] = [
 /** An answer that names Beni, as the persona lets Beni do when it says who it is. */
 const NAMING_ANSWER = 'Je suis Beni, votre assistant vocal.';
 
-/** How much longer than the window's margin the test waits for it to be over. */
+/** How much longer than the own-name guard's margin the test waits for it to be over. */
 const MARGIN_AFTER_THE_NAME_MS = 500;
 
 /** The phases of a session in which the first answer is heard to its end, and Beni waits again. */
@@ -282,6 +282,13 @@ const PHASES_OF_A_FOLLOW_UP_THAT_OPENS_ANOTHER_WINDOW: readonly Phase[] = [
 ];
 
 /**
+ * The margin between the end of an answer's talk and the window of a follow-up (#187). Beni's own
+ * name keeps the wake word detector deaf for a second (NAME_MARGIN_MS) after the talk that says it,
+ * which is not this margin.
+ */
+const FOLLOW_UP_MARGIN_MS = 300;
+
+/**
  * How much sooner than the margin the window may open, as measured: the end of the talk is read
  * from nebi-cockpit by a poll, which sees it up to a tick late and takes a moment to answer, and
  * the timers and clocks have a slack of their own.
@@ -289,10 +296,18 @@ const PHASES_OF_A_FOLLOW_UP_THAT_OPENS_ANOTHER_WINDOW: readonly Phase[] = [
 const MARGIN_SLACK_MS = 100;
 
 /**
+ * How long after the end of the talk the window may open before the test fails: 900 ms, which is
+ * the second that the margin was until #187, less MARGIN_SLACK_MS, so that a margin put back to a
+ * second is caught. It is no bound for any load: the margin was read at 294 ms at a load average of
+ * 44.8, and no heavier load was tried.
+ */
+const MOST_MARGIN_MS = 900;
+
+/**
  * The least that the robot must speak for, for a test to tell a margin that counts from the end of
  * the talk from one that counts from its start: the speech must outlast the margin.
  */
-const LEAST_SPEECH_MS = NAME_MARGIN_MS;
+const LEAST_SPEECH_MS = FOLLOW_UP_MARGIN_MS;
 
 /** What Beni's voices rendered for the body to send to the robot. */
 interface RenderedSpeech {
@@ -727,7 +742,10 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(framesSent).toBe(rendered[0]?.frameCount);
       expect(speechMs, 'how long the answer lasts').toBeGreaterThan(LEAST_SPEECH_MS);
       expect(marginMs, 'how long after the talk the window lit the LEDs').toBeGreaterThanOrEqual(
-        NAME_MARGIN_MS - MARGIN_SLACK_MS,
+        FOLLOW_UP_MARGIN_MS - MARGIN_SLACK_MS,
+      );
+      expect(marginMs, 'how long after the talk the window lit the LEDs').toBeLessThan(
+        MOST_MARGIN_MS,
       );
       const records = parseLogRecords(logs);
       expect(records.filter(({ event }) => event === 'follow_up_opened')).toHaveLength(1);
@@ -735,7 +753,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       await annotate(
         `the robot talked for ${String(Math.round(speechMs))} ms, and the window lit the LEDs ` +
           `${String(Math.round(marginMs))} ms after the end of the talk, for a margin of ` +
-          `${String(NAME_MARGIN_MS)} ms; ${describeLoad()}`,
+          `${String(FOLLOW_UP_MARGIN_MS)} ms; ${describeLoad()}`,
       );
     });
 

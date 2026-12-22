@@ -319,11 +319,11 @@ export const MARGIN_OF_SILENCE_MS = 1_000;
 export const PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS = 1_200;
 
 /**
- * The silence that has the window of a follow-up given up: the 4 s that nobody may speak in it, and
- * a little more. The replayed microphone hands it out faster than a microphone would, so the test
- * does not wait for 4 s of the real clock.
+ * The silence that has the window of a follow-up given up: the 4.7 s that nobody may speak in it,
+ * and a little more. The replayed microphone hands it out faster than a microphone would, so the
+ * test does not wait for 4.7 s of the real clock.
  */
-export const SILENCE_THAT_ENDS_THE_WINDOW_MS = 4_600;
+export const SILENCE_THAT_ENDS_THE_WINDOW_MS = 5_300;
 
 /**
  * The real detectors of hands-free listening, Silero VAD and the wake word model, which the tests
