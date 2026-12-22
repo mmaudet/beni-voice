@@ -438,8 +438,9 @@ export type LedState = LedColor | 'released' | 'off';
 /**
  * The robot's body, through nebi-cockpit. It offers only what beni-voice may do with the robot:
  * speak, light its LEDs and pause its own voice wake-up, never move. While the robot is paused or
- * faulted, its LEDs show it, so the LED commands leave them alone until it is resumed, but for the
- * hand-back as beni-voice ends.
+ * faulted, its LEDs show it: the body hands the eyes back to the robot if a color of Beni's is on
+ * them as it finds the robot stopped, and the LED commands leave them alone until it is resumed,
+ * but for the hand-back as beni-voice ends.
  */
 export interface RobotBody {
   /**

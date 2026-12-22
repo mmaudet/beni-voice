@@ -59,6 +59,9 @@ const POSTURE_SHOWN_MS = 5_000;
 /** How long a test waits to see that the body does nothing: three of its checks, 0.5 s apart. */
 const NOTHING_HAPPENS_MS = 1_500;
 
+/** A check so long that none comes within a test, for the tests that no check may come before. */
+const NO_CHECK_MS = 600_000;
+
 let config: Config;
 let cockpit: Cockpit;
 
@@ -273,12 +276,16 @@ interface LogRecord {
   readonly fields: LogFields;
 }
 
-/** The body, for a session that the caller ends, whose logs go to logs. */
+/**
+ * The body, for a session that the caller ends, whose logs go to logs. It reads the robot's mode and
+ * posture as often as the body does by default, unless the test gives how often.
+ */
 function makeBody(options: {
   readonly url?: string;
   readonly session: AbortController;
   readonly render?: () => Promise<Synthesis>;
   readonly logs?: LogRecord[];
+  readonly bodyCheckMs?: number;
 }): RobotBody {
   const logs = options.logs ?? [];
   const log = (event: string, fields: LogFields = {}): void => {
@@ -288,6 +295,7 @@ function makeBody(options: {
   return makeNebiBody({
     url,
     signal: options.session.signal,
+    bodyCheckMs: options.bodyCheckMs,
     logger: { info: log, warn: log, error: log },
     clock: SYSTEM_CLOCK,
     intercom: makeNebiIntercom({ url, signal: options.session.signal, clock: SYSTEM_CLOCK }),
@@ -532,7 +540,7 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
     }
   });
 
-  it('leaves them alone while the robot is faulted, then shows the last change', async () => {
+  it('hands the eyes back while the robot is faulted and leaves them alone, then shows the last change', async () => {
     const session = new AbortController();
     const logs: LogRecord[] = [];
     try {
@@ -545,7 +553,12 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
           event: 'leds_skipped',
           fields: { leds: 'amber', mode: 'FAULT' },
         });
-        expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
+        // The blue that was on the eyes was handed back, as a fatal alert is a stop too.
+        expect(logs).toContainEqual({
+          event: 'leds_handed_back',
+          fields: { leds: 'blue', mode: 'FAULT' },
+        });
+        expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
 
         await postToTheCockpit('/api/system/hms/clear', SIMULATED_FATAL_ALERT);
 
@@ -590,7 +603,8 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
           event: 'leds_skipped',
           fields: { leds: 'amber', mode: 'FAULT' },
         });
-        expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
+        // The blue was handed back as the fault was found, and the amber waits for the resume.
+        expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
 
         // The robot's own light is never hidden by the hand-back, which is made though it is faulted.
         expect(await body.releaseLedsForGood()).toEqual({ ok: true });
@@ -607,14 +621,16 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
     }
   });
 
-  it('hands the eyes back for good when a quit cancels the session while the robot is faulted', async () => {
+  it('hands the eyes back for good when a quit cancels the session while the robot is faulted, before any reading has found the fault', async () => {
     const session = new AbortController();
     try {
-      const body = makeBody({ session });
+      // No check of the body comes within the test, and no change of the eyes reads it: nothing has
+      // found the fault when the quit comes, so the blue is on the eyes still, and only the
+      // hand-back as beni-voice ends, which reads nothing, shows the robot's own light.
+      const body = makeBody({ session, bodyCheckMs: NO_CHECK_MS });
       expect(await body.lightLeds('blue')).toEqual({ ok: true });
 
       await withSimulatedAlert(SIMULATED_FATAL_ALERT, async () => {
-        expect(await body.lightLeds('amber')).toEqual({ ok: true });
         expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
 
         session.abort();

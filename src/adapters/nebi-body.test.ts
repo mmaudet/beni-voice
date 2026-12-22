@@ -53,6 +53,16 @@ const POSTURE_SHOWN_MS = 1_000;
  */
 const POSTURE_SHOWN_BY_DEFAULT_MS = 1_000;
 
+/** How long the stop of the robot may take to show on its eyes, which a check finds. */
+const STOP_SHOWN_MS = 1_000;
+
+/**
+ * How long it may take with the checks that the body makes by default, every half second: the half
+ * second, then as long again for the two requests that the check makes, the read and the hand-back,
+ * and for a busy machine.
+ */
+const STOP_SHOWN_BY_DEFAULT_MS = 1_000;
+
 /** How long a test waits to see that the body does nothing: ten checks, one of which would act. */
 const NOTHING_HAPPENS_MS = 10 * BODY_CHECK_MS;
 
@@ -130,6 +140,16 @@ function cockpitRefusingItsStatus(): FakeRoutes {
   };
 }
 
+/** nebi-cockpit, whose status reports this telemetry, which refuses to hand the eyes back. */
+function cockpitRefusingTheHandBack(telemetry: unknown): FakeRoutes {
+  return {
+    routes: {
+      ...cockpitWith(telemetry).routes,
+      'POST /api/eyes/release': { status: 503, body: { detail: 'robot not connected' } },
+    },
+  };
+}
+
 /** A fatal HMS alert, a motor fault in nebi's fault table, and a warning, a battery under 10 %. */
 const FATAL_ALERT = { code: '0xF0030201', severity: 'Fatal' };
 const WARNING_ALERT = { code: '0xF0010006', severity: 'Warning' };
@@ -179,6 +199,14 @@ function inPosture(postureName: string): { readonly posture_name: string } {
 
 function findLedRequests(cockpit: FakeHttpServer): RecordedRequest[] {
   return cockpit.requests.filter(({ route }) => route.startsWith('POST /api/eyes/'));
+}
+
+/** Whether the cockpit has been sent this very request, a route and a body. */
+function hasRequest(cockpit: FakeHttpServer, wanted: RecordedRequest): boolean {
+  return cockpit.requests.some(
+    ({ route, body }) =>
+      route === wanted.route && JSON.stringify(body) === JSON.stringify(wanted.body),
+  );
 }
 
 function countStatusReads(cockpit: FakeHttpServer): number {
@@ -730,7 +758,7 @@ describe("Beni's eyes, seated and standing", () => {
       { mode: 'FAULT', stopped: FAULT },
     ]),
   )(
-    'leaves the eyes alone while the robot is $mode, whatever its posture becomes, then lets the posture decide, with $leds',
+    'leaves the eyes alone while the robot is $mode, once it handed them back, whatever its posture becomes, then lets the posture decide, with $leds',
     async ({ run, request, stopped }) => {
       const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
       await run(makeBody(cockpit));
@@ -738,14 +766,14 @@ describe("Beni's eyes, seated and standing", () => {
       cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture('BALANCING') }));
       await sleep(NOTHING_HAPPENS_MS);
 
-      expect(findLedRequests(cockpit)).toEqual([request]);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
 
       cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, RESUME_SHOWN_MS)).toBe(
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, RESUME_SHOWN_MS)).toBe(
         true,
       );
-      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, RELEASE_REQUEST]);
     },
   );
 
@@ -772,6 +800,473 @@ describe("Beni's eyes, seated and standing", () => {
     // The change made its own read, behind the one under way, and no other check came before it.
     expect(countStatusReads(cockpit)).toBe(readsBefore + 2);
   });
+});
+
+describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
+  it.each(
+    acrossTheChanges([
+      { mode: 'PAUSED', stopped: PAUSED, posture: 'FOLDED' },
+      { mode: 'PAUSED', stopped: PAUSED, posture: 'BALANCING' },
+      { mode: 'FAULT', stopped: FAULT, posture: 'FOLDED' },
+      { mode: 'FAULT', stopped: FAULT, posture: 'BALANCING' },
+    ]),
+  )(
+    'hands the eyes back to the robot, once, as a check finds it $mode in $posture, with $leds held',
+    async ({ run, leds, request, mode, stopped, posture }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      await run(makeBody(cockpit, logs));
+
+      cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture(posture) }));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+      expect(logs).toEqual([{ level: 'info', event: 'leds_handed_back', fields: { leds, mode } }]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'hands the eyes back within about half a second of the stop with the checks that the body makes by default, with $leds held',
+    async ({ run, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      await run(makeBody(cockpit, [], new AbortController(), null));
+
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+
+      expect(
+        await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_BY_DEFAULT_MS),
+      ).toBe(true);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { asked: [AMBER_CHANGE, OFF_CHANGE, BLUE_CHANGE] },
+      { asked: [BLUE_CHANGE, SOFT_WHITE_CHANGE, AMBER_CHANGE] },
+    ]),
+  )(
+    'asks no color while the robot is stopped, whatever is asked after $leds was held, then makes only the newest change once it runs again',
+    async ({ run, leds, request, asked }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      const body = makeBody(cockpit, logs);
+      await run(body);
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+
+      for (const change of asked) {
+        expect(await change.run(body)).toEqual({ ok: true });
+      }
+      await sleep(NOTHING_HAPPENS_MS);
+
+      // Handed back once, at the stop; nothing of what was asked after was sent.
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+
+      cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
+      await sleep(NOTHING_HAPPENS_MS);
+      const newest = asked.at(-1) ?? OFF_CHANGE;
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, newest.request]);
+      expect(logs).toEqual([
+        { level: 'info', event: 'leds_handed_back', fields: { leds, mode: 'PAUSED' } },
+        ...asked.map((change) => ({
+          level: 'info' as const,
+          event: 'leds_skipped',
+          fields: { leds: change.leds, mode: 'PAUSED' },
+        })),
+        {
+          level: 'info',
+          event: 'leds_restored',
+          fields: { leds: newest.leds, mode: 'READY' },
+        },
+      ]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'hands the eyes back for the stop that a change reads first, and skips the change, with $leds held',
+    async ({ run, leds, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      const body = makeBody(cockpit, logs);
+      await run(body);
+      const readsBefore = countStatusReads(cockpit);
+      // The check that comes next is under way when the stop comes, so the change that is asked
+      // after it is the one that reads the stop first.
+      const releaseTheCheck = cockpit.holdNextAnswer();
+      expect(await waitUntil(() => countStatusReads(cockpit) > readsBefore, POSTURE_SHOWN_MS)).toBe(
+        true,
+      );
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+
+      const asked = BLUE_CHANGE.run(body);
+      releaseTheCheck();
+
+      expect(await asked).toEqual({ ok: true });
+      await sleep(NOTHING_HAPPENS_MS);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+      expect(logs).toEqual([
+        { level: 'info', event: 'leds_skipped', fields: { leds: 'blue', mode: 'PAUSED' } },
+        { level: 'info', event: 'leds_handed_back', fields: { leds, mode: 'PAUSED' } },
+      ]);
+
+      cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, BLUE_REQUEST]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'hands the eyes back once the robot is found stopped just after it was read running and $leds went out',
+    async ({ run, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      const body = makeBody(cockpit, logs);
+      // The answer to the read of the change is held back, and the robot is stopped before the
+      // change gets it: the change reads a robot that runs, and the color goes out over the stop.
+      const releaseTheRead = cockpit.holdNextAnswer();
+      const change = run(body);
+      expect(await waitUntil(() => countStatusReads(cockpit) > 0, POSTURE_SHOWN_MS)).toBe(true);
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      releaseTheRead();
+
+      expect(await change).toEqual({ ok: true });
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { why: 'it has no telemetry of the robot', answer: cockpitWith(null) },
+      { why: 'it refuses to give its status', answer: cockpitRefusingItsStatus() },
+    ]),
+  )(
+    'takes no status that cannot be read for a stop, with $leds held, as $why, and hands the eyes back once the status says so',
+    async ({ run, request, answer }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      await run(makeBody(cockpit));
+
+      cockpit.changeAnswer(answer);
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(findLedRequests(cockpit)).toEqual([request]);
+
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { mode: 'PAUSED', stopped: PAUSED },
+      { mode: 'FAULT', stopped: FAULT },
+    ]),
+  )(
+    'asks nothing of the eyes when the robot is $mode while it stands, as $leds left them to the robot',
+    async ({ run, stopped }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('BALANCING')));
+      const logs: LogRecord[] = [];
+      await run(makeBody(cockpit, logs));
+
+      cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture('BALANCING') }));
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+      expect(logs).toEqual([]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'asks nothing of the eyes when the robot is stopped while Beni speaks, after $leds was handed back',
+    async ({ run, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      const body = makeBody(cockpit, logs);
+      await run(body);
+      await body.releaseLeds();
+      const readsWhileSpeaking = countStatusReads(cockpit);
+
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+      expect(countStatusReads(cockpit)).toBe(readsWhileSpeaking);
+      expect(logs).toEqual([]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'hands the eyes back at each stop, once, and shows $leds again each time the robot runs',
+    async ({ run, leds, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      await run(makeBody(cockpit, logs));
+
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+      cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
+      cockpit.changeAnswer(cockpitWith({ ...FAULT, ...inPosture('FOLDED') }));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 3, STOP_SHOWN_MS)).toBe(true);
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(findLedRequests(cockpit)).toEqual([
+        request,
+        RELEASE_REQUEST,
+        request,
+        RELEASE_REQUEST,
+      ]);
+      expect(logs).toEqual([
+        { level: 'info', event: 'leds_handed_back', fields: { leds, mode: 'PAUSED' } },
+        { level: 'info', event: 'leds_restored', fields: { leds, mode: 'READY' } },
+        { level: 'info', event: 'leds_handed_back', fields: { leds, mode: 'FAULT' } },
+      ]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { after: 'FOLDED', seen: 'shows its color again' },
+      { after: 'BALANCING', seen: 'keeps its own eyes' },
+    ]),
+  )(
+    'lets the posture decide once the robot runs again after the hand-back, which $seen, with $leds held',
+    async ({ run, request, after }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      await run(makeBody(cockpit));
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+
+      cockpit.changeAnswer(cockpitWith(inPosture(after)));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
+      await sleep(NOTHING_HAPPENS_MS);
+      expect(findLedRequests(cockpit)).toEqual([
+        request,
+        RELEASE_REQUEST,
+        after === 'FOLDED' ? request : RELEASE_REQUEST,
+      ]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'logs a hand-back that nebi-cockpit refuses, and asks it again at the next check, never twice in one, while the stop holds, with $leds held',
+    async ({ run, leds, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      await run(makeBody(cockpit, logs));
+
+      cockpit.changeAnswer(cockpitRefusingTheHandBack({ ...PAUSED, ...inPosture('FOLDED') }));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 3, STOP_SHOWN_MS)).toBe(true);
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      expect(
+        await waitUntil(
+          () => logs.some(({ event }) => event === 'leds_handed_back'),
+          STOP_SHOWN_MS,
+        ),
+      ).toBe(true);
+      await sleep(NOTHING_HAPPENS_MS);
+
+      // The color, then one hand-back for each time that it went wrong, and the one that went well.
+      const refusals = logs.filter(({ event }) => event === 'leds_failed');
+      expect(refusals.length).toBeGreaterThan(2);
+      expect(findLedRequests(cockpit)).toEqual([
+        request,
+        ...Array.from({ length: refusals.length + 1 }, () => RELEASE_REQUEST),
+      ]);
+      expect(logs).toEqual([
+        ...refusals.map(() => ({
+          level: 'warn' as const,
+          event: 'leds_failed',
+          fields: { leds, request: 'release', message: 'robot not connected' },
+        })),
+        { level: 'info', event: 'leds_handed_back', fields: { leds, mode: 'PAUSED' } },
+      ]);
+      // A check reads the status once and asks for at most one hand-back after it.
+      const routes = cockpit.requests.map(({ route }) => route);
+      expect(
+        routes.some(
+          (route, index) =>
+            route === RELEASE_REQUEST.route && routes[index + 1] === RELEASE_REQUEST.route,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'skips what is asked while a hand-back that nebi-cockpit refuses is asked again, and makes only the newest change once the robot runs, with $leds held',
+    async ({ run, leds, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      const body = makeBody(cockpit, logs);
+      await run(body);
+      cockpit.changeAnswer(cockpitRefusingTheHandBack({ ...PAUSED, ...inPosture('FOLDED') }));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+
+      expect(await BLUE_CHANGE.run(body)).toEqual({ ok: true });
+      expect(await AMBER_CHANGE.run(body)).toEqual({ ok: true });
+      cockpit.changeAnswer(cockpitRefusingTheHandBack(inPosture('FOLDED')));
+
+      expect(await waitUntil(() => hasRequest(cockpit, AMBER_REQUEST), RESUME_SHOWN_MS)).toBe(true);
+      await sleep(NOTHING_HAPPENS_MS);
+
+      // The robot runs, so nothing hands the eyes back any more: the amber is the last request.
+      const requests = findLedRequests(cockpit);
+      expect(requests[0]).toEqual(request);
+      expect(requests.at(-1)).toEqual(AMBER_REQUEST);
+      expect(requests.slice(1, -1)).toEqual(requests.slice(1, -1).map(() => RELEASE_REQUEST));
+      expect(logs.filter(({ event }) => event === 'leds_skipped')).toEqual([
+        { level: 'info', event: 'leds_skipped', fields: { leds: 'blue', mode: 'PAUSED' } },
+        { level: 'info', event: 'leds_skipped', fields: { leds: 'amber', mode: 'PAUSED' } },
+      ]);
+      expect(logs.filter(({ event }) => event === 'leds_restored')).toEqual([
+        { level: 'info', event: 'leds_restored', fields: { leds: 'amber', mode: 'READY' } },
+      ]);
+      expect(logs.find(({ event }) => event === 'leds_failed')).toEqual({
+        level: 'warn',
+        event: 'leds_failed',
+        fields: { leds, request: 'release', message: 'robot not connected' },
+      });
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'hands the eyes back at a stop after nebi-cockpit refused the release that a stand-up asked, as $leds is on them still',
+    async ({ run, leds, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      await run(makeBody(cockpit, logs));
+
+      // The robot stands up, and the release that shows its own eyes is refused, which is not asked
+      // again: the robot stands as far as the posture goes, though the color is on the eyes still.
+      cockpit.changeAnswer(cockpitRefusingTheHandBack(inPosture('BALANCING')));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_MS)).toBe(
+        true,
+      );
+      await sleep(NOTHING_HAPPENS_MS);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('BALANCING') }));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, STOP_SHOWN_MS)).toBe(true);
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, RELEASE_REQUEST]);
+      expect(logs).toEqual([
+        { level: 'warn', event: 'leds_failed', fields: { leds, message: 'robot not connected' } },
+        { level: 'info', event: 'leds_handed_back', fields: { leds, mode: 'PAUSED' } },
+      ]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'hands the eyes back at a stop after nebi-cockpit refused the release of a change asked while the robot stood, as $leds is on them still',
+    async ({ run, leds, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const logs: LogRecord[] = [];
+      // With the checks that the body makes by default, none comes before the change does, which
+      // finds that the robot stands.
+      const body = makeBody(cockpit, logs, new AbortController(), null);
+      await run(body);
+
+      cockpit.changeAnswer(cockpitRefusingTheHandBack(inPosture('BALANCING')));
+      const newer = leds === 'blue' ? AMBER_CHANGE : BLUE_CHANGE;
+      expect((await newer.run(body)).ok).toBe(false);
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('BALANCING') }));
+
+      expect(
+        await waitUntil(() => findLedRequests(cockpit).length > 2, STOP_SHOWN_BY_DEFAULT_MS),
+      ).toBe(true);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, RELEASE_REQUEST]);
+      // What the stop hands back is the color that is on the eyes, not the change that failed.
+      expect(logs).toEqual([
+        { level: 'info', event: 'leds_handed_back', fields: { leds, mode: 'PAUSED' } },
+      ]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'asks nothing of the eyes while a robot that stood is stopped, though it sits down meanwhile, and shows $leds again once it runs',
+    async ({ run, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('BALANCING')));
+      const logs: LogRecord[] = [];
+      await run(makeBody(cockpit, logs));
+
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('BALANCING') }));
+      await sleep(NOTHING_HAPPENS_MS);
+      cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      await sleep(NOTHING_HAPPENS_MS);
+
+      // The release that stood for the change is all that the robot got.
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+      expect(logs).toEqual([]);
+
+      cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
+      await sleep(NOTHING_HAPPENS_MS);
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST, request]);
+      // The change was followed, not skipped, so it is not said to be restored either.
+      expect(logs).toEqual([]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { mode: 'PAUSED', stopped: PAUSED },
+      { mode: 'FAULT', stopped: FAULT },
+    ]),
+  )(
+    'makes only the newest change asked while a robot that stood is $mode and sits down meanwhile, once it runs again, with $leds held',
+    async ({ run, mode, stopped }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('BALANCING')));
+      const logs: LogRecord[] = [];
+      const body = makeBody(cockpit, logs);
+      await run(body);
+
+      cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture('BALANCING') }));
+      await sleep(NOTHING_HAPPENS_MS);
+      expect(await AMBER_CHANGE.run(body)).toEqual({ ok: true });
+      expect(await BLUE_CHANGE.run(body)).toEqual({ ok: true });
+      cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture('FOLDED') }));
+      await sleep(NOTHING_HAPPENS_MS);
+
+      // Nothing was put on the eyes during the stop, though the robot sat down in it.
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+
+      cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
+      await sleep(NOTHING_HAPPENS_MS);
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST, BLUE_REQUEST]);
+      expect(logs).toEqual([
+        { level: 'info', event: 'leds_skipped', fields: { leds: 'amber', mode } },
+        { level: 'info', event: 'leds_skipped', fields: { leds: 'blue', mode } },
+        { level: 'info', event: 'leds_restored', fields: { leds: 'blue', mode: 'READY' } },
+      ]);
+    },
+  );
 });
 
 describe("Beni's eyes as beni-voice ends", () => {

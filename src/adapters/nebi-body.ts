@@ -39,13 +39,15 @@ const LED_RGBW: Readonly<
 // to it. Black is held at nebi's rate.
 const HELD_COLOR_REFRESH_HZ = 25;
 
-// The robot is stopped, its LEDs left alone, when it is faulted (a fatal HMS alert) or paused (an
-// emergency stop, is_paused). Its other alerts, such as a low battery or its charging cable, last
-// long and leave it running, so they leave the LEDs to Beni, and so does is_locked, which only says
-// that the robot is not standing: it sits to rest and to charge (#164). nebi names each alert's
-// severity from its fault table, and from the commit that robot/ takes on, it reports is_paused
-// when the robot's telemetry holds it, which the simulator's emergency stop sets. The exact
-// telemetry fields are checked against the real robot in #77.
+// The robot is stopped, its LEDs left alone and a color of Beni's on them handed back to it, when it
+// is faulted (a fatal HMS alert) or paused (an emergency stop, is_paused): its own light shows the
+// stop. Its other alerts, such as a low battery or its charging cable, last long and leave it
+// running, so they leave the LEDs to Beni, and so does is_locked, which only says that the robot is
+// not standing: it sits to rest and to charge (#164). nebi names each alert's severity from its
+// fault table, and from the commit that robot/ takes on, it reports is_paused when the robot's
+// telemetry holds it, which the simulator's emergency stop sets. Next to the real robot on
+// 2026-12-21, nebi-cockpit's status reported is_paused true at an emergency stop and false at
+// Resume (#77); a fatal alert has not been seen there yet.
 const FATAL_SEVERITY = 'Fatal';
 const FAULT_MODE = 'FAULT';
 const PAUSED_MODE = 'PAUSED';
@@ -61,7 +63,13 @@ export interface NebiBodyOptions {
   readonly url: string;
   /** Aborting it cancels any request, and stops waiting for the robot to be resumed. */
   readonly signal: AbortSignal;
-  /** Logs each LED change left undone while the robot is paused or faulted, then made. */
+  /**
+   * Logs what happens to the LEDs of a robot that is paused or faulted: the color of Beni's that is
+   * handed back as the robot is found stopped (leds_handed_back, or leds_failed if the hand-back
+   * goes wrong, which is asked again at the next check), each change that is asked then and left
+   * undone (leds_skipped), and the newest change, which is made once the robot runs again
+   * (leds_restored).
+   */
   readonly logger: Logger;
   /**
    * How often the body's mode and posture are read while an LED change waits for the resume, or
@@ -169,11 +177,14 @@ export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
     return { ok: true, mode: bodyMode(telemetry), isStanding: isStanding(telemetry) };
   };
 
+  const showOwnEyes = (): Promise<BodyCommandResult> => command('api/eyes/release', {});
+
   const ledGate = makeLedGate({
     logger: options.logger,
     signal: options.signal,
     readBody: fetchBodyReading,
     isStopped: isStoppedMode,
+    handBack: showOwnEyes,
     bodyCheckMs: options.bodyCheckMs,
   });
 
@@ -189,8 +200,6 @@ export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
   const showBlack = (): Promise<BodyCommandResult> =>
     command('api/eyes/color', { r: 0, g: 0, b: 0, w: 0, hold_sec: null });
 
-  const showOwnEyes = (): Promise<BodyCommandResult> => command('api/eyes/release', {});
-
   /**
    * The hand-back as beni-voice ends, which is the only request that the abort of the session does
    * not cancel: a quit during the startup checks, after they turned the LEDs off, aborts the
@@ -204,7 +213,8 @@ export function makeNebiBodyWithMeter(options: NebiBodyOptions): NebiBody {
    * Shows what Beni asks of the eyes, a color or black, as the robot's posture lets it: a robot
    * that sits shows it, and one that stands keeps its own eyes, which Beni hands back to it, as any
    * color held on them flickers (ADR 0003). The gate shows it the other way when the posture
-   * changes, for as long as it is the newest change.
+   * changes, for as long as it is the newest change, and hands the eyes back, as it does for a
+   * robot that stands, when the robot is found stopped while the color is on them.
    */
   const showUnlessStanding = (
     leds: LedColor | 'off',
