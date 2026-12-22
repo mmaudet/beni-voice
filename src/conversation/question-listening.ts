@@ -44,8 +44,9 @@ export interface QuestionListeningOptions {
   readonly ignoredMs?: number;
   /**
    * Told once, and never while a frame is being handed in, when the detector first hears speech in
-   * the question's frames, before the question ends from that same frame, if it does. It is not
-   * told when the detector cannot tell, or when nobody speaks.
+   * a frame that counts, which is none of the frames that `ignoredMs` leaves out, before the
+   * question ends from that same frame, if it does. It is not told when the detector cannot tell,
+   * or when nobody speaks in the frames that count.
    */
   readonly onSpeech?: () => void;
   /** Told once, never while a frame is being handed in, that the question has ended on its own. */
