@@ -220,8 +220,8 @@ interface CockpitSettings {
 
 /**
  * Runs the cockpit script with these settings; a failure throws, failing the test. Each setting is
- * given whatever the shell of the run holds, so that a test that does not ask for one gets its
- * default.
+ * always given to the script, and wins over what the shell of the run holds for it, so that a test
+ * that does not ask for one gets its default.
  */
 function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): void {
   const run = spawnSync(join(ROOT, 'scripts/robot-cockpit.sh'), [command], {
