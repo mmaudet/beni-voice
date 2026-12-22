@@ -317,8 +317,9 @@ function isSaidToItsEnd({ attempts, firstAudioAt, cutOnTheRobot }: Spoken): bool
 }
 
 /**
- * How much of a voice's audio comes before Beni plays it on the Mac. It absorbs the start of
- * Gradium's stream, which can run up to 0.1 s behind real time.
+ * How much of a voice's audio comes before Beni plays it on the Mac, the silence that the cut holds
+ * back until a sound follows it counted: the speaker may start with less to play. It absorbs the
+ * start of Gradium's stream, which can run up to 0.1 s behind real time.
  */
 const PLAYBACK_START_MS = 250;
 

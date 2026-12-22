@@ -77,7 +77,7 @@ export class SilentEndCutter {
 
   /**
    * How many milliseconds of audio it holds back: the run of silence that waits for a sound, or for
-   * the end of the audio. The audio that came is what went on, and this.
+   * the end of the audio. With what it has handed out, this is all the audio that has come.
    */
   computeHeldMs(): number {
     const heldBytes = this.#silence.reduce((total, part) => total + part.length, 0);
