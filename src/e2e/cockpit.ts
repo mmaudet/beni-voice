@@ -66,6 +66,14 @@ export interface CockpitOptions {
    * robot to be connected from its page, and contacts none itself.
    */
   readonly simulator?: boolean;
+  /**
+   * Whether the simulated robot's microphone hears what is said through its intercom, 360 ms later
+   * and at 0.6 of its level, which is the default and the harder case for a client that listens
+   * while it speaks. The real robot gave back nothing of a short phrase in 11 tries of 12
+   * (mmaudet/nebi#94), so a test of what Beni hears while it speaks leaves the echo out. It holds
+   * for a simulator that is connected from the page later too.
+   */
+  readonly intercomEcho?: boolean;
 }
 
 /**
@@ -76,10 +84,13 @@ export interface CockpitOptions {
  * eyes of a robot that stands to the robot, whatever it shows. A test that needs it standing stands
  * it.
  */
-export async function startCockpit({ simulator = true }: CockpitOptions = {}): Promise<Cockpit> {
+export async function startCockpit({
+  simulator = true,
+  intercomEcho = true,
+}: CockpitOptions = {}): Promise<Cockpit> {
   const url = `http://127.0.0.1:${String(await findFreePort())}`;
   const runDir = makeTestTempDir();
-  const settings: CockpitSettings = { url, runDir, simulator };
+  const settings: CockpitSettings = { url, runDir, simulator, intercomEcho };
   const stop = (): void => {
     try {
       runCockpitScript('stop', settings);
@@ -197,14 +208,19 @@ export async function talkOnTheIntercom(
   }
 }
 
-/** Where the cockpit script runs nebi-cockpit, and whether with its simulator. */
+/** Where the cockpit script runs nebi-cockpit, whether with its simulator, and with its echo. */
 interface CockpitSettings {
   readonly url: string;
   readonly runDir: string;
   readonly simulator: boolean;
+  readonly intercomEcho: boolean;
 }
 
-/** Runs the cockpit script with these settings; a failure throws, failing the test. */
+/**
+ * Runs the cockpit script with these settings; a failure throws, failing the test. Each setting is
+ * given whatever the shell of the run holds, so that a test that does not ask for one gets its
+ * default.
+ */
 function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): void {
   const run = spawnSync(join(ROOT, 'scripts/robot-cockpit.sh'), [command], {
     cwd: ROOT,
@@ -213,6 +229,7 @@ function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings):
       BENI_COCKPIT_URL: settings.url,
       BENI_COCKPIT_RUN_DIR: settings.runDir,
       BENI_COCKPIT_SIM: settings.simulator ? 'on' : 'off',
+      BENI_COCKPIT_INTERCOM_ECHO: settings.intercomEcho ? 'on' : 'off',
     },
     encoding: 'utf8',
   });
