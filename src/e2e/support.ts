@@ -615,8 +615,10 @@ export function makeTextConversation(parts: TextConversationParts): TextConversa
 
 export interface BeniVoiceOptions {
   /**
-   * Whether the terminal may show what Twake holds, as Beni's answers to questions about it do:
-   * a failure then leaves its output out, and shows only the logs, which hold metadata only.
+   * Whether the terminal may show what Twake holds, as Beni's answers to questions about it do: a
+   * wait that fails then leaves the terminal out and shows the logs, whose messages may quote what
+   * a service returned. The expectations of such a test give describeCommandTurn as their message,
+   * which holds none of it.
    */
   readonly showsTwakeData?: boolean;
 }
