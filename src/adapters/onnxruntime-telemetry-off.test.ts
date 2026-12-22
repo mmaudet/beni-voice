@@ -1,12 +1,29 @@
-import { basename } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { isRecord } from '../json.ts';
 import { runProcess } from './processes.ts';
 
 const PROBE = new URL('./test-native-module-probe.ts', import.meta.url).href;
+
+/**
+ * A folder with no program in it, which the programs of the test have for their PATH: they find no
+ * program by name, so no ffmpeg, which opens the microphone, and no security, which reads the
+ * Keychain.
+ */
+let noPrograms = '';
+
+beforeAll(() => {
+  noPrograms = mkdtempSync(join(tmpdir(), 'beni-voice-no-programs-'));
+});
+
+afterAll(() => {
+  rmSync(noPrograms, { recursive: true, force: true });
+});
 
 /**
  * The programs that load onnxruntime: the command and the measuring tool, which the presenter runs,
@@ -39,17 +56,27 @@ interface FirstNativeModule {
  * whatever this process holds of it, as the processes that the end-to-end tests start get theirs
  * from the process of the test. Gives the first native module that the program asks for, and what
  * the switch held then.
+ *
+ * The probe stops a program only where it asks for a native module. A program that does not, as the
+ * command and the measuring tool would not if onnxruntime loaded after they started, runs for real
+ * until it ends or the limit kills it, which is why it has no program to start by name (see
+ * `noPrograms`): the test fails with what the program did.
  */
 async function seeTheFirstNativeModule(
   file: string,
   value: string | undefined,
 ): Promise<FirstNativeModule> {
   const ran = await runProcess(process.execPath, ['--import', PROBE, file], {
-    env: { ...process.env, ORT_DISABLE_TELEMETRY: value },
+    env: { ...process.env, ORT_DISABLE_TELEMETRY: value, PATH: noPrograms },
     signal: AbortSignal.timeout(20_000),
   });
   if (!ran.ok) {
     throw new Error(`the probe did not stop ${basename(file)} at a native module: ${ran.error}`);
+  }
+  if (ran.stdout.length === 0) {
+    throw new Error(
+      `${basename(file)} ended without asking for a native module, so the probe did not stop it`,
+    );
   }
   const said: unknown = JSON.parse(ran.stdout.toString());
   if (
