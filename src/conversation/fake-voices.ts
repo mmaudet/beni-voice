@@ -1,7 +1,8 @@
 import type { SpeechPiece, VoiceProvider } from './ports.ts';
 
-// The voices that the tests of the rendering of a phrase ask: each gives its pieces as a stream, so
-// that none is a generator, which a lint rule would have each of them excuse.
+// The voices that the tests of the rendering of a phrase, and of the silence that ends a voice's
+// audio, ask: each gives its pieces as a stream, so that none is a generator, which a lint rule
+// would have each of them excuse.
 
 /**
  * A voice that speaks the given pieces, and notes the text and the language that it was asked for,
