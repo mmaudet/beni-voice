@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { makeStreamedWav } from './streamed-wav.ts';
-import { encodeWav, findWavLayout, findWavPcm, WAV_HEADER_BYTES } from './wav.ts';
+import { encodeWav, findWavLayout, findWavPcm, isMono16BitPcm, WAV_HEADER_BYTES } from './wav.ts';
 
 /** 16-bit little-endian PCM of the samples 0, 1, 2 and 3. */
 const PCM = new Uint8Array([0, 0, 1, 0, 2, 0, 3, 0]);
@@ -101,5 +101,44 @@ describe('the layout of a WAV', () => {
 
   it('is none for bytes that are no WAV', () => {
     expect(findWavLayout(new TextEncoder().encode('Not a WAV, but long enough'))).toBeNull();
+  });
+});
+
+describe('the test for 16-bit mono PCM', () => {
+  it('is true of the format that encodeWav writes', () => {
+    const { format } = findWavLayout(encodeWav(PCM, 16_000)) ?? { format: null };
+
+    expect(isMono16BitPcm(format)).toBe(true);
+  });
+
+  it.each([
+    {
+      what: 'two channels',
+      change: (header: DataView) => {
+        header.setUint16(22, 2, true);
+      },
+    },
+    {
+      what: '8-bit samples',
+      change: (header: DataView) => {
+        header.setUint16(34, 8, true);
+      },
+    },
+    {
+      what: 'a format other than PCM',
+      change: (header: DataView) => {
+        header.setUint16(20, 3, true);
+      },
+    },
+  ])('is false of a WAV with $what', ({ change }) => {
+    const wav = encodeWav(PCM, 16_000);
+    change(new DataView(wav.buffer));
+    const { format } = findWavLayout(wav) ?? { format: null };
+
+    expect(isMono16BitPcm(format)).toBe(false);
+  });
+
+  it('is false of a WAV with no format chunk', () => {
+    expect(isMono16BitPcm(null)).toBe(false);
   });
 });

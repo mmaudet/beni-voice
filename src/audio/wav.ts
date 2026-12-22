@@ -64,15 +64,22 @@ export interface MonoWavPcm {
 export function findMonoWavPcm(bytes: Uint8Array): MonoWavPcm | null {
   const data = findWavData(bytes);
   const format = data?.format ?? null;
-  if (
-    data === null ||
-    format?.code !== PCM_FORMAT ||
-    format.channels !== CHANNELS ||
-    format.bitsPerSample !== BITS_PER_SAMPLE
-  ) {
+  if (data === null || !isMono16BitPcm(format)) {
     return null;
   }
   return { pcm: data.samples, sampleRate: format.sampleRate };
+}
+
+/**
+ * True when the format is the one that encodeWav writes, 16-bit mono PCM, which is how the voices
+ * speak; false for another format, and for a WAV with no format chunk, which is null.
+ */
+export function isMono16BitPcm(format: WavFormat | null): format is WavFormat {
+  return (
+    format?.code === PCM_FORMAT &&
+    format.channels === CHANNELS &&
+    format.bitsPerSample === BITS_PER_SAMPLE
+  );
 }
 
 /** What a WAV's format chunk says. */

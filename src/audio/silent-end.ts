@@ -1,5 +1,5 @@
 import { fromDbfs } from './level.ts';
-import { findWavLayout } from './wav.ts';
+import { findWavLayout, isMono16BitPcm } from './wav.ts';
 
 /**
  * What counts as silence at the end of a voice's audio: a sample of at most this level, in dBFS,
@@ -28,9 +28,6 @@ export const SILENCE_LEVEL_DBFS = -54;
 export const KEPT_SILENCE_MS = 50;
 
 const BYTES_PER_SAMPLE = 2;
-const PCM_FORMAT = 1;
-const CHANNELS = 1;
-const BITS_PER_SAMPLE = 16;
 
 /** The amplitude that a sample must be over to be a sound: 65.4, so that 65 is silence and 66 not. */
 const SILENCE_AMPLITUDE = fromDbfs(SILENCE_LEVEL_DBFS);
@@ -113,12 +110,7 @@ export class SilentEndCutter {
       return new Uint8Array(0);
     }
     const { format, dataOffset, dataBytes } = layout;
-    if (
-      format?.code !== PCM_FORMAT ||
-      format.channels !== CHANNELS ||
-      format.bitsPerSample !== BITS_PER_SAMPLE ||
-      format.sampleRate <= 0
-    ) {
+    if (!isMono16BitPcm(format) || format.sampleRate <= 0) {
       this.#forget();
       return header;
     }
