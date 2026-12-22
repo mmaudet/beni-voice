@@ -1,6 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+// Before the library, which loads onnxruntime, so that onnxruntime starts with its telemetry
+// switched off.
+import './onnxruntime-telemetry-off.ts';
+
 import { DetectionGate, WakeWordModel } from '@livekit/wakeword';
 
 import { type AudioFrame, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';

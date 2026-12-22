@@ -208,12 +208,6 @@ const MOST_TAKE_MS = 500;
 const STARTING_WORDS =
   "Measuring what Beni hears through the robot's microphone, with no trial gain.";
 
-/**
- * The file that ONNX Runtime writes in the temporary folder when a model is loaded, which holds the
- * time and an id of its session, for any program that loads one, beni-voice's own included.
- */
-const ONNX_RUNTIME_SESSION_FILE = '.ses';
-
 /** What the command is sent to pause the robot's own voice wake-up, and to resume it. */
 const WAKE_UP_ROUTE = 'POST /api/audio/voice_wakeup';
 const WAKE_UP_PAUSED = { enabled: false };
@@ -261,7 +255,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
 
   it(
     'prints a line of figures every half second and scores the "Hé Beni" that a second client says at 0.5 or more, ' +
-      "between the pause of the robot's own wake-up and its resume, and leaves no file but ONNX Runtime's",
+      "between the pause of the robot's own wake-up and its resume, and leaves nothing in its temporary folder",
     { timeout: TEST_LIMIT_MS },
     async ({ skip }) => {
       if (skipReason !== null) {
@@ -792,8 +786,8 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
 
 /**
  * Runs a test of the command with say, whose voice goes to a folder of the test's, and with the
- * folder that the command makes its temporary files in, which it must leave empty but for the file
- * that ONNX Runtime keeps for its sessions. Both folders are removed once the test is over.
+ * folder that the command makes its temporary files in, which it must leave empty. Both folders are
+ * removed once the test is over.
  */
 async function inTemporaryFolders(
   run: (folders: { readonly say: VoiceProvider; readonly commandTempDir: string }) => Promise<void>,
@@ -968,13 +962,13 @@ function expectTheWakeUpPausedAroundTheLines(measure: MeasureProcess): void {
 }
 
 /**
- * Nothing is left once the command has ended: no file but the one that ONNX Runtime has for its
- * sessions, the private folder in which `say` rendered the cue included, which the command removes.
+ * Nothing is left once the command has ended, the private folder in which `say` rendered the cue
+ * included, which the command removes. A `.ses` file in it is ONNX Runtime's telemetry: it would
+ * show that the switch that turns the telemetry off (`src/adapters/onnxruntime-telemetry-off.ts`)
+ * no longer works for the command.
  */
 function expectNothingKept(commandTempDir: string): void {
-  expect(readdirSync(commandTempDir).filter((name) => name !== ONNX_RUNTIME_SESSION_FILE)).toEqual(
-    [],
-  );
+  expect(readdirSync(commandTempDir)).toEqual([]);
 }
 
 /** The requests that pause and resume the robot's own voice wake-up, in the order of the proxy. */
