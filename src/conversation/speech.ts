@@ -20,12 +20,12 @@ export type CutSpeechPiece =
 
 /**
  * Asks the voice for the text's audio, until the signal, if given, aborts the request. The pieces
- * that this gives end 50 ms after the voice's last sound: Phonon ends what it says with 0.3 to 1.1
- * s of silence, and say with 0.2 s, which the Mac would play and the robot would wait through. The
- * silence before the voice and between its sounds is left as it is, and so is the audio of a voice
- * with no sound at all. A run of silence goes on once a sound follows it, so that a voice that
- * streams has its sounds go on as they come: a piece of the voice that holds nothing but such
- * silence is given with none of its bytes, and says how much audio is held back.
+ * that this gives end at most 50 ms after the voice's last sound: Phonon ends what it says with 0.3
+ * to 1.1 s of silence, and say with 0.2 s, which the Mac would play and the robot would wait
+ * through. The silence before the voice and between its sounds is left as it is, and so is the
+ * audio of a voice with no sound at all. A run of silence goes on once a sound follows it, so that
+ * a voice that streams has its sounds go on as they come: a piece of the voice that holds nothing
+ * but such silence is given with none of its bytes, and says how much audio is held back.
  *
  * A voice that throws breaks its contract: its throw ends its pieces as a failure, so that the next
  * voice still gets its turn. What the voice said before it failed or threw is all given, as it came.
