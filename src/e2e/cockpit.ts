@@ -15,7 +15,8 @@ import { findFreePort, makeTestTempDir, ROOT } from './support.ts';
 //
 // beni-voice never calls a route that moves the robot. Only this harness does, to put the simulated
 // robot in the posture that a test needs: nebi-cockpit's simulator starts it standing, and Beni's
-// eyes differ whether it stands or sits.
+// eyes differ whether it stands or sits. It also presses the emergency stop of the simulated robot,
+// and releases it, as a person does at the cockpit's page, so that a test has the robot paused.
 
 /** The log that the cockpit script has nebi-cockpit write, in its run folder. */
 const LOG_NAME = 'cockpit.log';
@@ -26,6 +27,9 @@ const STANDING_POSTURE = 'BALANCING';
 
 /** How long the simulated robot may take to reach a posture once nebi-cockpit was told to. */
 const POSTURE_REACHED_MS = 10_000;
+
+/** How long the simulated robot may take to report its pause, or the end of it, once told to. */
+const PAUSE_REPORTED_MS = 10_000;
 
 /**
  * nebi-cockpit, as the cockpit script started it. What it reports is read from the cockpit itself,
@@ -61,6 +65,19 @@ export interface Cockpit {
   stand(): Promise<void>;
   /** Sits the simulated robot down, folded, and waits until its telemetry says so. */
   sit(): Promise<void>;
+  /**
+   * Presses the emergency stop of the simulated robot, as a person does at the cockpit's page, and
+   * waits until its telemetry says that it is paused. Only this harness presses it, never
+   * beni-voice, which reads the pause and never moves the robot.
+   */
+  emergencyStop(): Promise<void>;
+  /**
+   * Releases the pause, as the cockpit's page does with Resume, and waits until its telemetry says
+   * that the robot is no longer paused.
+   */
+  resume(): Promise<void>;
+  /** Whether the simulated robot's telemetry says that it is paused. */
+  fetchIsPaused(): Promise<boolean>;
   /** Stops it, as the script does, then removes its folder, which holds its log. */
   stop(): void;
 }
@@ -145,6 +162,9 @@ export async function startCockpit({
     },
     stand: () => moveSimulatedRobot(url, 'stand', STANDING_POSTURE),
     sit: () => moveSimulatedRobot(url, 'sit', SEATED_POSTURE),
+    emergencyStop: () => pauseSimulatedRobot(url, 'estop', true),
+    resume: () => pauseSimulatedRobot(url, 'resume', false),
+    fetchIsPaused: () => fetchIsPaused(url),
     stop,
   };
   if (simulator) {
@@ -301,6 +321,37 @@ async function moveSimulatedRobot(
         `its posture is ${String(await fetchPosture(url))}`,
     );
   }
+}
+
+/**
+ * Has nebi-cockpit press the emergency stop of the simulated robot, or release it, then waits until
+ * its telemetry says that the robot is paused or not; a refusal, or a robot that does not report it
+ * in time, throws.
+ */
+async function pauseSimulatedRobot(
+  url: string,
+  route: 'estop' | 'resume',
+  isPaused: boolean,
+): Promise<void> {
+  const response = await fetch(`${url}/api/motion/${route}`, { method: 'POST' });
+  if (!response.ok) {
+    throw new Error(
+      `nebi-cockpit refused /api/motion/${route} for the simulated robot: ${String(response.status)} ${await response.text()}`,
+    );
+  }
+  if (!(await waitUntil(async () => (await fetchIsPaused(url)) === isPaused, PAUSE_REPORTED_MS))) {
+    throw new Error(
+      `the simulated robot did not report that it is ${isPaused ? '' : 'no longer '}paused ` +
+        `${String(PAUSE_REPORTED_MS / 1_000)} s after nebi-cockpit was told to ${route}`,
+    );
+  }
+}
+
+/** Whether nebi's telemetry says that the simulated robot is paused, which it does not before it reports. */
+async function fetchIsPaused(url: string): Promise<boolean> {
+  const status = await fetchJson(`${url}/api/status`);
+  const telemetry = isRecord(status) ? status.telemetry : null;
+  return isRecord(telemetry) && telemetry.is_paused === true;
 }
 
 /** What nebi's telemetry names the posture of the simulated robot, or null if it names none. */

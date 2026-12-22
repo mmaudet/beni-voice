@@ -1,5 +1,4 @@
 import { rmSync } from 'node:fs';
-import { loadavg } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -29,6 +28,7 @@ import {
   type CapturedLogs,
   CUE_MARGIN_MS,
   CUE_SLACK_MS,
+  describeLoad,
   ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
@@ -60,9 +60,9 @@ import {
 // upgrade of its intercom's WebSocket, which the proxy passes on as a tunnel of bytes. What the
 // robot got is read from nebi-cockpit itself.
 //
-// These tests do not cover a paused robot, as the simulator cannot pause one (nebi-robot.e2e.ts
-// covers a fault, and the unit tests a pause), nor a speech that another client cuts, as only one
-// client talks to the robot at a time.
+// These tests do not cover a paused or faulted robot (nebi-robot.e2e.ts covers a fault and an
+// emergency stop, which its tests press from nebi-cockpit's motion route, and the unit tests the
+// rest), nor a speech that another client cuts, as only one client talks to the robot at a time.
 //
 // The simulated robot sits, folded, as startCockpit leaves it, so that Beni shows its colors, its
 // soft white while it waits for "Hé Beni". One test stands the robot, from the test, through
@@ -1365,11 +1365,6 @@ function startBeniVoiceOnTheRobot(
     BENI_INPUT: 'mac',
     ...settings,
   });
-}
-
-/** The machine's load, which explains a timing that a test finds off. */
-function describeLoad(): string {
-  return `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`;
 }
 
 /** Empties the proxy's records, which cannot fail, so there is nothing to return. */
