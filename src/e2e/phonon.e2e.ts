@@ -133,7 +133,7 @@ describe("Phonon's voice", () => {
       }
       const heard = await transcriber.transcribe(rendered.wav, 'fr');
 
-      // Phonon renders it in 1.76 s, of which the voice takes 0.6 s: on 2026-12-21, 0.68 to 0.69 s.
+      // Phonon ends the cue with a silence that the cut leaves 50 ms of (see SILENCE_LEVEL_DBFS).
       expect(computeWavAudioMs(rendered.wav)).toBeLessThan(800);
       expect(heard.ok ? 'heard' : heard.error).toBe('heard');
       expect(heard.ok ? heard.text.toLowerCase() : '').toContain('écoute');
