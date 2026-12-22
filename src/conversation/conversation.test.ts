@@ -8592,8 +8592,9 @@ describe('the listening cue: rendered at startup', () => {
 });
 
 /**
- * The frames of silence after which Beni says its cue: 0.6 s, which is 18.75 frames of 32 ms, so
- * 19 whole ones, as every limit is rounded up to whole frames.
+ * The frames after the wake-up at the end of which Beni says its cue, when the voice detector has
+ * heard no speech in the last 6 of them: 0.6 s, which is 18.75 frames of 32 ms, so 19 whole ones,
+ * as every limit is rounded up to whole frames. The verdicts on the first 13 are ignored.
  */
 const FRAMES_BEFORE_THE_CUE = 19;
 

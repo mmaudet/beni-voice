@@ -1021,8 +1021,9 @@ export class Conversation {
   /**
    * With the cue on, the question begins with the cue's delay, in which Beni waits for speech
    * before it says the cue, so that the cue never talks over a question that follows the phrase.
-   * Otherwise, or when no voice rendered the cue at startup, which the startup logged, it is only
-   * listened to, and the log tells that the cue was unavailable.
+   * The voice detector's verdicts on the first frames of that delay are ignored, as the end of the
+   * phrase may still sound in them. Otherwise, or when no voice rendered the cue at startup, which
+   * the startup logged, it is only listened to, and the log tells that the cue was unavailable.
    */
   #decideTheStartAfterTheWakePhrase(): ListeningStart {
     if (!this.#settings.listeningCue) {

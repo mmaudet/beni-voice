@@ -309,9 +309,11 @@ export const PAUSE_AFTER_PHRASE_MS = 500;
 export const MARGIN_OF_SILENCE_MS = 1_000;
 
 /**
- * The silence after the phrase that has Beni say its listening cue: it outlasts the 0.6 s that Beni
- * listens for speech after the phrase, which count the frames of the recording, so the replayed
- * microphone, which hands them out faster than a microphone would, needs no more.
+ * The silence after the phrase that has Beni say its listening cue: it outlasts the 0.6 s after the
+ * wake-up that Beni takes to decide on the cue, which the frames of the recording time, so the
+ * replayed microphone, which hands them out faster than a microphone would, needs no more. Beni
+ * ignores the voice detector's verdicts on the first 0.4 s of them, where the end of the phrase may
+ * sound, and needs silence in the 0.2 s that are left.
  */
 export const PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS = 1_200;
 
