@@ -10,8 +10,8 @@ import {
   makeThrowingAfterVoice,
   makeThrowingVoice,
 } from './fake-voices.ts';
-import { askForSpeech, renderPhrase } from './speech.ts';
 import type { SpeechPiece } from './ports.ts';
+import { askForSpeech, renderPhrase } from './speech.ts';
 
 /** A WAV of 20 ms of silence, which a voice speaks in two pieces. */
 const WAV = encodeWav(new Uint8Array(1_920), 48_000);
