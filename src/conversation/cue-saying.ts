@@ -23,9 +23,10 @@ export const LISTENING_CUE_DELAY_MS = 600;
  * The figure comes from two measurements next to the real robot, posted on #172, the first in its
  * text and the second in its comment of 2026-12-21, which `npm run measure -- phrase-end` can take
  * again, counting the end of the phrase as the conversation does:
- * - On 2026-12-20, with the robot's microphone, Beni skipped the cue 4 times in 10 wake-ups, on
- *   speech that began 25 to 46 ms after the wake-up. The questions lasted 0.84 to 1.18 s, the 0.8 s
- *   of silence that ended them included, so the speech was over within 380 ms.
+ * - On 2026-12-20, with the robot's microphone, Beni skipped the cue 4 times, on speech that it
+ *   heard 25 to 46 ms after the wake-up, too soon to be the presenter's. Each question ended 0.84 to
+ *   1.18 s after it began, the 0.8 s of silence that ended it included, so the speech was over
+ *   within 380 ms.
  * - On 2026-12-21, from 20:04 to 21:03, in a calm room, with the robot seated and the presenter at
  *   1 m, the end of "Hé Beni" lasted 0 ms in median and 128 ms at most through the robot's
  *   microphone, in 9 wake-ups out of 10 tries, and 0 ms every time through the Mac's, in 9 out of 10.
