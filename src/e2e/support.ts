@@ -45,7 +45,7 @@ import type {
   VoiceProvider,
   WakeWordDetector,
 } from '../conversation/ports.ts';
-import type { SourceName } from '../conversation/sources.ts';
+import { SOURCE_NAMES, type SourceName } from '../conversation/sources.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { computeTextLength, SPOKEN_LIMITS } from '../conversation/spoken-answer.ts';
 import { isRecord } from '../json.ts';
@@ -615,10 +615,11 @@ export function makeTextConversation(parts: TextConversationParts): TextConversa
 
 export interface BeniVoiceOptions {
   /**
-   * Whether the terminal may show what Twake holds, as Beni's answers to questions about it do: a
-   * wait that fails then leaves the terminal out and shows the logs, whose messages may quote what
-   * a service returned. The expectations of such a test give describeCommandTurn as their message,
-   * which holds none of it.
+   * Whether the terminal may show what Twake holds, as Beni's answers to questions about it do. A
+   * wait that fails then leaves the terminal out, and shows the logs without the text of any
+   * problem or failure, which may quote what a service returned (see describeLogsWithoutText). The
+   * expectations of such a test give describeCommandTurn as their message, and compare counts and
+   * booleans, as stdout, stderr and output hold that text.
    */
   readonly showsTwakeData?: boolean;
 }
@@ -723,10 +724,7 @@ export class BeniVoiceProcess {
   }
 
   #describeOutput(): string {
-    const terminal = this.#showsTwakeData
-      ? '(the terminal is left out, as it may show what Twake holds)\n'
-      : this.#stdout;
-    return `${terminal}${this.#stderr}`;
+    return describeCommandOutput(this, this.#showsTwakeData);
   }
 
   /** The ffmpeg processes beni-voice runs, such as its microphone capture. */
@@ -995,6 +993,92 @@ function parseLogRecordsLeniently(stderr: string): Record<string, unknown>[] {
     const record = parseLogLineLeniently(line);
     return record === null ? [] : [record];
   });
+}
+
+/** What a view of the logs says in place of a text that it leaves out. */
+const LEFT_OUT = '(left out)';
+
+/**
+ * The fields of a log record whose strings a view of the logs keeps: each holds a name or a state
+ * that the core gives, never the text of a problem, which may quote what a service returned. Any
+ * other string is left out, so that a field that the core gains shows none until it is named here.
+ */
+const NAME_FIELDS: ReadonlySet<string> = new Set([
+  'time',
+  'level',
+  'event',
+  'stage',
+  'phase',
+  'source',
+  'server',
+  'tool',
+  'tools',
+  'voice',
+  'leds',
+  'mode',
+  'request',
+  'state',
+  'outcome',
+  'how',
+  'after',
+  'during',
+  'modelMs',
+  ...SOURCE_NAMES,
+]);
+
+/** What a view of the logs shows of a field: a number, a boolean or null, and a name as it is. */
+function leaveTextOut(field: string, value: unknown): unknown {
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  return typeof value === 'string' && NAME_FIELDS.has(field) ? value : LEFT_OUT;
+}
+
+/**
+ * The log records on stderr, one a line, without the text of any problem or failure: the message
+ * of a problem, the reason of a failure or of a source that is off, and any other string that is
+ * not a name of the core, such as a field that it gains. The lines that are no log record, such as
+ * the plain lines for the presenter, which may quote what a service returned, are left out and
+ * counted.
+ */
+export function describeLogsWithoutText(stderr: string): string {
+  const shown: string[] = [];
+  let leftOut = 0;
+  for (const line of stderr.split('\n')) {
+    if (line.trim() === '') {
+      continue;
+    }
+    const record = parseLogLineLeniently(line);
+    if (record === null || typeof record.event !== 'string') {
+      leftOut += 1;
+      continue;
+    }
+    const fields = Object.entries(record).map(([field, value]) => [
+      field,
+      leaveTextOut(field, value),
+    ]);
+    shown.push(JSON.stringify(Object.fromEntries(fields)));
+  }
+  shown.push(`(lines that are no log record are left out: ${String(leftOut)})`);
+  return `${shown.join('\n')}\n`;
+}
+
+/** What the terminal is replaced by in the output of a command that may show what Twake holds. */
+const TERMINAL_LEFT_OUT = '(the terminal is left out, as it may show what Twake holds)\n';
+
+/**
+ * What a failed wait shows of a command's output: its terminal and its stderr, as they are, unless
+ * the terminal may show what Twake holds (see showsTwakeData). The terminal is then left out, and
+ * the logs are shown without the text of any problem or failure.
+ */
+export function describeCommandOutput(
+  command: Pick<BeniVoiceProcess, 'stdout' | 'stderr'>,
+  showsTwakeData: boolean,
+): string {
+  if (!showsTwakeData) {
+    return `${command.stdout}${command.stderr}`;
+  }
+  return `${TERMINAL_LEFT_OUT}${describeLogsWithoutText(command.stderr)}`;
 }
 
 /** A letter or a digit, in any script: what words are made of. */
