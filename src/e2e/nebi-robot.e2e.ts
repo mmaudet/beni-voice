@@ -41,6 +41,9 @@ const ALERT_RAISED_MS = 5_000;
 /** How long a resumed robot may take to show Beni's LEDs again: the body reads its mode each 0.5 s. */
 const RESUME_SHOWN_MS = 5_000;
 
+/** How long a robot that sat down may take to show Beni's LEDs: the body reads its posture each 0.5 s. */
+const POSTURE_SHOWN_MS = 5_000;
+
 let config: Config;
 let cockpit: Cockpit;
 
@@ -279,6 +282,41 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
       expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
     } finally {
       session.abort();
+    }
+  });
+
+  it("leaves a standing robot's eyes to it, whatever Beni asks, and shows the newest change once the robot sits down", async () => {
+    const session = new AbortController();
+    try {
+      const body = makeBody({ session });
+      // Only this harness moves the robot, never beni-voice, and it sits the robot down again
+      // whatever comes of the test.
+      await cockpit.stand();
+
+      for (const change of [
+        () => body.lightLeds('soft-white'),
+        () => body.lightLeds('blue'),
+        () => body.lightLeds('amber'),
+        () => body.turnLedsOff(),
+      ]) {
+        expect(await change()).toEqual({ ok: true });
+        expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
+      }
+
+      await cockpit.sit();
+
+      // The newest change, black, shows within a check of the posture.
+      const isBlack = async (): Promise<boolean> => {
+        const eyes = await cockpit.fetchEyes();
+        return isRecord(eyes) && eyes.mode === 'color';
+      };
+      expect(await waitUntil(isBlack, POSTURE_SHOWN_MS, 100)).toBe(true);
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
+      expect(await body.releaseLeds()).toEqual({ ok: true });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
+    } finally {
+      session.abort();
+      await cockpit.sit();
     }
   });
 

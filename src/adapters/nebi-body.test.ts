@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { encodeWav } from '../audio/wav.ts';
 import type {
+  BodyCommandResult,
   BodySayResult,
   LogFields,
   Logger,
@@ -35,8 +36,8 @@ afterEach(async () => {
 });
 
 /**
- * How often the body's mode is read while a skipped LED change waits, or the soft white follows the
- * robot's posture, short for the tests.
+ * How often the body's mode is read while a skipped LED change waits, or the newest LED change
+ * follows the robot's posture, short for the tests.
  */
 const BODY_CHECK_MS = 20;
 
@@ -144,6 +145,12 @@ const BLUE_REQUEST = {
   body: { r: 0, g: 60, b: 255, w: 0, hold_sec: null, refresh_hz: 25 },
 };
 
+/** The request that lights the LEDs amber, held at 25 frames a second. */
+const AMBER_REQUEST = {
+  route: 'POST /api/eyes/color',
+  body: { r: 255, g: 110, b: 0, w: 0, hold_sec: null, refresh_hz: 25 },
+};
+
 /** The request that lights the LEDs the soft white of waiting for "Hé Beni", held at 25 frames a second. */
 const SOFT_WHITE_REQUEST = {
   route: 'POST /api/eyes/color',
@@ -172,6 +179,66 @@ function inPosture(postureName: string): { readonly posture_name: string } {
 
 function findLedRequests(cockpit: FakeHttpServer): RecordedRequest[] {
   return cockpit.requests.filter(({ route }) => route.startsWith('POST /api/eyes/'));
+}
+
+function countStatusReads(cockpit: FakeHttpServer): number {
+  return cockpit.requests.filter(({ route }) => route === 'GET /api/status').length;
+}
+
+/**
+ * What Beni asks of the eyes in each phase but the hand-back: a color for each, black while it is
+ * idle. A robot that sits shows each as asked, and one that stands keeps its own eyes, whichever it
+ * is (ADR 0003), so each follows the robot's posture.
+ */
+interface ChangeByPosture {
+  /** What the LEDs show, as the gate logs it. */
+  readonly leds: 'soft-white' | 'blue' | 'amber' | 'off';
+  readonly run: (body: RobotBody) => Promise<BodyCommandResult>;
+  /** The request that shows it on a robot that sits. */
+  readonly request: RecordedRequest;
+}
+
+const SOFT_WHITE_CHANGE: ChangeByPosture = {
+  leds: 'soft-white',
+  run: (body) => body.lightLeds('soft-white'),
+  request: SOFT_WHITE_REQUEST,
+};
+const BLUE_CHANGE: ChangeByPosture = {
+  leds: 'blue',
+  run: (body) => body.lightLeds('blue'),
+  request: BLUE_REQUEST,
+};
+const AMBER_CHANGE: ChangeByPosture = {
+  leds: 'amber',
+  run: (body) => body.lightLeds('amber'),
+  request: AMBER_REQUEST,
+};
+const OFF_CHANGE: ChangeByPosture = {
+  leds: 'off',
+  run: (body) => body.turnLedsOff(),
+  request: OFF_REQUEST,
+};
+const CHANGES_BY_POSTURE: readonly ChangeByPosture[] = [
+  SOFT_WHITE_CHANGE,
+  BLUE_CHANGE,
+  AMBER_CHANGE,
+  OFF_CHANGE,
+];
+
+/** Each of the changes by posture, with each of the cases, for a table of tests. */
+function acrossTheChanges<Case extends object>(cases: readonly Case[]): (ChangeByPosture & Case)[] {
+  return CHANGES_BY_POSTURE.flatMap((change) => cases.map((one) => ({ ...change, ...one })));
+}
+
+/**
+ * The requests that show a change on the eyes of a robot that is in this posture, then in the
+ * other: the color of the change while it sits, the robot's own eyes while it stands.
+ */
+function requestsFor(
+  request: RecordedRequest,
+  firstPosture: 'standing' | 'seated',
+): RecordedRequest[] {
+  return firstPosture === 'seated' ? [request, RELEASE_REQUEST] : [RELEASE_REQUEST, request];
 }
 
 describe('the robot body, through nebi-cockpit', () => {
@@ -273,18 +340,20 @@ describe('the robot body, through nebi-cockpit', () => {
     },
   );
 
-  it('leaves the LEDs alone when the robot telemetry cannot be read', async () => {
+  it("returns nebi-cockpit's reason when no robot is connected to it, which leaves its status with no telemetry", async () => {
     const cockpit = await startFakeHttpServer({
-      routes: { 'GET /api/status': { status: 200, body: { connected: false, telemetry: null } } },
+      routes: {
+        'GET /api/status': { status: 200, body: { connected: false, telemetry: null } },
+        'POST /api/eyes/color': { status: 503, body: { detail: 'robot not connected' } },
+      },
     });
 
     const result = await makeBody(cockpit).lightLeds('amber');
 
-    expect(result.ok).toBe(false);
-    expect(findLedRequests(cockpit)).toEqual([]);
+    expect(result).toEqual({ ok: false, error: 'robot not connected' });
   });
 
-  it('makes the last LED change skipped once the robot is resumed, logs it, then stops reading', async () => {
+  it('makes the last LED change skipped once the robot is resumed, and logs it', async () => {
     const cockpit = await startFakeHttpServer(cockpitWith(PAUSED));
     const logs: LogRecord[] = [];
     const body = makeBody(cockpit, logs);
@@ -347,20 +416,108 @@ describe('the robot body, through nebi-cockpit', () => {
   });
 });
 
-describe('the soft white of waiting for "Hé Beni", seated and standing', () => {
-  it.each([
-    { posture: 'BALANCING' },
-    { posture: 'MOTOR_RESET' },
-    { posture: 'JOINT_POS_CTRL' },
-    { posture: 'FOLDING' },
-    { posture: 'STATE_4' },
-    { posture: 'UNKNOWN' },
-  ])(
-    'hands the eyes back to the robot, instead of lighting them, while it stands in $posture',
+describe("Beni's eyes, seated and standing", () => {
+  it.each(
+    acrossTheChanges([
+      { posture: 'BALANCING' },
+      { posture: 'MOTOR_RESET' },
+      { posture: 'JOINT_POS_CTRL' },
+      { posture: 'FOLDING' },
+      { posture: 'STATE_4' },
+      { posture: 'UNKNOWN' },
+    ]),
+  )(
+    'asks no color for $leds, but hands the eyes back to the robot, while it stands in $posture',
+    async ({ run, posture }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture(posture)));
+
+      const result = await run(makeBody(cockpit));
+
+      expect(result).toEqual({ ok: true });
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { telemetry: inPosture('FOLDED'), posture: 'FOLDED' },
+      { telemetry: READY, posture: 'no posture' },
+      { telemetry: { posture_name: null }, posture: 'a null posture' },
+      { telemetry: { posture_name: 3 }, posture: 'a posture that is no name' },
+    ]),
+  )(
+    'shows $leds as asked while the robot sits, with $posture',
+    async ({ run, request, telemetry }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(telemetry));
+
+      const result = await run(makeBody(cockpit));
+
+      expect(result).toEqual({ ok: true });
+      expect(findLedRequests(cockpit)).toEqual([request]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { why: 'it has no telemetry of the robot', answer: cockpitWith(null) },
+      { why: 'it refuses to give its status', answer: cockpitRefusingItsStatus() },
+    ]),
+  )(
+    'shows $leds, as for a robot that sits, when the status cannot be read, as $why',
+    async ({ run, request, answer }) => {
+      const cockpit = await startFakeHttpServer(answer);
+
+      const result = await run(makeBody(cockpit));
+
+      expect(result).toEqual({ ok: true });
+      expect(findLedRequests(cockpit)).toEqual([request]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'hands the eyes back to the robot once the status can be read again and the robot stands, after $leds',
+    async ({ run, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(null));
+      await run(makeBody(cockpit));
+
+      cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_MS)).toBe(
+        true,
+      );
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+    },
+  );
+
+  it.each(CHANGES_BY_POSTURE)(
+    'leaves the eyes alone, and fails, when the status cannot be read after the robot was found stopped, then lets the posture decide, with $leds',
+    async ({ run }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      const body = makeBody(cockpit);
+      await run(body);
+
+      cockpit.changeAnswer(cockpitWith(null));
+      const result = await run(body);
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(result.ok).toBe(false);
+      expect(findLedRequests(cockpit)).toEqual([]);
+
+      cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
+
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+    },
+  );
+
+  it.each([{ posture: 'FOLDED' }, { posture: 'BALANCING' }])(
+    'hands the eyes back when it is asked to, in $posture',
     async ({ posture }) => {
       const cockpit = await startFakeHttpServer(cockpitWith(inPosture(posture)));
 
-      const result = await makeBody(cockpit).lightLeds('soft-white');
+      const result = await makeBody(cockpit).releaseLeds();
 
       expect(result).toEqual({ ok: true });
       expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
@@ -368,258 +525,253 @@ describe('the soft white of waiting for "Hé Beni", seated and standing', () => 
   );
 
   it.each([
-    { telemetry: inPosture('FOLDED'), posture: 'FOLDED' },
-    { telemetry: READY, posture: 'no posture' },
-    { telemetry: { posture_name: null }, posture: 'a null posture' },
-    { telemetry: { posture_name: 3 }, posture: 'a posture that is no name' },
-  ])('lights the soft white while the robot sits, with $posture', async ({ telemetry }) => {
-    const cockpit = await startFakeHttpServer(cockpitWith(telemetry));
-
-    const result = await makeBody(cockpit).lightLeds('soft-white');
-
-    expect(result).toEqual({ ok: true });
-    expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST]);
-  });
-
-  it.each([
     { why: 'it has no telemetry of the robot', answer: cockpitWith(null) },
     { why: 'it refuses to give its status', answer: cockpitRefusingItsStatus() },
   ])(
-    'lights the soft white, as for a robot that sits, when the status cannot be read, as $why',
+    'hands the eyes back, as for a robot that sits, when the status cannot be read, as $why',
     async ({ answer }) => {
       const cockpit = await startFakeHttpServer(answer);
 
-      const result = await makeBody(cockpit).lightLeds('soft-white');
+      const result = await makeBody(cockpit).releaseLeds();
 
       expect(result).toEqual({ ok: true });
-      expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST]);
+      expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
     },
   );
 
-  it('hands the eyes back to the robot once the status can be read again and the robot stands', async () => {
-    const cockpit = await startFakeHttpServer(cockpitWith(null));
-    await makeBody(cockpit).lightLeds('soft-white');
-
-    cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
-
-    expect(await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_MS)).toBe(true);
-    expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST, RELEASE_REQUEST]);
-  });
-
-  it('leaves the eyes alone, and fails, when the status cannot be read after the robot was found stopped, then lets the posture decide', async () => {
-    const cockpit = await startFakeHttpServer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
-    const body = makeBody(cockpit);
-    await body.lightLeds('soft-white');
-
-    cockpit.changeAnswer(cockpitWith(null));
-    const result = await body.lightLeds('soft-white');
-    await sleep(NOTHING_HAPPENS_MS);
-
-    expect(result.ok).toBe(false);
-    expect(findLedRequests(cockpit)).toEqual([]);
-
-    cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
-
-    expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(true);
-    expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
-  });
-
-  it.each([
-    {
-      leds: 'blue',
-      run: (body: RobotBody) => body.lightLeds('blue'),
-      request: BLUE_REQUEST,
-    },
-    {
-      leds: 'amber',
-      run: (body: RobotBody) => body.lightLeds('amber'),
-      request: {
-        route: 'POST /api/eyes/color',
-        body: { r: 255, g: 110, b: 0, w: 0, hold_sec: null, refresh_hz: 25 },
-      },
-    },
-    {
-      leds: 'released',
-      run: (body: RobotBody) => body.releaseLeds(),
-      request: RELEASE_REQUEST,
-    },
-    {
-      leds: 'off',
-      run: (body: RobotBody) => body.turnLedsOff(),
-      request: OFF_REQUEST,
-    },
-  ])('makes the $leds change as it is asked while the robot stands', async ({ run, request }) => {
-    const cockpit = await startFakeHttpServer(cockpitWith(inPosture('BALANCING')));
-
-    const result = await run(makeBody(cockpit));
-
-    expect(result).toEqual({ ok: true });
-    expect(findLedRequests(cockpit)).toEqual([request]);
-  });
-
-  it.each([
-    {
-      what: 'stands up',
-      before: 'FOLDED',
-      after: 'BALANCING',
-      requests: [SOFT_WHITE_REQUEST, RELEASE_REQUEST],
-    },
-    {
-      what: 'sits down',
-      before: 'BALANCING',
-      after: 'FOLDED',
-      requests: [RELEASE_REQUEST, SOFT_WHITE_REQUEST],
-    },
-  ])(
-    'switches the eyes within a check of the posture once the robot $what, while the soft white is the newest change',
-    async ({ before, after, requests }) => {
+  it.each(
+    acrossTheChanges([
+      { what: 'stands up', before: 'FOLDED', after: 'BALANCING', first: 'seated' as const },
+      { what: 'sits down', before: 'BALANCING', after: 'FOLDED', first: 'standing' as const },
+    ]),
+  )(
+    'switches the eyes within a check of the posture once the robot $what, while $leds is the newest change',
+    async ({ run, request, before, after, first }) => {
       const cockpit = await startFakeHttpServer(cockpitWith(inPosture(before)));
-      await makeBody(cockpit).lightLeds('soft-white');
+      await run(makeBody(cockpit));
 
       cockpit.changeAnswer(cockpitWith(inPosture(after)));
 
       expect(await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_MS)).toBe(
         true,
       );
-      expect(findLedRequests(cockpit)).toEqual(requests);
+      expect(findLedRequests(cockpit)).toEqual(requestsFor(request, first));
     },
   );
 
-  it('switches the eyes within about half a second of the posture with the checks that the body makes by default', async () => {
-    const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
-    await makeBody(cockpit, [], new AbortController(), null).lightLeds('soft-white');
+  it.each(CHANGES_BY_POSTURE)(
+    'switches the eyes within about half a second of the posture with the checks that the body makes by default, while $leds is the newest change',
+    async ({ run, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      await run(makeBody(cockpit, [], new AbortController(), null));
 
-    cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
+      cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
 
-    expect(
-      await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_BY_DEFAULT_MS),
-    ).toBe(true);
-    expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST, RELEASE_REQUEST]);
-  });
+      expect(
+        await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_BY_DEFAULT_MS),
+      ).toBe(true);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+    },
+  );
 
-  it.each([
-    { before: 'FOLDED', after: 'BALANCING', first: SOFT_WHITE_REQUEST, then: RELEASE_REQUEST },
-    { before: 'BALANCING', after: 'FOLDED', first: RELEASE_REQUEST, then: SOFT_WHITE_REQUEST },
-  ])(
-    'keeps the eyes as they are while the status cannot be read, $before then $after, and follows the posture again once it can',
-    async ({ before, after, first, then }) => {
+  it.each(
+    acrossTheChanges([
+      { before: 'FOLDED', after: 'BALANCING', first: 'seated' as const },
+      { before: 'BALANCING', after: 'FOLDED', first: 'standing' as const },
+    ]),
+  )(
+    'keeps the eyes of $leds as they are while the status cannot be read, $before then $after, and follows the posture again once it can',
+    async ({ run, request, before, after, first }) => {
       const cockpit = await startFakeHttpServer(cockpitWith(inPosture(before)));
-      await makeBody(cockpit).lightLeds('soft-white');
+      await run(makeBody(cockpit));
 
       cockpit.changeAnswer(cockpitWith(null));
       await sleep(NOTHING_HAPPENS_MS);
 
-      expect(findLedRequests(cockpit)).toEqual([first]);
+      expect(findLedRequests(cockpit)).toEqual([requestsFor(request, first)[0]]);
 
       cockpit.changeAnswer(cockpitWith(inPosture(after)));
 
       expect(await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_MS)).toBe(
         true,
       );
-      expect(findLedRequests(cockpit)).toEqual([first, then]);
+      expect(findLedRequests(cockpit)).toEqual(requestsFor(request, first));
     },
   );
 
   it.each([
-    { newer: 'blue', run: (body: RobotBody) => body.lightLeds('blue'), request: BLUE_REQUEST },
-    { newer: 'released', run: (body: RobotBody) => body.releaseLeds(), request: RELEASE_REQUEST },
-    { newer: 'off', run: (body: RobotBody) => body.turnLedsOff(), request: OFF_REQUEST },
+    { older: SOFT_WHITE_CHANGE, newer: BLUE_CHANGE },
+    { older: BLUE_CHANGE, newer: AMBER_CHANGE },
+    { older: AMBER_CHANGE, newer: OFF_CHANGE },
+    { older: OFF_CHANGE, newer: SOFT_WHITE_CHANGE },
   ])(
-    'leaves the eyes as the $newer change made them, whatever the posture becomes',
-    async ({ run, request }) => {
-      const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
-      const body = makeBody(cockpit);
-      await body.lightLeds('soft-white');
-      await run(body);
+    'follows the posture for $newer.leds, the newest change, and never for $older.leds, which it replaced',
+    async ({ older, newer }) => {
+      const standingUp = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+      const standingBody = makeBody(standingUp);
+      await older.run(standingBody);
+      await newer.run(standingBody);
+      const sittingDown = await startFakeHttpServer(cockpitWith(inPosture('BALANCING')));
+      const sittingBody = makeBody(sittingDown);
+      await older.run(sittingBody);
+      await newer.run(sittingBody);
 
-      cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
+      standingUp.changeAnswer(cockpitWith(inPosture('BALANCING')));
+      sittingDown.changeAnswer(cockpitWith(inPosture('FOLDED')));
+      expect(
+        await waitUntil(
+          () => findLedRequests(standingUp).length > 2 && findLedRequests(sittingDown).length > 2,
+          POSTURE_SHOWN_MS,
+        ),
+      ).toBe(true);
       await sleep(NOTHING_HAPPENS_MS);
 
-      expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST, request]);
-    },
-  );
-
-  it.each([
-    { mode: 'PAUSED', stopped: PAUSED, posture: 'FOLDED' },
-    { mode: 'PAUSED', stopped: PAUSED, posture: 'BALANCING' },
-    { mode: 'FAULT', stopped: FAULT, posture: 'FOLDED' },
-    { mode: 'FAULT', stopped: FAULT, posture: 'BALANCING' },
-  ])(
-    'leaves the eyes of a $mode robot alone in $posture, and logs the soft white skipped',
-    async ({ mode, stopped, posture }) => {
-      const cockpit = await startFakeHttpServer(cockpitWith({ ...stopped, ...inPosture(posture) }));
-      const logs: LogRecord[] = [];
-
-      const result = await makeBody(cockpit, logs).lightLeds('soft-white');
-
-      expect(result).toEqual({ ok: true });
-      expect(findLedRequests(cockpit)).toEqual([]);
-      expect(logs).toEqual([
-        { level: 'info', event: 'leds_skipped', fields: { leds: 'soft-white', mode } },
+      expect(findLedRequests(standingUp)).toEqual([older.request, newer.request, RELEASE_REQUEST]);
+      expect(findLedRequests(sittingDown)).toEqual([
+        RELEASE_REQUEST,
+        RELEASE_REQUEST,
+        newer.request,
       ]);
     },
   );
 
-  it.each([
-    { stopped: PAUSED, before: 'FOLDED', after: 'FOLDED', request: SOFT_WHITE_REQUEST },
-    { stopped: PAUSED, before: 'BALANCING', after: 'BALANCING', request: RELEASE_REQUEST },
-    { stopped: PAUSED, before: 'FOLDED', after: 'BALANCING', request: RELEASE_REQUEST },
-    { stopped: FAULT, before: 'BALANCING', after: 'FOLDED', request: SOFT_WHITE_REQUEST },
-  ])(
-    'lets the posture decide the eyes once the robot runs again, $before then $after',
-    async ({ stopped, before, after, request }) => {
+  it.each(
+    acrossTheChanges([
+      { before: 'FOLDED', after: 'BALANCING' },
+      { before: 'BALANCING', after: 'FOLDED' },
+    ]),
+  )(
+    'leaves the eyes as the hand-back made them after $leds, whatever the posture becomes, $before then $after',
+    async ({ run, request, before, after }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith(inPosture(before)));
+      const body = makeBody(cockpit);
+      await run(body);
+      await body.releaseLeds();
+
+      cockpit.changeAnswer(cockpitWith(inPosture(after)));
+      await sleep(NOTHING_HAPPENS_MS);
+
+      const [first] = requestsFor(request, before === 'FOLDED' ? 'seated' : 'standing');
+      expect(findLedRequests(cockpit)).toEqual([first, RELEASE_REQUEST]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { mode: 'PAUSED', stopped: PAUSED, posture: 'FOLDED' },
+      { mode: 'PAUSED', stopped: PAUSED, posture: 'BALANCING' },
+      { mode: 'FAULT', stopped: FAULT, posture: 'FOLDED' },
+      { mode: 'FAULT', stopped: FAULT, posture: 'BALANCING' },
+    ]),
+  )(
+    'leaves the eyes of a $mode robot alone in $posture, and logs $leds skipped',
+    async ({ run, leds, mode, stopped, posture }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith({ ...stopped, ...inPosture(posture) }));
+      const logs: LogRecord[] = [];
+
+      const result = await run(makeBody(cockpit, logs));
+
+      expect(result).toEqual({ ok: true });
+      expect(findLedRequests(cockpit)).toEqual([]);
+      expect(logs).toEqual([{ level: 'info', event: 'leds_skipped', fields: { leds, mode } }]);
+    },
+  );
+
+  it.each(
+    acrossTheChanges([
+      { stopped: PAUSED, before: 'FOLDED', after: 'FOLDED' },
+      { stopped: PAUSED, before: 'BALANCING', after: 'BALANCING' },
+      { stopped: PAUSED, before: 'FOLDED', after: 'BALANCING' },
+      { stopped: FAULT, before: 'BALANCING', after: 'FOLDED' },
+    ]),
+  )(
+    'lets the posture decide the eyes once the robot runs again, $before then $after, for $leds',
+    async ({ run, leds, request, stopped, before, after }) => {
       const cockpit = await startFakeHttpServer(cockpitWith({ ...stopped, ...inPosture(before) }));
       const logs: LogRecord[] = [];
-      await makeBody(cockpit, logs).lightLeds('soft-white');
+      await run(makeBody(cockpit, logs));
 
       cockpit.changeAnswer(cockpitWith(inPosture(after)));
 
       expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(
         true,
       );
-      expect(findLedRequests(cockpit)).toEqual([request]);
+      expect(findLedRequests(cockpit)).toEqual([after === 'FOLDED' ? request : RELEASE_REQUEST]);
       expect(logs).toContainEqual({
         level: 'info',
         event: 'leds_restored',
-        fields: { leds: 'soft-white', mode: 'READY' },
+        fields: { leds, mode: 'READY' },
       });
     },
   );
 
-  it('goes on following the posture once the soft white is made after the robot ran again', async () => {
-    const cockpit = await startFakeHttpServer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
-    await makeBody(cockpit).lightLeds('soft-white');
-    cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
-    expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(true);
+  it.each(CHANGES_BY_POSTURE)(
+    'goes on following the posture once $leds is made after the robot ran again',
+    async ({ run, request }) => {
+      const cockpit = await startFakeHttpServer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
+      await run(makeBody(cockpit));
+      cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
 
-    cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
+      cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
 
-    expect(await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_MS)).toBe(true);
-    expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST, RELEASE_REQUEST]);
-  });
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, POSTURE_SHOWN_MS)).toBe(
+        true,
+      );
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
+    },
+  );
 
-  it.each([
-    { mode: 'PAUSED', stopped: PAUSED },
-    { mode: 'FAULT', stopped: FAULT },
-  ])(
-    'leaves the eyes alone while the robot is $mode, whatever its posture becomes, then lets the posture decide',
-    async ({ stopped }) => {
+  it.each(
+    acrossTheChanges([
+      { mode: 'PAUSED', stopped: PAUSED },
+      { mode: 'FAULT', stopped: FAULT },
+    ]),
+  )(
+    'leaves the eyes alone while the robot is $mode, whatever its posture becomes, then lets the posture decide, with $leds',
+    async ({ run, request, stopped }) => {
       const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
-      await makeBody(cockpit).lightLeds('soft-white');
+      await run(makeBody(cockpit));
 
       cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture('BALANCING') }));
       await sleep(NOTHING_HAPPENS_MS);
 
-      expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST]);
+      expect(findLedRequests(cockpit)).toEqual([request]);
 
       cockpit.changeAnswer(cockpitWith(inPosture('BALANCING')));
 
       expect(await waitUntil(() => findLedRequests(cockpit).length > 1, RESUME_SHOWN_MS)).toBe(
         true,
       );
-      expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST, RELEASE_REQUEST]);
+      expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
     },
   );
+
+  it('makes a change after the check of the posture that is under way, which holds the changes behind it for as long as it reads, and after no other', async () => {
+    const cockpit = await startFakeHttpServer(cockpitWith(inPosture('FOLDED')));
+    const body = makeBody(cockpit);
+    await body.lightLeds('soft-white');
+    const readsBefore = countStatusReads(cockpit);
+    // The answer to the check that comes next is held back, as a cockpit that is slow gives it.
+    const releaseTheRead = cockpit.holdNextAnswer();
+    expect(await waitUntil(() => countStatusReads(cockpit) > readsBefore, POSTURE_SHOWN_MS)).toBe(
+      true,
+    );
+
+    const blue = body.lightLeds('blue');
+    await sleep(NOTHING_HAPPENS_MS);
+
+    expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST]);
+
+    releaseTheRead();
+
+    expect(await blue).toEqual({ ok: true });
+    expect(findLedRequests(cockpit)).toEqual([SOFT_WHITE_REQUEST, BLUE_REQUEST]);
+    // The change made its own read, behind the one under way, and no other check came before it.
+    expect(countStatusReads(cockpit)).toBe(readsBefore + 2);
+  });
 });
 
 /** Beni's audio, 48 kHz as the intercom takes it, so that its frames are its own samples. */
@@ -988,17 +1140,33 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect(timesOf(intercom, 'stop')).toEqual([3_000]);
   });
 
+  it('gets ready at startup with the robot standing: hands its eyes back, as no color is asked of them', async () => {
+    const cockpit = await startFakeHttpServer(cockpitWith(inPosture('BALANCING')));
+    const { clock, intercom, body } = startVoiceTest({ url: cockpit.url });
+
+    const prepared = body.prepare();
+    await clock.advance(0);
+    expect(await prepared).toEqual({ ok: true });
+    await clock.advance(3_000);
+
+    expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST]);
+    expect(intercom.story).toEqual(['start', 'stop']);
+  });
+
   it('is not ready when its LEDs cannot be turned off, which says what to do', async () => {
     const cockpit = await startFakeHttpServer({
-      routes: { 'GET /api/status': { status: 503, body: {} } },
+      routes: {
+        'GET /api/status': { status: 503, body: { detail: 'robot not connected' } },
+        'POST /api/eyes/color': { status: 503, body: { detail: 'robot not connected' } },
+      },
     });
     const { intercom, body } = startVoiceTest({ url: cockpit.url });
 
     expect(await body.prepare()).toEqual({
       ok: false,
       error:
-        'The robot is not ready, as its LEDs could not be turned off: the body mode could not ' +
-        `be read: HTTP 503. ${WHAT_TO_DO}`,
+        'The robot is not ready, as its LEDs could not be turned off: robot not connected. ' +
+        WHAT_TO_DO,
     });
     expect(intercom.urls).toEqual([]);
   });

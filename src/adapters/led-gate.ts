@@ -59,18 +59,22 @@ export interface LedGateOptions {
  * the operator keeps seeing its stopped light, and making the newest skipped change once the robot
  * is resumed, never after a newer one. A change that looks one way on a robot that sits and another
  * on one that stands is made the way of the posture that the robot has then, and again the other
- * way whenever the posture changes, for as long as it is the newest change. The robot's body gives
- * how it reads the body's mode and posture and how it applies one change.
+ * way whenever the posture changes, for as long as it is the newest change. A status that cannot be
+ * read names no posture and counts as a robot that sits, unless the robot was found stopped: it may
+ * still be, and the change then fails as any other does. The robot's body gives how it reads the
+ * body's mode and posture and how it applies one change.
  */
 export interface LedGate {
-  /** Makes the change unless the robot is stopped, else holds it for the resume. */
+  /**
+   * Makes a change that looks the same whatever the posture, such as handing the eyes back to the
+   * robot, unless the robot is stopped, else holds it for the resume. It ends the following of the
+   * change before it, as nobody follows the posture once the eyes are the robot's.
+   */
   change(leds: LedState, apply: () => Promise<BodyCommandResult>): Promise<BodyCommandResult>;
   /**
    * Makes the change, which looks one way on a robot that sits and another on one that stands,
    * unless the robot is stopped, else holds it for the resume. The robot's posture when the change
-   * is made, and while it is the newest, decides which way it looks. A status that cannot be read
-   * counts as a robot that sits, unless the robot was found stopped, then the change fails as any
-   * other does.
+   * is made, and while it is the newest, decides which way it looks.
    */
   changeByPosture(leds: LedState, requests: PostureRequests): Promise<BodyCommandResult>;
 }
@@ -101,15 +105,13 @@ export function makeLedGate(options: LedGateOptions): LedGate {
       followedChange = null;
       const reading = await options.readBody();
       if (!reading.ok) {
-        // A status that cannot be read names no posture, so the robot counts as one that sits for a
-        // change that depends on it, unless it was found stopped: it may still be.
-        if (change.followsPosture && skippedChange === null) {
+        // A status that cannot be read names no posture, so the robot counts as one that sits,
+        // unless it was found stopped: it may still be.
+        if (skippedChange === null) {
           return makeChange(change, false);
         }
         // The change that waits would show an older state than this one.
-        if (skippedChange !== null) {
-          skippedChange = change;
-        }
+        skippedChange = change;
         return { ok: false, error: `the body mode could not be read: ${reading.error}` };
       }
       if (options.isStopped(reading.mode)) {

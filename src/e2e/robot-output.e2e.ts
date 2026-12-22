@@ -64,9 +64,10 @@ import {
 // covers a fault, and the unit tests a pause), nor a speech that another client cuts, as only one
 // client talks to the robot at a time.
 //
-// The simulated robot sits, folded, as startCockpit leaves it, so that Beni shows its soft white
-// while it waits for "Hé Beni". One test stands the robot, from the test, through nebi-cockpit's
-// motion route, as beni-voice never moves the robot: Beni then leaves the eyes to the robot.
+// The simulated robot sits, folded, as startCockpit leaves it, so that Beni shows its colors, its
+// soft white while it waits for "Hé Beni". One test stands the robot, from the test, through
+// nebi-cockpit's motion route, as beni-voice never moves the robot: Beni then leaves the eyes to
+// the robot in every phase, and asks no color.
 
 const QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
 const KEY_WORDS = ['agenda', 'aujourd'];
@@ -79,7 +80,7 @@ interface ExpectedRequest {
 
 /**
  * nebi-body.ts reads the robot's mode, and its posture, before each LED change, to leave the LEDs
- * of a stopped robot alone, and to light the soft white only on a robot that sits.
+ * of a stopped robot alone, and to light a color only on a robot that sits.
  */
 const STATUS_READ: ExpectedRequest = { route: 'GET /api/status', body: null };
 
@@ -443,8 +444,8 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
 
     expect(await beniVoice.exited).toBe(1);
     expect(beniVoice.stderr).toContain(
-      'The robot is not ready, as its LEDs could not be turned off: the body mode could not be ' +
-        `read: nebi-cockpit at ${unreachable}/ did not answer`,
+      'The robot is not ready, as its LEDs could not be turned off: ' +
+        `nebi-cockpit at ${unreachable}/ did not answer`,
     );
     expect(beniVoice.stderr).toContain('scripts/robot-cockpit.sh start');
     expect(beniVoice.stdout).not.toContain('Beni is ready');
@@ -845,8 +846,8 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
 
   // The same real models and replayed microphone, with the simulated robot standing, which the
   // test has nebi-cockpit do: a color held on the eyes of a robot that stands flickers over the
-  // robot's own idle eye animation, so Beni leaves them to the robot while it waits (ADR 0003).
-  describe('waiting for "Hé Beni" with the robot standing', () => {
+  // robot's own eye animation, so Beni leaves them to the robot in every phase (ADR 0003).
+  describe('with the robot standing', () => {
     /** Why these tests cannot run on this machine, or null when they can. */
     let skipReason: string | null = null;
     let detectors: HandsFreeDetectors;
@@ -860,7 +861,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       }
     });
 
-    it('hands the eyes to the robot while Beni waits, lights them blue at the wake-up, and hands them back', async ({
+    it('asks for no color in any phase, the wake-up, the answer and the muted wait included, and hands the eyes back at exit', async ({
       skip,
     }) => {
       if (skipReason !== null) {
@@ -876,23 +877,28 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
           ECHO_BRAIN,
           async (session) => {
             await waitForPhases(session.shown, PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END);
+            await session.muteOrUnmute();
+            await waitForPhases(session.shown, [...PHASES_OF_AN_ANSWER_HEARD_TO_ITS_END, 'idle']);
           },
         );
 
         expect(problemsOf(shown)).toEqual([]);
-        // Waiting for the phrase: no color, as the robot stands, so its own eyes are released.
-        // Listening: blue. Transcribing: amber. Speaking: released. The answer said, Beni waits
-        // again, with the robot's own eyes. The exit: off.
+        // Waiting for the phrase, listening, transcribing, speaking, waiting again, muted, and the
+        // exit: each hands the eyes to the robot, as it stands, and none asks for a color, black
+        // included.
         expect(withoutUpgrades(toExpectedRequests(requests))).toEqual(
           ledChanges(
             LED_REQUESTS.released,
-            LED_REQUESTS.blue,
-            LED_REQUESTS.amber,
             LED_REQUESTS.released,
             LED_REQUESTS.released,
-            LED_REQUESTS.off,
+            LED_REQUESTS.released,
+            LED_REQUESTS.released,
+            LED_REQUESTS.released,
+            LED_REQUESTS.released,
           ),
         );
+        // Every color and black go to the same route, which a standing robot is never sent.
+        expect(requests.filter(({ route }) => route === 'POST /api/eyes/color')).toEqual([]);
         expect(logs).not.toContain('leds_failed');
       } finally {
         await cockpit.sit();
@@ -1099,6 +1105,8 @@ interface HandsFreeSession {
   readonly shown: readonly TurnEvent[];
   /** How many frames of audio nebi-cockpit has sent to the robot since the session began. */
   fetchFramesSent(): Promise<number>;
+  /** The presenter presses M: hands-free listening is muted, or turned back on. */
+  muteOrUnmute(): Promise<void>;
 }
 
 interface HandsFreeRobotRun<Acted> extends RobotSessionOutcome {
@@ -1161,6 +1169,7 @@ function runHandsFreeRobotSession<Acted = undefined>(
       sounds,
       shown: robot.shown,
       fetchFramesSent: () => robot.fetchFramesSent(),
+      muteOrUnmute: () => conversation.muteOrUnmute(),
     };
     if (sessionConfig.listeningCue) {
       await conversation.renderAcknowledgements();
@@ -1283,9 +1292,10 @@ function clearRecordedRequests(): void {
 
 /**
  * What the proxy recorded, as a test expects it: the route and the body of each request, but for
- * the checks of the robot's posture. While Beni waits for "Hé Beni", the soft white, or the
- * robot's own eyes, follows the posture, which the body reads every half second, as many times as
- * the wait lasts. The read of an LED change is the one that the request of the change follows.
+ * the checks of the robot's posture. While a color, or black, is the newest change that Beni asked
+ * for, which is so in every phase but while the robot speaks, it follows the posture, which the
+ * body reads every half second, as many times as the phase lasts. The read of an LED change is the
+ * one that the request of the change follows.
  */
 function toExpectedRequests(requests: readonly RecordedRequest[]): ExpectedRequest[] {
   const recorded = requests.map(({ route, body }) => ({ route, body }));

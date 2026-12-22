@@ -378,11 +378,12 @@ function isHeard(attempt: SynthesisAttempt): boolean {
 
 /**
  * What Beni asks the robot's body to show on its LEDs in each phase: a soft white while Beni waits
- * for its wake word, which the body lights if the robot sits and leaves to the robot's own eyes if
- * it stands, blue while it listens, whether after its wake word or for a follow-up, amber from the
- * end of the question until Beni speaks, off at idle. While Beni speaks they are released to the
- * robot's own animations; null leaves them as they are, which is what the cue does: it is Beni
- * listening, and the LEDs stay blue through it.
+ * for its wake word, blue while it listens, whether after its wake word or for a follow-up, amber
+ * from the end of the question until Beni speaks, off at idle. The body lights each of them if the
+ * robot sits and leaves the eyes to the robot if it stands, in every phase, so that Beni's voice
+ * tells what the colors tell. While Beni speaks they are released to the robot's own animations;
+ * null leaves them as they are, which is what the cue does: it is Beni listening, and the LEDs stay
+ * blue through it.
  */
 const LEDS_BY_PHASE: Readonly<Record<Phase, LedState | null>> = {
   idle: 'off',

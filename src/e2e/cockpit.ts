@@ -72,8 +72,9 @@ export interface CockpitOptions {
  * Starts nebi-cockpit with the cockpit script, on a free port of 127.0.0.1 and in a new temporary
  * folder. A start that fails stops what it started, removes the folder and throws what the script
  * said. The simulator starts the robot standing, so the harness sits it down, folded, which is how
- * the robot's tests have always seen it: Beni shows its soft white on a robot that sits, and leaves
- * the eyes of a robot that stands to the robot. A test that needs it standing stands it.
+ * the robot's tests have always seen it: Beni shows its colors on a robot that sits, and leaves the
+ * eyes of a robot that stands to the robot, whatever it shows. A test that needs it standing stands
+ * it.
  */
 export async function startCockpit({ simulator = true }: CockpitOptions = {}): Promise<Cockpit> {
   const url = `http://127.0.0.1:${String(await findFreePort())}`;

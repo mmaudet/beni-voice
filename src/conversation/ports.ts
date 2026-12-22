@@ -442,14 +442,18 @@ export type LedState = LedColor | 'released' | 'off';
  */
 export interface RobotBody {
   /**
-   * Lights every LED in one color, which holds off the robot's own LED animations. Asked for the
-   * soft white, a robot that stands keeps its own eyes instead, which the body hands back to it; a
-   * robot whose posture is not known counts as one that sits.
+   * Lights every LED in one color, which holds off the robot's own LED animations. A robot that
+   * stands keeps its own eyes instead, whatever the color, as a color held on them flickers: the
+   * body hands them back to it, and lights the color if the robot sits down while it is the newest
+   * change. A robot whose posture is not known counts as one that sits.
    */
   lightLeds(color: LedColor): Promise<BodyCommandResult>;
   /** Hands the LEDs back to the robot's own animations, such as the one while Beni speaks. */
   releaseLeds(): Promise<BodyCommandResult>;
-  /** Turns every LED off, and keeps them off until the next LED command. */
+  /**
+   * Turns every LED off, and keeps them off until the next LED command. A robot that stands keeps
+   * its own eyes instead, as it does for a color.
+   */
   turnLedsOff(): Promise<BodyCommandResult>;
   /**
    * Has Beni say the text, and resolves once it is said, or cut. The body renders the audio with
@@ -461,8 +465,9 @@ export interface RobotBody {
   /**
    * Readies the body at startup: turns its LEDs off, as Beni is idle, unless the robot is paused or
    * faulted, and checks that the robot can play Beni's voice, which, through nebi-cockpit, starts
-   * the robot's intercom, and so its microphone, for a few seconds. When the body is not ready,
-   * says why, and what the presenter can do about it, in whole sentences.
+   * the robot's intercom, and so its microphone, for a few seconds. As for any LED change, a robot
+   * that stands keeps its own eyes. When the body is not ready, says why, and what the presenter
+   * can do about it, in whole sentences.
    */
   prepare(): Promise<BodyCommandResult>;
   /**
