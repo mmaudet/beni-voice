@@ -159,8 +159,10 @@ export function countIntercomFrames(wav: Uint8Array): number {
 /**
  * Says the frames on nebi-cockpit's intercom as a second client does, such as the cockpit's own
  * page: it starts the intercom, takes the speaker, sends each frame shortly before its time, and
- * lets the speaker go once the last one has played. The simulator plays them on its speaker, and
- * hears them back on its microphone, about 360 ms later and softer, as the robot's echo would be.
+ * lets the speaker go once the last one has played. The simulator plays them on its speaker.
+ * Whether its microphone hears them back, 360 ms later and at 0.6 of their level, depends on how
+ * the cockpit was started: it does, unless the cockpit was started without the echo of its
+ * intercom.
  */
 export async function talkOnTheIntercom(
   cockpitUrl: string,
