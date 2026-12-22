@@ -5669,11 +5669,12 @@ async function wakeBeni(beni: Beni): Promise<void> {
 
 /**
  * Wakes Beni and has the presenter ask a question, which ends in silence, then lets each fake go
- * on as far as it can: the turn is under way, and held wherever the script holds it.
+ * on as far as it can: the turn is under way, and held wherever the script holds it. The question
+ * is a frame of speech unless the test says otherwise.
  */
-async function wakeBeniAndAsk(beni: Beni): Promise<void> {
+async function wakeBeniAndAsk(beni: Beni, speech: readonly AudioFrame[] = [SPEECH]): Promise<void> {
   await wakeBeni(beni);
-  beni.hear(SPEECH, ...END_OF_QUESTION);
+  beni.hear(...speech, ...END_OF_QUESTION);
   await settle();
 }
 
@@ -7108,10 +7109,10 @@ async function passTheMargin(beni: Beni): Promise<void> {
 /**
  * Wakes Beni, has a question answered in the open microphone, and lets the margin go by: Beni
  * listens for a follow-up. The default question names Beni, which its answer says back, so the
- * tests that care give their own.
+ * tests that care give their own. The question is a frame of speech unless the test says otherwise.
  */
-async function openAWindow(beni: Beni): Promise<void> {
-  await wakeBeniAndAsk(beni);
+async function openAWindow(beni: Beni, speech: readonly AudioFrame[] = [SPEECH]): Promise<void> {
+  await wakeBeniAndAsk(beni, speech);
   await settleUntilAnswered(beni, 1);
   await passTheMargin(beni);
 }
@@ -8591,10 +8592,18 @@ describe('the listening cue: rendered at startup', () => {
 });
 
 /**
- * The frames of silence after which Beni says its cue: 0.6 s, which is 18.75 frames of 32 ms, so
- * 19 whole ones, as every limit is rounded up to whole frames.
+ * The frames after the wake-up at the end of which Beni says its cue, when the voice detector has
+ * heard no speech in the last 6 of them: 0.6 s, which is 18.75 frames of 32 ms, so 19 whole ones,
+ * as every limit is rounded up to whole frames. The verdicts on the first 13 are ignored.
  */
 const FRAMES_BEFORE_THE_CUE = 19;
+
+/**
+ * The frames after the wake-up whose verdicts do not count in the 0.6 s that decide on the cue: the
+ * first 0.4 s, which are 12.5 frames of 32 ms, so 13 whole ones. The end of "Hé Beni" may still
+ * sound in them. The 6 frames that are left, 0.2 s, are the ones that count.
+ */
+const FRAMES_THAT_DO_NOT_COUNT = 13;
 
 /** How long after the end of the cue the question's recording begins. */
 const CUE_MARGIN_MS = 500;
@@ -8609,6 +8618,28 @@ async function beginTheCue(beni: Beni): Promise<void> {
   beni.hear(...silence(FRAMES_BEFORE_THE_CUE));
   await settle();
 }
+
+/**
+ * As many frames of speech as asked, each with a sample value of its own, from 101 on, so that
+ * what a question holds tells which frames it kept.
+ */
+function speechFrames(count: number): AudioFrame[] {
+  return Array.from({ length: count }, (_, index) => makeFrame(101 + index));
+}
+
+/** The first sample of the given number of frames of speechFrames, as a question's WAV reads back. */
+function speechFrameSamples(count: number): number[] {
+  return speechFrames(count).map((frame) => frame[0] ?? Number.NaN);
+}
+
+/**
+ * A question said in one breath with "Hé Beni": speech that goes on past the 13 frames that do not
+ * count, so that the first frame after them hears it.
+ */
+const ONE_BREATH = Array.from({ length: FRAMES_THAT_DO_NOT_COUNT + 1 }, () => SPEECH);
+
+/** The first sample of each frame of ONE_BREATH, as a question's WAV reads back. */
+const ONE_BREATH_SAMPLES = ONE_BREATH.map((frame) => frame[0] ?? Number.NaN);
 
 describe('the listening cue: after "Hé Beni"', () => {
   it("is said on the Mac's speaker once 0.6 s of silence follows the phrase, from the audio rendered at startup", async () => {
@@ -8771,30 +8802,136 @@ describe('the listening cue: after "Hé Beni"', () => {
     expect(beni.transcribed).toEqual([]);
     expect(beni.microphone).toEqual(['start']);
   });
+});
 
-  it.each([0, FRAMES_BEFORE_THE_CUE - 1])(
-    'says nothing when speech comes after %d frames of silence, within 0.6 s: the question keeps those frames',
-    async (silentFrames) => {
-      const beni = setUp({
-        wakeWord: {},
-        listeningCue: true,
-        questions: ['Quelle heure est-il ?'],
-      });
+/** Where Beni says its cue: on the Mac's speaker, or through the robot's body. */
+const OUTPUTS = ['mac', 'robot'] as const;
+
+/**
+ * A Beni with the wake word and, unless the script says otherwise, the cue, which speaks on the
+ * output, and listens through the robot's microphone when that is the robot, as it does by default.
+ */
+function setUpOnTheOutput(output: (typeof OUTPUTS)[number], script: Script = {}): Beni {
+  return setUp({
+    output,
+    listensThroughTheRobot: output === 'robot',
+    wakeWord: {},
+    listeningCue: true,
+    ...script,
+  });
+}
+
+describe('the listening cue: the end of "Hé Beni", which the first 0.4 s after the wake-up leave out', () => {
+  /** What the voice detector hears in the first frames after the wake-up, and nowhere else. */
+  const ONLY_IN_THE_FIRST_FRAMES = [
+    { silent: 0, speech: 1, what: 'a frame of speech, 32 ms' },
+    { silent: 0, speech: 4, what: '4 frames, 128 ms, as much as the session of 2026-12-21 heard' },
+    { silent: 0, speech: 12, what: '12 frames, 384 ms, as much as the cues skipped on 2026-12-20' },
+    { silent: 0, speech: 13, what: '13 frames, 416 ms, every frame that does not count' },
+    { silent: 12, speech: 1, what: 'a frame, the last that does not count, after 12 of silence' },
+  ] as const;
+
+  it.each(
+    OUTPUTS.flatMap((output) => ONLY_IN_THE_FIRST_FRAMES.map((heard) => ({ output, ...heard }))),
+  )(
+    'on the $output, has Beni say the cue 0.6 s after the wake-up when speech is only $what',
+    async ({ output, silent, speech }) => {
+      const beni = setUpOnTheOutput(output);
       await beni.conversation.renderAcknowledgements();
       await wakeBeni(beni);
 
-      beni.hear(...silence(silentFrames), SPEECH, ...END_OF_QUESTION);
+      // The frames up to the 18th, and nothing yet: the wait for speech is 19 frames long.
+      beni.hear(...silence(silent), ...speechFrames(speech), ...silence(18 - silent - speech));
+      await settle();
+      const justBeforeTheCue = { played: [...beni.played], phase: phasesOf(beni).at(-1) };
+      beni.hear(SILENCE);
+      await settle();
+
+      expect(justBeforeTheCue).toEqual({ played: [], phase: 'listening' });
+      expect(beni.played).toEqual([LISTENING_CUES.fr]);
+      expect(phasesOf(beni).at(-1)).toBe('cueing');
+      expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+        { outcome: 'said' },
+      ]);
+      expect(problemsOf(beni)).toEqual([]);
+    },
+  );
+
+  it.each(OUTPUTS)(
+    'on the %s, says no cue when speech goes on past them: the first frame after them tells that the cue was skipped, and the question keeps every frame since the wake-up',
+    async (output) => {
+      const beni = setUpOnTheOutput(output, { questions: ['Quelle heure est-il ?'] });
+      await beni.conversation.renderAcknowledgements();
+      await wakeBeni(beni);
+
+      beni.hear(...speechFrames(13));
+      await settle();
+      const whileTheFramesDoNotCount = logsOf(beni, 'listening_cue');
+      beni.hear(makeFrame(114), ...END_OF_QUESTION);
       await settle();
       await beni.conversation.waitUntilTheTurnEnds();
 
+      expect(whileTheFramesDoNotCount).toEqual([]);
       expect(beni.played).toEqual(['Quelle heure est-il ?']);
       expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
-        [...silence(silentFrames).map(() => 0), 1000, ...END_OF_QUESTION_SAMPLES],
+        [...speechFrameSamples(14), ...END_OF_QUESTION_SAMPLES],
       ]);
       expect(logsOf(beni, 'listening_cue')).toEqual([
         { level: 'info', event: 'listening_cue', fields: { outcome: 'skipped' } },
       ]);
       expect(beni.clock.callsToCome).toBe(0);
+    },
+  );
+
+  it.each(
+    OUTPUTS.flatMap((output) => [
+      { output, silent: 13, which: 'the first frame after the 0.4 s, 416 ms after the wake-up' },
+      { output, silent: 18, which: 'the last frame of the 0.6 s, 608 ms after it' },
+    ]),
+  )(
+    'on the $output, says no cue when a frame of speech comes in the 0.2 s that count, $which: the shortest speech that skips it',
+    async ({ output, silent }) => {
+      const beni = setUpOnTheOutput(output, { questions: ['Quelle heure est-il ?'] });
+      await beni.conversation.renderAcknowledgements();
+      await wakeBeni(beni);
+
+      beni.hear(...silence(silent));
+      await settle();
+      const beforeTheFrame = { played: [...beni.played], cues: logsOf(beni, 'listening_cue') };
+      beni.hear(SPEECH, ...END_OF_QUESTION);
+      await settle();
+      await beni.conversation.waitUntilTheTurnEnds();
+
+      expect(beforeTheFrame).toEqual({ played: [], cues: [] });
+      expect(beni.played).toEqual(['Quelle heure est-il ?']);
+      expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+        [...silence(silent).map(() => 0), 1000, ...END_OF_QUESTION_SAMPLES],
+      ]);
+      expect(logsOf(beni, 'listening_cue')).toEqual([
+        { level: 'info', event: 'listening_cue', fields: { outcome: 'skipped' } },
+      ]);
+      expect(beni.clock.callsToCome).toBe(0);
+    },
+  );
+
+  it.each(OUTPUTS)(
+    'on the %s, says no cue when the question begins in the 0.2 s that count after the end of the phrase has sounded and gone quiet: the end of the phrase is in the question',
+    async (output) => {
+      const beni = setUpOnTheOutput(output, { questions: ['Quelle heure est-il ?'] });
+      await beni.conversation.renderAcknowledgements();
+      await wakeBeni(beni);
+
+      beni.hear(...speechFrames(4), ...silence(10), makeFrame(1000), ...END_OF_QUESTION);
+      await settle();
+      await beni.conversation.waitUntilTheTurnEnds();
+
+      expect(beni.played).toEqual(['Quelle heure est-il ?']);
+      expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+        [...speechFrameSamples(4), ...silence(10).map(() => 0), 1000, ...END_OF_QUESTION_SAMPLES],
+      ]);
+      expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+        { outcome: 'skipped' },
+      ]);
     },
   );
 });
@@ -8897,7 +9034,7 @@ describe('the listening cue: after "Hé Beni" stopped an answer', () => {
       playbacks: [{ gate: playing.promise }],
     });
     await beni.conversation.renderAcknowledgements();
-    await wakeBeniAndAsk(beni);
+    await wakeBeniAndAsk(beni, ONE_BREATH);
 
     beni.hear(PHRASE_END);
     await settle();
@@ -8936,7 +9073,7 @@ describe('the listening cue: after "Hé Beni" stopped an answer', () => {
       playbacks: [{ gate: playing.promise }],
     });
     await beni.conversation.renderAcknowledgements();
-    await wakeBeniAndAsk(beni);
+    await wakeBeniAndAsk(beni, ONE_BREATH);
 
     // The phrase and 0.6 s of silence come as one, before the turn that the phrase stopped has ended.
     beni.hear(PHRASE_END, ...silence(FRAMES_BEFORE_THE_CUE));
@@ -8958,15 +9095,71 @@ describe('the listening cue: after "Hé Beni" stopped an answer', () => {
       playbacks: [{ gate: playing.promise }],
     });
     await beni.conversation.renderAcknowledgements();
-    await wakeBeniAndAsk(beni);
+    await wakeBeniAndAsk(beni, ONE_BREATH);
 
-    beni.hear(makeFrame(11), PHRASE, PHRASE_END, makeFrame(51), ...END_OF_QUESTION);
+    beni.hear(makeFrame(11), PHRASE, PHRASE_END, ...speechFrames(14), ...END_OF_QUESTION);
     await settle();
     await beni.conversation.waitUntilTheTurnEnds();
 
     expect(beni.played).toEqual(['Raconte-moi une histoire.', 'Et ensuite ?']);
     expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav)).at(-1)).toEqual([
-      51,
+      ...speechFrameSamples(14),
+      ...END_OF_QUESTION_SAMPLES,
+    ]);
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+      { outcome: 'skipped' },
+    ]);
+  });
+
+  it('has Beni say the cue 0.6 s after the phrase when speech is only in the first 0.4 s, those that came while the turn ended included', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Raconte-moi une histoire.'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni, ONE_BREATH);
+
+    // The phrase, 4 frames of its end and the silence up to the 18th frame come as one, before the
+    // turn that the phrase stopped has ended.
+    beni.hear(PHRASE_END, ...speechFrames(4), ...silence(14));
+    await settle();
+    const justBeforeTheCue = [...beni.played];
+    beni.hear(SILENCE);
+    await settle();
+
+    expect(justBeforeTheCue).toEqual(['Raconte-moi une histoire.']);
+    expect(beni.played).toEqual(['Raconte-moi une histoire.', LISTENING_CUES.fr]);
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+      { outcome: 'said' },
+    ]);
+    expect(logsOf(beni, 'turn_stopped')).toEqual([turnStoppedDuring('speaking')]);
+  });
+
+  it('is not said when speech goes on past the first 0.4 s, whether it came while the turn ended or after: the question keeps every frame since the phrase', async () => {
+    const playing = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      questions: ['Raconte-moi une histoire.', 'Et ensuite ?'],
+      playbacks: [{ gate: playing.promise }],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni, ONE_BREATH);
+
+    beni.hear(PHRASE_END, ...speechFrames(5));
+    await settle();
+    beni.hear(...speechFrames(14).slice(5), ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Raconte-moi une histoire.', 'Et ensuite ?']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav)).at(-1)).toEqual([
+      ...speechFrameSamples(14),
       ...END_OF_QUESTION_SAMPLES,
     ]);
     expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
@@ -8985,7 +9178,7 @@ describe('the listening cue: after "Hé Beni" stopped an answer', () => {
       robot: { hearsTheWakePhraseWhileSaying: 'Il était une fois un robot.' },
     });
     await beni.conversation.renderAcknowledgements();
-    await wakeBeniAndAsk(beni);
+    await wakeBeniAndAsk(beni, ONE_BREATH);
     await beni.conversation.waitUntilTheTurnEnds();
     await settle();
 
@@ -9026,10 +9219,27 @@ describe('the listening cue: where there is none', () => {
     expect(logsOf(beni, 'listening_cue')).toEqual([]);
   });
 
+  it('counts the verdicts on the first 0.4 s of the question that Enter begins while Beni waits: no phrase is there to be taken for speech', async () => {
+    const beni = setUp({ wakeWord: {}, listeningCue: true, questions: ['Quelle heure est-il ?'] });
+    await beni.conversation.renderAcknowledgements();
+    await beni.conversation.start();
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Quelle heure est-il ?']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [1000, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(logsOf(beni, 'listening_cue')).toEqual([]);
+  });
+
   it('is not said when Enter begins the question in the margin that follows an answer', async () => {
     const beni = setUp({ wakeWord: {}, listeningCue: true, followUps: true });
     await beni.conversation.renderAcknowledgements();
-    await wakeBeniAndAsk(beni);
+    await wakeBeniAndAsk(beni, ONE_BREATH);
     await settleUntilAnswered(beni, 1);
     const saidSoFar = [...beni.played];
 
@@ -9044,10 +9254,36 @@ describe('the listening cue: where there is none', () => {
     ]);
   });
 
+  it('counts the verdicts on the first 0.4 s of the question that Enter begins in the margin that follows an answer', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      followUps: true,
+      questions: ['Quelle heure est-il ?', 'Et demain ?'],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeniAndAsk(beni, ONE_BREATH);
+    await settleUntilAnswered(beni, 1);
+
+    await beni.conversation.pushToTalk();
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await settleUntilAnswered(beni, 2);
+
+    expect(beni.played).toEqual(['Quelle heure est-il ?', 'Et demain ?']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav)).at(-1)).toEqual([
+      1000,
+      ...END_OF_QUESTION_SAMPLES,
+    ]);
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+    ]);
+  });
+
   it('is not said in the window of a follow-up, where nobody has spoken, nor when Enter begins the question there', async () => {
     const beni = setUp({ wakeWord: {}, listeningCue: true, followUps: true });
     await beni.conversation.renderAcknowledgements();
-    await openAWindow(beni);
+    await openAWindow(beni, ONE_BREATH);
     const saidSoFar = [...beni.played];
 
     beni.hear(...LONG_SILENCE);
@@ -9060,6 +9296,30 @@ describe('the listening cue: where there is none', () => {
     expect(inTheWindow).toEqual({ played: saidSoFar, phase: 'following-up' });
     expect(beni.played).toEqual(saidSoFar);
     expect(phasesOf(beni).at(-1)).toBe('listening');
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'skipped' },
+    ]);
+  });
+
+  it('turns the window of a follow-up into a question at its first frame of speech, as it did: the verdicts on its first 0.4 s count', async () => {
+    const beni = setUp({
+      wakeWord: {},
+      listeningCue: true,
+      followUps: true,
+      questions: ['Quelle heure est-il ?', 'Et demain ?'],
+    });
+    await beni.conversation.renderAcknowledgements();
+    await openAWindow(beni, ONE_BREATH);
+
+    await askAFollowUp(beni, 2);
+
+    expect(beni.played).toEqual(['Quelle heure est-il ?', 'Et demain ?']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [...ONE_BREATH_SAMPLES, ...END_OF_QUESTION_SAMPLES],
+      [1000, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(windowEndsOf(beni)).toEqual([{ how: 'question', windowMs: 0 }]);
+    // The follow-up has no phrase before it, and the wake-up's cue was skipped, as it was said.
     expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
       { outcome: 'skipped' },
     ]);
@@ -9081,6 +9341,29 @@ describe('the listening cue: where there is none', () => {
     expect(beni.played).toEqual([]);
     expect(logsOf(beni, 'listening_cue')).toEqual([]);
   });
+
+  it.each(OUTPUTS)(
+    'on the %s, begins the question at once with the setting off: a frame of speech in the first 0.4 s after the wake-up counts, and the silence after it ends the question',
+    async (output) => {
+      const beni = setUpOnTheOutput(output, {
+        listeningCue: false,
+        questions: ['Quelle heure est-il ?'],
+      });
+      await beni.conversation.renderAcknowledgements();
+      await wakeBeni(beni);
+
+      beni.hear(SPEECH, ...END_OF_QUESTION);
+      await settle();
+      await beni.conversation.waitUntilTheTurnEnds();
+
+      expect(beni.played).toEqual(['Quelle heure est-il ?']);
+      expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+        [1000, ...END_OF_QUESTION_SAMPLES],
+      ]);
+      expect(logsOf(beni, 'listening_cue')).toEqual([]);
+      expect(beni.clock.callsToCome).toBe(0);
+    },
+  );
 
   it('is not rendered without a wake word detector, as the phrase wakes nobody then', async () => {
     const beni = setUp({ listeningCue: true });
@@ -9132,6 +9415,24 @@ describe('the listening cue: when no voice could render it at startup', () => {
       { level: 'info', event: 'listening_cue', fields: { outcome: 'unavailable' } },
     ]);
     expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('counts the verdicts on the first 0.4 s after the wake-up, as no cue waits for them: a frame of speech begins the question', async () => {
+    const beni = setUp({ ...CANNOT_RENDER_THE_CUE, questions: ['Quelle heure est-il ?'] });
+    await beni.conversation.renderAcknowledgements();
+    await wakeBeni(beni);
+
+    beni.hear(SPEECH, ...END_OF_QUESTION);
+    await settle();
+    await beni.conversation.waitUntilTheTurnEnds();
+
+    expect(beni.played).toEqual(['Quelle heure est-il ?']);
+    expect(beni.transcribed.map(({ wav }) => framesOfTheWav(wav))).toEqual([
+      [1000, ...END_OF_QUESTION_SAMPLES],
+    ]);
+    expect(logsOf(beni, 'listening_cue').map(({ fields }) => fields)).toEqual([
+      { outcome: 'unavailable' },
+    ]);
   });
 
   it('is unavailable after an interruption by "Hé Beni" as well', async () => {

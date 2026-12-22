@@ -35,9 +35,18 @@ export interface QuestionListeningOptions {
   /** Where a failure of the frames' judging is logged, as no caller waits for it. */
   readonly logger: Logger;
   /**
+   * How long from the question's first frame the voice detector's verdicts do not count. The
+   * detector hears those frames all the same, so that it goes on from them, and they count in the
+   * time that Beni waits for speech and in the question's limit, but none of them is speech, nor
+   * silence, for the question: speech that goes on past them counts from the first frame after
+   * them. A whole number of frames covers the time, as it does for every limit. None by default.
+   */
+  readonly ignoredMs?: number;
+  /**
    * Told once, and never while a frame is being handed in, when the detector first hears speech in
-   * the question's frames, before the question ends from that same frame, if it does. It is not
-   * told when the detector cannot tell, or when nobody speaks.
+   * a frame that counts, which is none of the frames that `ignoredMs` leaves out, before the
+   * question ends from that same frame, if it does. It is not told when the detector cannot tell,
+   * or when nobody speaks in the frames that count.
    */
   readonly onSpeech?: () => void;
   /** Told once, never while a frame is being handed in, that the question has ended on its own. */
@@ -67,6 +76,8 @@ export class QuestionListening {
   readonly #silenceFrames: number;
   readonly #noSpeechFrames: number;
   readonly #limitFrames: number;
+  /** How many of the first frames the detector's verdicts do not count for. */
+  readonly #ignoredFrames: number;
   /** The frames in turn, each given to the detector once the verdict on the one before is in. */
   #queue: Promise<void> = Promise.resolve();
   #over = false;
@@ -87,6 +98,7 @@ export class QuestionListening {
     this.#silenceFrames = computeFrameCount(options.settings.silenceMs);
     this.#noSpeechFrames = computeFrameCount(options.settings.noSpeechMs);
     this.#limitFrames = computeFrameCount(options.settings.limitMs);
+    this.#ignoredFrames = computeFrameCount(options.ignoredMs ?? 0);
     this.#cancelBackstop = options.clock.after(options.settings.limitMs + BACKSTOP_GRACE_MS, () => {
       this.#cutAtTheBackstop();
     });
@@ -119,13 +131,16 @@ export class QuestionListening {
       return;
     }
     this.#heardFrames += 1;
+    const isIgnored = this.#heardFrames <= this.#ignoredFrames;
     if (!this.#cannotTell) {
       const reading = await this.#detect(frame);
       if (this.#isOver()) {
         return;
       }
       if (reading.ok) {
-        this.#count(reading.activity);
+        if (!isIgnored) {
+          this.#count(reading.activity);
+        }
       } else {
         this.#cannotTell = true;
         this.#onFailure(reading.error);
