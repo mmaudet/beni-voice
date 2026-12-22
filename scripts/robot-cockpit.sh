@@ -21,7 +21,8 @@
 #                       --no-intercom-echo, so that it does not. The real robot's microphone gave back
 #                       nothing of a short phrase in 11 tries of 12 (mmaudet/nebi#94). "off" holds for a
 #                       simulator that is connected from the cockpit's page later too, as with
-#                       BENI_COCKPIT_SIM=off
+#                       BENI_COCKPIT_SIM=off. start refuses any other value, even where nebi-cockpit
+#                       runs already, which keeps the echo that it started with
 # BENI_COCKPIT_RUN_DIR  its working directory, where it keeps its log and this script's pid file
 #                       (default: .robot-cockpit)
 set -euo pipefail
@@ -100,6 +101,13 @@ die_with_log() {
 }
 
 start() {
+  # Strict, unlike BENI_COCKPIT_SIM: a value that this script took for "on" would start a cockpit that
+  # echoes, and a test that asked for none would hear its own tone back. It comes before anything
+  # that returns, so that a typo never passes silently, whatever runs on the port already.
+  case "$INTERCOM_ECHO" in
+    on | off) ;;
+    *) die "BENI_COCKPIT_INTERCOM_ECHO must be on or off, not $INTERCOM_ECHO" ;;
+  esac
   local pid
   if pid="$(find_cockpit_pid)"; then
     log "nebi-cockpit already runs on $BASE (pid $pid)"
@@ -108,12 +116,6 @@ start() {
   if is_port_taken; then
     die "something that this script did not start already listens on $BASE: stop it, or choose another robot.cockpitUrl"
   fi
-  # Strict, unlike BENI_COCKPIT_SIM: a value that this script took for "on" would start a cockpit that
-  # echoes, and a test that asked for none would hear its own tone back.
-  case "$INTERCOM_ECHO" in
-    on | off) ;;
-    *) die "BENI_COCKPIT_INTERCOM_ECHO must be on or off, not $INTERCOM_ECHO" ;;
-  esac
   if [ -z "${NEBI_COCKPIT_BIN:-}" ]; then
     require uv
     # Quick when the robot/ project is installed already; it pins nebi's versions.

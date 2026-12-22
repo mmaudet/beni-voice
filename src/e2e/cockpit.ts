@@ -35,6 +35,11 @@ const POSTURE_REACHED_MS = 10_000;
 export interface Cockpit {
   /** Where it listens, which is where beni-voice drives it, unless a test has a proxy in front. */
   readonly url: string;
+  /**
+   * The folder where the script keeps its log and its pid file, by which a new start of the script
+   * finds that this cockpit runs.
+   */
+  readonly runDir: string;
   /** What it has logged so far. */
   readLog(): string;
   /** What the simulated robot's eyes show. */
@@ -90,22 +95,28 @@ export async function startCockpit({
 }: CockpitOptions = {}): Promise<Cockpit> {
   const url = `http://127.0.0.1:${String(await findFreePort())}`;
   const runDir = makeTestTempDir();
-  const settings: CockpitSettings = { url, runDir, simulator, intercomEcho };
+  const settings: CockpitSettings = {
+    url,
+    runDir,
+    simulator,
+    intercomEcho: intercomEcho ? 'on' : 'off',
+  };
   const stop = (): void => {
     try {
-      runCockpitScript('stop', settings);
+      runCockpitScriptOrThrow('stop', settings);
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }
   };
   try {
-    runCockpitScript('start', settings);
+    runCockpitScriptOrThrow('start', settings);
   } catch (error: unknown) {
     stop();
     throw error;
   }
   const cockpit: Cockpit = {
     url,
+    runDir,
     readLog: () => readFileSync(join(runDir, LOG_NAME), 'utf8'),
     fetchEyes: async () => {
       const eyes = await fetchJson(`${url}/api/eyes`);
@@ -210,20 +221,29 @@ export async function talkOnTheIntercom(
   }
 }
 
-/** Where the cockpit script runs nebi-cockpit, whether with its simulator, and with its echo. */
-interface CockpitSettings {
+/**
+ * Where the cockpit script runs nebi-cockpit, whether with its simulator, and with which value of
+ * its echo setting: on or off, or, for a test of what the script refuses, another.
+ */
+export interface CockpitSettings {
   readonly url: string;
   readonly runDir: string;
   readonly simulator: boolean;
-  readonly intercomEcho: boolean;
+  readonly intercomEcho: string;
+}
+
+/** How a run of the cockpit script ended, and what it said on its standard output and error. */
+export interface ScriptRun {
+  readonly status: number | null;
+  readonly output: string;
 }
 
 /**
- * Runs the cockpit script with these settings; a failure throws, failing the test. Each setting is
- * always given to the script, and wins over what the shell of the run holds for it, so that a test
- * that does not ask for one gets its default.
+ * Runs the cockpit script with these settings, and tells how it ended and what it said. Each
+ * setting is always given to the script, and wins over what the shell of the run holds for it, so
+ * that a test that does not ask for one gets its default.
  */
-function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): void {
+export function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): ScriptRun {
   const run = spawnSync(join(ROOT, 'scripts/robot-cockpit.sh'), [command], {
     cwd: ROOT,
     env: {
@@ -231,12 +251,18 @@ function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings):
       BENI_COCKPIT_URL: settings.url,
       BENI_COCKPIT_RUN_DIR: settings.runDir,
       BENI_COCKPIT_SIM: settings.simulator ? 'on' : 'off',
-      BENI_COCKPIT_INTERCOM_ECHO: settings.intercomEcho ? 'on' : 'off',
+      BENI_COCKPIT_INTERCOM_ECHO: settings.intercomEcho,
     },
     encoding: 'utf8',
   });
+  return { status: run.status, output: `${run.stdout}${run.stderr}` };
+}
+
+/** Runs the cockpit script like runCockpitScript does; a failure throws, failing the test. */
+function runCockpitScriptOrThrow(command: 'start' | 'stop', settings: CockpitSettings): void {
+  const run = runCockpitScript(command, settings);
   if (run.status !== 0) {
-    throw new Error(`scripts/robot-cockpit.sh ${command} failed:\n${run.stdout}${run.stderr}`);
+    throw new Error(`scripts/robot-cockpit.sh ${command} failed:\n${run.output}`);
   }
 }
 

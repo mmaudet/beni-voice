@@ -1,3 +1,4 @@
+import { readdirSync, rmSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,8 +18,14 @@ import type { Config } from '../config.ts';
 import type { LogFields, RobotBody, Synthesis } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { isRecord } from '../json.ts';
-import { type Cockpit, countIntercomFrames, startCockpit, talkOnTheIntercom } from './cockpit.ts';
-import { fetchTestConfig, findFreePort, THREE_SENTENCES } from './support.ts';
+import {
+  type Cockpit,
+  countIntercomFrames,
+  runCockpitScript,
+  startCockpit,
+  talkOnTheIntercom,
+} from './cockpit.ts';
+import { fetchTestConfig, findFreePort, makeTestTempDir, THREE_SENTENCES } from './support.ts';
 
 // End-to-end tests of the robot body that drives nebi-cockpit, against the real nebi-cockpit that
 // scripts/robot-cockpit.sh starts from the robot/ uv project, in simulator mode: no real robot is
@@ -103,6 +110,43 @@ describe('the cockpit script', () => {
       expect(await countLoudFramesAfterATone(withoutSimulator.url)).toBe(0);
     } finally {
       withoutSimulator.stop();
+    }
+  });
+
+  // A typo must not pass for "on", which would start a cockpit that plays a test's tone back to it.
+  // The script refuses it before it looks at what runs where it is asked to start: nothing, something
+  // that is not its cockpit, or its own cockpit, which goes on.
+  it('refuses a value of the echo that is neither on nor off, and starts nothing', async () => {
+    const freeUrl = `http://127.0.0.1:${String(await findFreePort())}`;
+    const nothingRuns = { url: freeUrl, runDir: makeTestTempDir() };
+    const somethingElseListens = { url: cockpit.url, runDir: makeTestTempDir() };
+    const itsCockpitRuns = { url: cockpit.url, runDir: cockpit.runDir };
+    try {
+      for (const [where, place] of Object.entries({
+        nothingRuns,
+        somethingElseListens,
+        itsCockpitRuns,
+      })) {
+        const run = runCockpitScript('start', {
+          ...place,
+          simulator: true,
+          intercomEcho: 'banana',
+        });
+
+        expect(run.status, where).toBe(1);
+        expect(run.output, where).toContain(
+          'BENI_COCKPIT_INTERCOM_ECHO must be on or off, not banana',
+        );
+      }
+      expect(readdirSync(nothingRuns.runDir)).toEqual([]);
+      expect(readdirSync(somethingElseListens.runDir)).toEqual([]);
+      await expect(fetch(`${nothingRuns.url}/api/status`)).rejects.toThrow();
+      expect((await fetch(`${cockpit.url}/api/status`)).ok).toBe(true);
+    } finally {
+      // A script that took the typo for a value would have started a cockpit where nothing ran.
+      runCockpitScript('stop', { ...nothingRuns, simulator: true, intercomEcho: 'on' });
+      rmSync(nothingRuns.runDir, { recursive: true, force: true });
+      rmSync(somethingElseListens.runDir, { recursive: true, force: true });
     }
   });
 });
