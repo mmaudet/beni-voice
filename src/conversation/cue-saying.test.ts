@@ -2,22 +2,29 @@ import { describe, expect, it } from 'vitest';
 
 import { FakeClock } from '../adapters/fake-clock.ts';
 import {
+  type CueEnd,
   CueSaying,
+  hasEchoOfTheCue,
+  LISTENING_CUE_DELAY_FRAMES,
   LISTENING_CUE_DELAY_MS,
+  LISTENING_CUE_ECHO_WAIT_MS,
   LISTENING_CUE_IGNORED_MS,
-  LISTENING_CUE_MARGIN_MS,
+  LISTENING_CUE_WINDOW_MS,
   logListeningCue,
   makeRobotCuePlayback,
 } from './cue-saying.ts';
 import type { LogFields } from './ports.ts';
 import { computeFrameCount } from './question-listening.ts';
 
-/** A cue that a test drives: its saying ends, fails or is cut as the test says, on a clock of its own. */
-function setUp(): {
+/**
+ * A cue that a test drives: its saying ends, fails or is cut as the test says, on a clock of its
+ * own, with a microphone that has an echo of it or has none.
+ */
+function setUp(hasAnEcho: boolean): {
   readonly cue: CueSaying;
   readonly clock: FakeClock;
-  /** How many times the cue told that it is over. */
-  readonly over: () => number;
+  /** How the cue told that it is over, each time it did. */
+  readonly ends: readonly CueEnd[];
   /** Ends, or fails, the saying of the cue. */
   readonly saying: PromiseWithResolvers<undefined>;
   /** The signal that the saying was given, which a cut aborts. */
@@ -25,7 +32,7 @@ function setUp(): {
 } {
   const clock = new FakeClock();
   const saying = Promise.withResolvers<undefined>();
-  let over = 0;
+  const ends: CueEnd[] = [];
   let signal: AbortSignal | null = null;
   const cue = new CueSaying({
     clock,
@@ -33,14 +40,15 @@ function setUp(): {
       signal = cut;
       return saying.promise;
     },
-    onOver: () => {
-      over += 1;
+    hasAnEcho: hasAnEcho,
+    onOver: (how) => {
+      ends.push(how);
     },
   });
   return {
     cue,
     clock,
-    over: () => over,
+    ends,
     saying,
     cutSignal: () => {
       if (signal === null) {
@@ -51,10 +59,11 @@ function setUp(): {
   };
 }
 
-describe('the delay and the margin of the listening cue', () => {
-  it('are 0.6 s that the voice detector hears the phrase go on, and 0.5 s after the cue', () => {
+describe('the delay of the listening cue, the wait for its echo and the window that follows it', () => {
+  it('are 0.6 s that the voice detector hears the phrase go on, 100 ms after the cue, and 5 s', () => {
     expect(LISTENING_CUE_DELAY_MS).toBe(600);
-    expect(LISTENING_CUE_MARGIN_MS).toBe(500);
+    expect(LISTENING_CUE_ECHO_WAIT_MS).toBe(100);
+    expect(LISTENING_CUE_WINDOW_MS).toBe(5000);
   });
 });
 
@@ -67,6 +76,8 @@ describe('the first of the 0.6 s after the wake-up, whose verdicts the listening
   it('is 13 whole frames of 32 ms, and the 0.6 s are 19, as the conversation counts them', () => {
     expect(computeFrameCount(LISTENING_CUE_IGNORED_MS)).toBe(13);
     expect(computeFrameCount(LISTENING_CUE_DELAY_MS)).toBe(19);
+    expect(LISTENING_CUE_DELAY_FRAMES).toBe(computeFrameCount(LISTENING_CUE_DELAY_MS));
+    expect(LISTENING_CUE_DELAY_FRAMES).toBe(19);
   });
 
   it('covers the end of the phrase that the measuring command counts in the same frames: the 128 ms of the session and the 380 ms of the skipped cues', () => {
@@ -76,134 +87,187 @@ describe('the first of the 0.6 s after the wake-up, whose verdicts the listening
   });
 });
 
-describe('the saying of the listening cue', () => {
-  it('is over once it has been said and its margin of 0.5 s has gone by', async () => {
-    const { cue, clock, over, saying } = setUp();
+describe("whether the microphone hears Beni's listening cue", () => {
+  it.each([
+    {
+      listensThroughTheRobot: true,
+      hasAnEcho: false,
+      which: "the robot's microphone, when the robot says it: the robot removes the cue from it",
+    },
+    {
+      listensThroughTheRobot: false,
+      hasAnEcho: true,
+      which: "the Mac's microphone, whether the Mac or the robot says it",
+    },
+  ])('is $hasAnEcho for $which', ({ listensThroughTheRobot, hasAnEcho }) => {
+    expect(hasEchoOfTheCue({ listensThroughTheRobot })).toBe(hasAnEcho);
+  });
+});
+
+describe("the saying of the listening cue, for a microphone that hears it, as the Mac's does", () => {
+  it('is over 100 ms after it has been said', async () => {
+    const { cue, clock, ends, saying } = setUp(true);
 
     const begun = cue.begin();
     saying.resolve(undefined);
     await begun;
-    await clock.advance(LISTENING_CUE_MARGIN_MS - 1);
-    const justBeforeTheEnd = over();
+    await clock.advance(LISTENING_CUE_ECHO_WAIT_MS - 1);
+    const justBeforeTheEnd = [...ends];
     await clock.advance(1);
 
-    expect(justBeforeTheEnd).toBe(0);
-    expect(over()).toBe(1);
+    expect(justBeforeTheEnd).toEqual([]);
+    expect(ends).toEqual(['said']);
     expect(clock.callsToCome).toBe(0);
   });
 
-  it('counts the margin from the end of the saying, not from its start', async () => {
-    const { cue, clock, over, saying } = setUp();
+  it('counts the 100 ms from the end of the saying, not from its start', async () => {
+    const { cue, clock, ends, saying } = setUp(true);
 
     const begun = cue.begin();
-    await clock.advance(3 * LISTENING_CUE_MARGIN_MS);
-    const whileItIsSaid = over();
+    await clock.advance(3 * LISTENING_CUE_ECHO_WAIT_MS);
+    const whileItIsSaid = [...ends];
     saying.resolve(undefined);
     await begun;
-    await clock.advance(LISTENING_CUE_MARGIN_MS - 1);
-    const justBeforeTheEnd = over();
+    await clock.advance(LISTENING_CUE_ECHO_WAIT_MS - 1);
+    const justBeforeTheEnd = [...ends];
     await clock.advance(1);
 
-    expect([whileItIsSaid, justBeforeTheEnd]).toEqual([0, 0]);
-    expect(over()).toBe(1);
+    expect([whileItIsSaid, justBeforeTheEnd]).toEqual([[], []]);
+    expect(ends).toEqual(['said']);
   });
 
-  it('is cut as it is said: the saying is told to stop, and the cue is over at once', async () => {
-    const { cue, clock, over, saying, cutSignal } = setUp();
-    const begun = cue.begin();
-    const beforeTheCut = cutSignal().aborted;
-
-    cue.cut();
-    saying.resolve(undefined);
-    await begun;
-    await clock.advance(10 * LISTENING_CUE_MARGIN_MS);
-
-    expect(beforeTheCut).toBe(false);
-    expect(cutSignal().aborted).toBe(true);
-    expect(over()).toBe(1);
-    expect(clock.callsToCome).toBe(0);
-  });
-
-  it('is cut in its margin: the margin is called off, and the cue is over at once', async () => {
-    const { cue, clock, over, saying } = setUp();
+  it('is cut in the 100 ms: the wait is called off, and the cue is over at once, as cut', async () => {
+    const { cue, clock, ends, saying } = setUp(true);
     const begun = cue.begin();
     saying.resolve(undefined);
     await begun;
 
     cue.cut();
-    await clock.advance(10 * LISTENING_CUE_MARGIN_MS);
+    await clock.advance(10 * LISTENING_CUE_ECHO_WAIT_MS);
 
-    expect(over()).toBe(1);
+    expect(ends).toEqual(['cut']);
     expect(clock.callsToCome).toBe(0);
   });
 
-  it('goes on being said when it is dropped, and is never over: no margin follows', async () => {
-    const { cue, clock, over, saying, cutSignal } = setUp();
-    const begun = cue.begin();
-
-    cue.drop();
-    saying.resolve(undefined);
-    await begun;
-    await clock.advance(10 * LISTENING_CUE_MARGIN_MS);
-
-    expect(cutSignal().aborted).toBe(false);
-    expect(over()).toBe(0);
-    expect(clock.callsToCome).toBe(0);
-  });
-
-  it('is dropped in its margin: the margin is called off, and the cue is never over', async () => {
-    const { cue, clock, over, saying } = setUp();
+  it('is dropped in the 100 ms: the wait is called off, and the cue is never over', async () => {
+    const { cue, clock, ends, saying } = setUp(true);
     const begun = cue.begin();
     saying.resolve(undefined);
     await begun;
 
     cue.drop();
-    await clock.advance(10 * LISTENING_CUE_MARGIN_MS);
+    await clock.advance(10 * LISTENING_CUE_ECHO_WAIT_MS);
 
-    expect(over()).toBe(0);
+    expect(ends).toEqual([]);
     expect(clock.callsToCome).toBe(0);
   });
 
   it('is over once, whatever the presenter does after: a cut or a drop of a cue that is over changes nothing', async () => {
-    const { cue, clock, over, saying, cutSignal } = setUp();
+    const { cue, clock, ends, saying, cutSignal } = setUp(true);
     const begun = cue.begin();
     saying.resolve(undefined);
     await begun;
-    await clock.advance(LISTENING_CUE_MARGIN_MS);
+    await clock.advance(LISTENING_CUE_ECHO_WAIT_MS);
 
     cue.cut();
     cue.drop();
     cue.cut();
-    await clock.advance(10 * LISTENING_CUE_MARGIN_MS);
+    await clock.advance(10 * LISTENING_CUE_ECHO_WAIT_MS);
 
-    expect(over()).toBe(1);
+    expect(ends).toEqual(['said']);
     expect(cutSignal().aborted).toBe(false);
   });
 
   it('is over all the same when its saying throws, which is reported to whoever began it', async () => {
-    const { cue, clock, over, saying } = setUp();
+    const { cue, clock, ends, saying } = setUp(true);
     const begun = cue.begin();
 
     saying.reject(new Error('the voice broke'));
     await expect(begun).rejects.toThrow('the voice broke');
-    await clock.advance(LISTENING_CUE_MARGIN_MS);
+    await clock.advance(LISTENING_CUE_ECHO_WAIT_MS);
 
-    expect(over()).toBe(1);
+    expect(ends).toEqual(['said']);
+    expect(clock.callsToCome).toBe(0);
+  });
+});
+
+describe("the saying of the listening cue, for a microphone that does not hear it, as the robot's doesn't", () => {
+  it('is over as soon as it has been said, with no wait', async () => {
+    const { cue, clock, ends, saying } = setUp(false);
+
+    const begun = cue.begin();
+    const whileItIsSaid = [...ends];
+    saying.resolve(undefined);
+    await begun;
+
+    expect(whileItIsSaid).toEqual([]);
+    expect(ends).toEqual(['said']);
     expect(clock.callsToCome).toBe(0);
   });
 
-  it('is not given a margin when the saying of a cue that was dropped throws', async () => {
-    const { cue, clock, over, saying } = setUp();
+  it('is over all the same when its saying throws, which is reported to whoever began it', async () => {
+    const { cue, ends, saying } = setUp(false);
     const begun = cue.begin();
 
-    cue.drop();
     saying.reject(new Error('the voice broke'));
     await expect(begun).rejects.toThrow('the voice broke');
-    await clock.advance(LISTENING_CUE_MARGIN_MS);
 
-    expect(over()).toBe(0);
-    expect(clock.callsToCome).toBe(0);
+    expect(ends).toEqual(['said']);
   });
+});
+
+describe('the saying of the listening cue, whatever the microphone hears of it', () => {
+  it.each([true, false])(
+    'is cut as it is said, with an echo: %s: the saying is told to stop, and the cue is over at once, as cut',
+    async (hasAnEcho) => {
+      const { cue, clock, ends, saying, cutSignal } = setUp(hasAnEcho);
+      const begun = cue.begin();
+      const beforeTheCut = cutSignal().aborted;
+
+      cue.cut();
+      saying.resolve(undefined);
+      await begun;
+      await clock.advance(10 * LISTENING_CUE_ECHO_WAIT_MS);
+
+      expect(beforeTheCut).toBe(false);
+      expect(cutSignal().aborted).toBe(true);
+      expect(ends).toEqual(['cut']);
+      expect(clock.callsToCome).toBe(0);
+    },
+  );
+
+  it.each([true, false])(
+    'goes on being said when it is dropped, with an echo: %s, and is never over',
+    async (hasAnEcho) => {
+      const { cue, clock, ends, saying, cutSignal } = setUp(hasAnEcho);
+      const begun = cue.begin();
+
+      cue.drop();
+      saying.resolve(undefined);
+      await begun;
+      await clock.advance(10 * LISTENING_CUE_ECHO_WAIT_MS);
+
+      expect(cutSignal().aborted).toBe(false);
+      expect(ends).toEqual([]);
+      expect(clock.callsToCome).toBe(0);
+    },
+  );
+
+  it.each([true, false])(
+    'is never over when the saying of a cue that was dropped throws, with an echo: %s',
+    async (hasAnEcho) => {
+      const { cue, clock, ends, saying } = setUp(hasAnEcho);
+      const begun = cue.begin();
+
+      cue.drop();
+      saying.reject(new Error('the voice broke'));
+      await expect(begun).rejects.toThrow('the voice broke');
+      await clock.advance(10 * LISTENING_CUE_ECHO_WAIT_MS);
+
+      expect(ends).toEqual([]);
+      expect(clock.callsToCome).toBe(0);
+    },
+  );
 });
 
 describe('the log of the listening cue', () => {

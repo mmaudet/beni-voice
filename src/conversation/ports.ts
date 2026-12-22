@@ -8,8 +8,8 @@ import type { SourceName } from './sources.ts';
  * answer, in hands-free listening, Beni stays in its speaking phase for a margin, then listens for
  * a follow-up question, with no wake word, in the following-up phase, until someone speaks. After
  * "Hé Beni", when nobody speaks in the time that follows the phrase, Beni says its listening cue,
- * and the margin that follows the cue goes by, in the cueing phase, before it listens to the
- * question.
+ * in the cueing phase, which lasts 100 ms more where its microphone hears the cue, then listens for
+ * the question as it does for a follow-up, in the following-up phase.
  */
 export type Phase =
   | 'idle'

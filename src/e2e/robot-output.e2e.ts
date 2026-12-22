@@ -26,8 +26,6 @@ import {
   BeniVoiceProcess,
   CALENDAR_READING_BRAIN,
   type CapturedLogs,
-  CUE_MARGIN_MS,
-  CUE_SLACK_MS,
   describeLoad,
   ECHO_BRAIN,
   fetchSaidQuestion,
@@ -207,12 +205,21 @@ const PHASES_OF_AN_INTERRUPTED_SESSION: readonly Phase[] = [
   'waiting',
 ];
 
-/** The phases of a session in which "Hé Beni" is followed by the cue, then by a question. */
-const PHASES_OF_A_QUESTION_AFTER_THE_CUE: readonly Phase[] = [
+/**
+ * The phases of a session in which "Hé Beni" is followed by the cue, once its window is open, 100
+ * ms after the end of the cue, where Beni listens for the question.
+ */
+const PHASES_OF_THE_WINDOW_AFTER_THE_CUE: readonly Phase[] = [
   'opening',
   'waiting',
   'listening',
   'cueing',
+  'following-up',
+];
+
+/** The phases of a session in which "Hé Beni" is followed by the cue, then by a question. */
+const PHASES_OF_A_QUESTION_AFTER_THE_CUE: readonly Phase[] = [
+  ...PHASES_OF_THE_WINDOW_AFTER_THE_CUE,
   'listening',
   'transcribing',
   'thinking',
@@ -805,19 +812,54 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
   });
 
   // The same real models and replayed microphone, with the listening cue on: nobody presses a key,
-  // and once nobody has spoken after "Hé Beni", Beni says its cue through the robot.
+  // and once nobody has spoken after "Hé Beni", Beni says its cue through the robot. Beni listens
+  // through the replayed microphone, which is the Mac's here (the test config's output is the Mac's,
+  // so `listensThroughTheRobot` is false), not through the robot's: the window that follows the cue
+  // through the robot's microphone, which holds what the microphone hears over the cue, is covered
+  // by the unit tests alone.
   describe('saying the listening cue', () => {
     /** Why these tests cannot run on this machine, or null when they can. */
     let skipReason: string | null = null;
     let detectors: HandsFreeDetectors;
+    /**
+     * The cockpit and the proxy of the file, which the tests that follow go on with, while these
+     * tests run against ones of their own; null while they are the file's.
+     */
+    let fileCockpit: { readonly cockpit: Cockpit; readonly proxy: RecordingProxy } | null = null;
 
     beforeAll(async () => {
       const started = await startHandsFreeDetectors(config, 'the robot and the listening cue');
-      if (started.ok) {
-        detectors = started;
-      } else {
+      if (!started.ok) {
         skipReason = started.skipReason;
+        return;
       }
+      detectors = started;
+      // nebi's simulator plays back what the robot says, 360 ms later, which the real robot did not
+      // do for the cue (#172, comment of 2026-12-21): this one runs without it (#199). That echo
+      // would come back through the robot's microphone, which Beni does not listen through here, so
+      // it would not reach Beni in this test either way: the cockpit is kept as the robot is.
+      const quietCockpit = await startCockpit({ intercomEcho: false });
+      try {
+        const quietProxy = await startRecordingProxy(quietCockpit.url);
+        fileCockpit = { cockpit, proxy: cockpitProxy };
+        cockpit = quietCockpit;
+        cockpitProxy = quietProxy;
+      } catch (error: unknown) {
+        quietCockpit.stop();
+        throw error;
+      }
+    }, 120_000);
+
+    afterAll(async () => {
+      if (fileCockpit === null) {
+        return;
+      }
+      const quietCockpit = cockpit;
+      const quietProxy = cockpitProxy;
+      ({ cockpit, proxy: cockpitProxy } = fileCockpit);
+      fileCockpit = null;
+      quietCockpit.stop();
+      await quietProxy.close();
     });
 
     it('says the cue after "Hé Beni" with the LEDs blue, which it does not release, then answers the question that follows', async ({
@@ -829,7 +871,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       clearRecordedRequests();
 
       // The brain reads no source, so the startup renders no phrase of one, only the cue. Once the
-      // robot has said the cue, and a little more than the margin that follows has gone by, the
+      // robot has said the cue, and the window that follows it has opened, 100 ms later, the
       // presenter asks a question.
       const {
         shown,
@@ -842,7 +884,8 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
         detectors,
         ECHO_BRAIN,
         async (session) => {
-          // The robot's microphone hears the cue as the robot says it: Beni's own voice.
+          // The replayed microphone is the Mac's, which hears the cue as the robot says it, Beni's
+          // own voice: the window that follows the cue leaves out what it hands out until then.
           const { echoOfTheCue } = session.sounds;
           if (echoOfTheCue === null) {
             throw new Error('the session rendered no echo of the cue');
@@ -855,7 +898,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
             framesSent: await session.fetchFramesSent(),
           };
 
-          await sleep(CUE_MARGIN_MS + CUE_SLACK_MS);
+          await waitForPhases(session.shown, PHASES_OF_THE_WINDOW_AFTER_THE_CUE);
           session.microphone.say(
             joinWavs([
               session.sounds.question,
@@ -883,10 +926,12 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(atTheEndOfTheCue.framesSent).toBeGreaterThan(0);
       expect(atTheEndOfTheCue.framesSent).toBe(rendered[0]?.frameCount);
       // As the cue ended, the LEDs were blue: the soft white of waiting, then the blue of the
-      // wake-up, and nothing released them to the robot's own animations.
-      expect(withoutUpgrades(atTheEndOfTheCue.requests)).toEqual(
+      // wake-up, and nothing released them to the robot's own animations. The window that follows
+      // the cue lights them blue again 100 ms later, which the test may have read, or not.
+      expect([
         ledChanges(LED_REQUESTS.softWhite, LED_REQUESTS.blue),
-      );
+        ledChanges(LED_REQUESTS.softWhite, LED_REQUESTS.blue, LED_REQUESTS.blue),
+      ]).toContainEqual(withoutUpgrades(atTheEndOfTheCue.requests));
       expect(atTheEndOfTheCue.eyes).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
       // The question that follows the cue is answered as any is, and holds nothing of the cue.
       for (const word of KEY_WORDS) {
@@ -897,11 +942,12 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       expect(heard).not.toMatch(PRIMER_WORD);
       expect(textsOf(shown, 'heard')).toHaveLength(1);
       expect(textsOf(shown, 'answer')).toEqual([heard]);
-      // Blue again as the recording of the question begins, once the cue and its margin are over.
-      // The exit hands the eyes back to the robot.
+      // Blue again as the window opens, once the cue and the 100 ms are over, and as the first
+      // speech in it makes it a question. The exit hands the eyes back to the robot.
       expect(withoutUpgrades(toExpectedRequests(requests))).toEqual([
         ...ledChanges(
           LED_REQUESTS.softWhite,
+          LED_REQUESTS.blue,
           LED_REQUESTS.blue,
           LED_REQUESTS.blue,
           LED_REQUESTS.amber,
@@ -917,6 +963,13 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
         expect.objectContaining({ level: 'info', outcome: 'said' }),
       ]);
       expect(records.filter(({ event }) => event === 'wake_word')).toHaveLength(1);
+      // The window that follows the cue says so as it opens and as its first speech ends it.
+      expect(records.filter(({ event }) => event === 'follow_up_opened')).toEqual([
+        expect.objectContaining({ level: 'info', after: 'cue' }),
+      ]);
+      expect(records.filter(({ event }) => event === 'follow_up_ended')).toEqual([
+        expect.objectContaining({ level: 'info', after: 'cue', how: 'question' }),
+      ]);
       expect(logs).not.toContain('leds_failed');
       expect(logs).not.toContain(SPOKEN_MESSAGES.fr.listeningCue);
     });
