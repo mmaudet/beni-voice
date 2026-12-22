@@ -13,8 +13,7 @@ const PHASE_LINES: Readonly<Record<Phase, string>> = {
   idle: 'Press Enter to talk to Beni, Ctrl-C to quit.',
   opening: 'Opening the microphone…',
   waiting: 'Waiting for "Hé Beni". Press Enter to talk instead, M to mute, Ctrl-C to quit.',
-  'following-up':
-    'Listening for a follow-up, no need to say "Hé Beni". Press Enter to talk, M to mute.',
+  'following-up': 'Listening, no need to say "Hé Beni". Press Enter to talk, M to mute.',
   listening: 'Listening. Stop speaking, or press Enter, when you are done.',
   cueing: 'Saying that it listens. Press Enter to talk at once, M to mute.',
   transcribing: 'Transcribing…',

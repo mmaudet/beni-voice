@@ -28,11 +28,11 @@ export interface CueOutput {
   readonly noTakeBecause: string | null;
   /**
    * Says the cue as the conversation says it, and resolves once it is said: that is the moment
-   * that the cue's margins count from. It resolves with why when the cue was not said to its end,
-   * as when it was cut, and never rejects. It calls `onSounding` once, as the cue begins to sound
-   * and before it resolves: on the robot, as the cockpit reports that Beni is talking, on the Mac,
-   * as the speaker has the audio. What the microphone hears before is the room's, and not the
-   * cue's echo.
+   * that the conversation's 100 ms wait after the cue counts from. It resolves with why when the
+   * cue was not said to its end, as when it was cut, and never rejects. It calls `onSounding` once,
+   * as the cue begins to sound and before it resolves: on the robot, as the cockpit reports that
+   * Beni is talking, on the Mac, as the speaker has the audio. What the microphone hears before is
+   * the room's, and not the cue's echo.
    */
   say(onSounding: () => void): Promise<CueSaid>;
   /** Silences the cue, if it is being said, so that what it says resolves at once. */

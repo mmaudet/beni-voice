@@ -318,13 +318,6 @@ export const MARGIN_OF_SILENCE_MS = 1_000;
 export const PAUSE_THAT_HAS_BENI_SAY_ITS_CUE_MS = 1_200;
 
 /**
- * How long after the end of the cue the tests say the question: the 0.5 s after which the
- * recording begins, and a margin for a Mac whose load delays its timers.
- */
-export const CUE_MARGIN_MS = 500;
-export const CUE_SLACK_MS = 700;
-
-/**
  * The silence that has the window of a follow-up given up: the 4 s that nobody may speak in it, and
  * a little more. The replayed microphone hands it out faster than a microphone would, so the test
  * does not wait for 4 s of the real clock.

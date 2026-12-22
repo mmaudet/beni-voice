@@ -53,12 +53,12 @@ interface State {
 
 /**
  * How long Beni's listening cue keeps coming back to the microphone after Beni has said it: the
- * time from the moment the cue is said, which is where the margins of the cue count from, to the
- * last frame that the voice detector hears as speech before the silence that ends a question. It is
- * negative when the speech ended before the cue was said, which a robot that plays the cue early
- * and an echo that is short may give. On the robot's output it also gives the speaker take: how
- * long the robot took to hand over its speaker, from the request to talk to the cockpit's report
- * that Beni is talking.
+ * time from the moment the cue is said, which is where the conversation's 100 ms wait after the
+ * cue, for a microphone that hears it, counts from, to the last frame that the voice detector hears
+ * as speech before the silence that ends a question. It is negative when the speech ended before
+ * the cue was said, which a robot that plays the cue early and an echo that is short may give. On
+ * the robot's output it also gives the speaker take: how long the robot took to hand over its
+ * speaker, from the request to talk to the cockpit's report that Beni is talking.
  *
  * The cue is said through the output of the session, as the conversation says it, once for each try,
  * when the operator starts it. The voice detector starts afresh with the request, and hears the

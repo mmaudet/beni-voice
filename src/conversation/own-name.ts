@@ -42,15 +42,17 @@ export function isNameSaid(text: string): boolean {
  * the moment its audio starts to play to NAME_MARGIN_MS after it ends, and no finer: an answer of
  * three sentences, one of which says the name, covers all three. In the Mac's microphone, an
  * utterance covers it when its text names Beni, and one that does not covers nothing. The robot's
- * microphone hears Beni's own voice loud enough to wake it, whatever it says (ADR 0002), so when
- * Beni listens through it, every utterance covers the microphone, as the window is told when it is
- * made.
+ * microphone heard Beni's own voice loud enough to wake it, whatever it said, when a long answer was
+ * measured on 2026-12-19, but gave back none of the short listening cue in 11 tries of 12 on
+ * 2026-12-21, and why the two differ is not known (ADR 0002). No answer has been measured since, so
+ * when Beni listens through the robot's microphone every utterance covers it, as the window is
+ * told when it is made.
  *
  * The acknowledgements and the listening cue are fixed, and none names Beni (the tests of the
  * sources and of the messages pin it), so on the Mac only the answers are given to this window. On
  * the robot, whose body is asked to say a text whichever it is, the window is given what the body
  * is asked to say, the answers, the acknowledgements and the cue. Nothing listens for the wake word
- * while Beni says the cue, or in the margin that follows it, but the window outlasts them: it
+ * while Beni says the cue, nor in the window that follows it, but the window outlasts the cue: it
  * covers the robot's microphone to NAME_MARGIN_MS after the cue, as it does after any utterance, and
  * a detector that listens again by then, as after M has muted and turned hands-free listening back
  * on, is kept from hearing Beni's own voice.

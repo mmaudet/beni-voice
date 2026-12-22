@@ -1,5 +1,4 @@
 import { readdirSync, rmSync } from 'node:fs';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { makeFfplaySpeaker } from '../adapters/ffplay-speaker.ts';
@@ -14,8 +13,6 @@ import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { TurnEvent, VoiceDetector, WakeWordDetector } from '../conversation/ports.ts';
 import {
   BENI_NAME,
-  CUE_MARGIN_MS,
-  CUE_SLACK_MS,
   ECHO_BRAIN,
   fetchSaidQuestion,
   fetchTestConfig,
@@ -422,7 +419,16 @@ describe.each(CUE_CASES)(
           },
           { timeout: CUE_LIMIT_MS, interval: 100 },
         );
-        await sleep(CUE_MARGIN_MS + CUE_SLACK_MS);
+        // The window opens 100 ms after the end of the cue, which the Mac's microphone hears: what
+        // the microphone hands out before then is dropped, so the question is said once it is open.
+        await vi.waitFor(
+          () => {
+            expect(phasesOf(shown), 'the window did not open after the cue').toContain(
+              'following-up',
+            );
+          },
+          { timeout: CUE_LIMIT_MS, interval: 100 },
+        );
         microphone.say(
           joinWavs([saidQuestion, makeSilentWav(config.question.silenceMs + MARGIN_OF_SILENCE_MS)]),
         );
@@ -438,12 +444,14 @@ describe.each(CUE_CASES)(
         await conversation.waitUntilTheTurnEnds();
 
         expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
-        // Beni listens for the question that follows the phrase, says the cue, and listens again.
+        // Beni listens for the question that follows the phrase, says the cue, and listens again, in
+        // a window whose first speech makes the question.
         expect(phasesOf(shown), `what was shown: ${JSON.stringify(shown)}`).toEqual([
           'opening',
           'waiting',
           'listening',
           'cueing',
+          'following-up',
           'listening',
           'transcribing',
           'thinking',
@@ -462,7 +470,7 @@ describe.each(CUE_CASES)(
         // The cue, then the answer.
         expect(playbacks).toBe(2);
         // The audio that went to the transcription service holds the question and its silence, and
-        // nothing of the cue or of the 0.5 s after it, which the microphone heard as silence.
+        // nothing of the cue or of the 100 ms after it, which the window leaves out.
         expect(transcribedMs).toHaveLength(1);
         expect(transcribedMs[0]).toBeLessThanOrEqual(
           questionAudioMs + config.question.silenceMs + MARGIN_OF_SILENCE_MS,
@@ -474,6 +482,13 @@ describe.each(CUE_CASES)(
         expect(records).toContainEqual(
           expect.objectContaining({ event: 'question_ended', how: 'silence' }),
         );
+        // The window that follows the cue says so as it opens and as its first speech ends it.
+        expect(records.filter(({ event }) => event === 'follow_up_opened')).toEqual([
+          expect.objectContaining({ level: 'info', after: 'cue' }),
+        ]);
+        expect(records.filter(({ event }) => event === 'follow_up_ended')).toEqual([
+          expect.objectContaining({ level: 'info', after: 'cue', how: 'question' }),
+        ]);
         for (const word of keyWords) {
           expect(hasWholePhrase(logs.text.toLowerCase(), word), `"${word}" in the logs`).toBe(
             false,

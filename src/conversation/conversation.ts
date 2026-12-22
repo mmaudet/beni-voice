@@ -1,12 +1,16 @@
-import { type AudioFrame, encodeFramesAsWav } from '../audio/frames.ts';
+import { type AudioFrame, encodeFramesAsWav, FRAME_MS } from '../audio/frames.ts';
 import { joinBytes } from '../audio/join-bytes.ts';
 import { computeWavAudioMs, isPlayableWav } from '../audio/wav.ts';
 import { describeError, makeFailureLogger } from '../errors.ts';
 import { hasWords } from '../text.ts';
 import {
+  type CueEnd,
   CueSaying,
+  hasEchoOfTheCue,
+  LISTENING_CUE_DELAY_FRAMES,
   LISTENING_CUE_DELAY_MS,
   LISTENING_CUE_IGNORED_MS,
+  LISTENING_CUE_WINDOW_MS,
   logListeningCue,
   makeRobotCuePlayback,
 } from './cue-saying.ts';
@@ -98,9 +102,12 @@ export interface ConversationSettings {
    */
   readonly listeningCue: boolean;
   /**
-   * Whether Beni listens through the robot's microphone, which hears Beni's own voice loud enough
-   * to wake it: what it hears while Beni speaks, and for a second after, then wakes nobody,
-   * whatever Beni says. Enter still stops Beni.
+   * Whether Beni listens through the robot's microphone, which heard Beni's own voice loud enough
+   * to wake it in a long answer (ADR 0002): what it hears while Beni speaks, and for a second
+   * after, then wakes nobody, whatever Beni says. Enter still stops Beni. It did not hear the short
+   * listening cue in 11 tries of 12, which is why the window that follows the cue holds what it
+   * hears while the cue is said, where the Mac's microphone, which hears it, drops that (see
+   * hasEchoOfTheCue).
    */
   readonly listensThroughTheRobot: boolean;
 }
@@ -113,9 +120,10 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
   // A question that nobody speaks is given up, with no turn. One that "Hé Beni" began gives way to
   // the cue when nobody speaks in the time that follows the phrase.
   listening: ['transcribing', 'waiting', 'idle', 'cueing'],
-  // The cue and its margin give way to the question that they were to precede, which the talk key
-  // begins at once. Hands-free listening stopping drops them.
-  cueing: ['listening', 'idle'],
+  // The cue, and the 100 ms that follow it where the microphone hears it, give way to the window in
+  // which the question is listened for, or to the question that the talk key begins at once.
+  // Hands-free listening stopping drops them.
+  cueing: ['listening', 'following-up', 'idle'],
   // A turn that the presenter stops goes back to rest from wherever it is, as does one that ends.
   // One that the wake word stops goes on to the next question, which the presenter is asking.
   transcribing: ['thinking', 'speaking', 'listening', 'waiting', 'idle'],
@@ -134,8 +142,9 @@ const NEXT_PHASES: Readonly<Record<Phase, readonly Phase[]>> = {
  * second that keeps Beni's own name from waking the wake word detector, for the same reason: the
  * end of Beni's voice may still be reaching the microphone, and the window would take it for the
  * start of a question. One guess serves both, and an answer that names Beni keeps the detector
- * deaf until the very moment that the window opens. The margin after the listening cue is half of
- * it, for a reason of its own (see LISTENING_CUE_MARGIN_MS).
+ * deaf until the very moment that the window opens. The window that follows the listening cue has
+ * no such margin, but a wait of its own, where its microphone hears the cue (see
+ * LISTENING_CUE_ECHO_WAIT_MS).
  */
 const FOLLOW_UP_MARGIN_MS = NAME_MARGIN_MS;
 
@@ -182,11 +191,17 @@ type QuestionMicrophone =
 
 const OPEN_MICROPHONE: QuestionMicrophone = { kind: 'open' };
 
+/** What opened a window: the answer that Beni said, or its listening cue. */
+type WindowAfter = 'answer' | 'cue';
+
 /**
- * A window in which Beni listens for a follow-up question, with no wake word, after an answer. The
- * first speech that the voice detector hears in it makes it a question.
+ * A window in which Beni listens for a question, with no wake word: for a follow-up after an
+ * answer, or for the question that follows the listening cue. The first speech that the voice
+ * detector hears in it makes it a question. The two differ in what a window that holds no word
+ * does, and in what the logs say of it.
  */
 interface FollowUpWindow {
+  readonly after: WindowAfter;
   readonly openedAt: number;
   /** When the voice detector first heard speech in the window, or null while nobody has spoken. */
   speechAt: number | null;
@@ -202,16 +217,25 @@ function isASilentWindow(followUp: FollowUpWindow | null): boolean {
 
 /**
  * How a question's listening begins, which decides what it does with the first speech that it
- * hears, and with the wait for speech that nobody breaks: a question that a key, or the end of the
- * listening cue, began is only listened to; one that "Hé Beni" began, when Beni has its cue, waits
- * for speech for the cue's delay, the first frames of which may hold the end of the phrase and are
- * not listened to for speech, then says the cue; and a window of a follow-up turns into a question
- * at the first speech, and is given up when nobody speaks in it.
+ * hears, and with the wait for speech that nobody breaks: a question that a key began is only
+ * listened to; one that "Hé Beni" began, when Beni has its cue, waits for speech for the cue's
+ * delay, the first frames of which may hold the end of the phrase and are not listened to for
+ * speech, then says the cue; and a window, which follows an answer or the cue, turns into a
+ * question at the first speech, and is given up when nobody speaks in it for its time. The window
+ * after the cue may begin with frames that it holds, heard while the cue was said, whose verdicts do
+ * not count, and which do not count in its time either.
  */
 type ListeningStart =
   | { readonly kind: 'asked' }
   | { readonly kind: 'after-the-phrase'; readonly cue: CueSaying }
-  | { readonly kind: 'window'; readonly followUp: FollowUpWindow };
+  | {
+      readonly kind: 'window';
+      readonly followUp: FollowUpWindow;
+      /** How long nobody may speak in it, once the frames that it holds are heard. */
+      readonly windowMs: number;
+      /** How many frames it begins with, which are heard but not judged. */
+      readonly heldFrames: number;
+    };
 
 const ASKED: ListeningStart = { kind: 'asked' };
 
@@ -526,8 +550,19 @@ export class Conversation {
   readonly #ownName: OwnNameWindow;
   /** The question being asked, while the presenter speaks. */
   #questionAudio: QuestionAudio | null = null;
-  /** The listening cue that Beni is saying, or whose margin goes by, if any. */
+  /**
+   * The listening cue that Beni is saying, or whose 100 ms go by where its microphone hears it, if
+   * any.
+   */
   #cue: CueSaying | null = null;
+  /**
+   * What the microphone hands out while Beni says the cue, kept for the window that follows it,
+   * when the microphone does not hear the cue; null when it does, and its frames are dropped, and
+   * while no cue is said.
+   */
+  #heardOverTheCue: AudioFrame[] | null = null;
+  /** Whether the open microphone hears the listening cue, which the settings decide, once. */
+  readonly #hasAnEchoOfTheCue: boolean;
   #listeningSince = 0;
   #closed = false;
   /** The phase the session was in when the presenter quit, or null before. */
@@ -560,6 +595,7 @@ export class Conversation {
     this.#settings = settings;
     this.#wakeWord = ports.wakeWord ?? null;
     this.#ownName = new OwnNameWindow({ coversEveryUtterance: settings.listensThroughTheRobot });
+    this.#hasAnEchoOfTheCue = hasEchoOfTheCue(settings);
   }
 
   /**
@@ -580,10 +616,11 @@ export class Conversation {
 
   /**
    * The presenter pressed the talk key: start listening when idle, waiting for the wake word,
-   * listening for a follow-up or in the margin that follows an answer, cut the listening cue, or
-   * its margin, which has the question begin at once, end the question and answer it when
-   * listening, or stop the turn once the question has ended and until its answer is said.
-   * Outcomes are shown on the display, so there is nothing to return.
+   * listening for a question in a window, which a follow-up or the listening cue opens, or in the
+   * margin that follows an answer, cut the listening cue, or the 100 ms that follow it, which has
+   * the question begin at once, end the question and answer it when listening, or stop the turn
+   * once the question has ended and until its answer is said. Outcomes are shown on the display, so
+   * there is nothing to return.
    */
   async pushToTalk(): Promise<void> {
     if (this.#closed) {
@@ -604,7 +641,8 @@ export class Conversation {
         await this.#turnUnderWay;
         return;
       case 'cueing':
-        // Enter stops Beni at any time: the cue is silenced, and the question begins at once.
+        // Enter stops Beni at any time: the cue is silenced, and the question begins at once, with
+        // none of what the cue's window would have held.
         this.#cue?.cut();
         return;
       case 'transcribing':
@@ -986,14 +1024,20 @@ export class Conversation {
    * voice may be saying its name, and for a moment after, the wake word detector is given nothing,
    * which keeps the name from stopping Beni: the question, and what follows the wake word, are
    * heard all the same, as the presenter may speak at any time. While Beni says its listening cue,
-   * and in the margin after it, no question is asked and nothing listens for the wake word, so the
-   * frames go to nothing: they would hold Beni's own voice.
+   * and in the 100 ms after it where the microphone hears it, no question is asked and nothing
+   * listens for the wake word: the frames of a microphone that hears the cue go to nothing, as they
+   * would hold Beni's own voice, and those of one that does not are kept for the window that follows
+   * the cue.
    */
   #hearTheOpenMicrophone(frame: AudioFrame): void {
     const questionAudio = this.#questionAudio;
     if (questionAudio !== null) {
       questionAudio.frames.push(frame);
       questionAudio.listening.hearAndForget(frame);
+      return;
+    }
+    if (this.#cue !== null) {
+      this.#heardOverTheCue?.push(frame);
       return;
     }
     if (this.#nextQuestionFrames !== null) {
@@ -1163,17 +1207,45 @@ export class Conversation {
    * and 4 s of silence give it up.
    */
   #openTheFollowUpWindow(): void {
+    this.#openTheWindow('answer', [], FOLLOW_UP_WINDOW_MS);
+  }
+
+  /**
+   * The listening cue is over: Beni listens for the question in the microphone that stays open, as
+   * it does for a follow-up, in a window that holds the frames that the microphone handed out as
+   * the cue was said, if it does not hear the cue, and gives it up after 5 s without speech.
+   */
+  #openTheWindowAfterTheCue(heldFrames: readonly AudioFrame[]): void {
+    this.#openTheWindow('cue', heldFrames, LISTENING_CUE_WINDOW_MS);
+  }
+
+  /**
+   * Opens the window, whose frames go to a question of its own from now on, from the frames that it
+   * holds already, if any, and the nobody-speaks time of which counts from this moment: the held
+   * frames are heard by the voice detector, so that what it remembers of a voice in progress goes
+   * on into the frames that follow, but their verdicts do not count, so that the window turns into
+   * a question for a voice that goes on past them, from the first of them, and for no voice that
+   * ended in them. The log tells what the window follows, so that the one after the cue is told
+   * from a follow-up's.
+   */
+  #openTheWindow(after: WindowAfter, heldFrames: readonly AudioFrame[], windowMs: number): void {
     this.#closeTheWakeListening();
     const openedAt = this.#ports.clock.now();
-    const followUp: FollowUpWindow = { openedAt, speechAt: null };
+    const followUp: FollowUpWindow = { after, openedAt, speechAt: null };
+    const frames = [...heldFrames];
     this.#questionAudio = {
       microphone: OPEN_MICROPHONE,
-      frames: [],
-      listening: this.#listenForTheEnd([], { kind: 'window', followUp }),
+      frames,
+      listening: this.#listenForTheEnd(frames, {
+        kind: 'window',
+        followUp,
+        windowMs,
+        heldFrames: frames.length,
+      }),
       followUp,
     };
     this.#listeningSince = openedAt;
-    this.#ports.logger.info('follow_up_opened');
+    this.#ports.logger.info('follow_up_opened', { after });
     this.#enter('following-up');
   }
 
@@ -1195,15 +1267,16 @@ export class Conversation {
   }
 
   /**
-   * Never the audio, nor what was said: only how the window ended, and how long it was open, which
-   * is until its first speech made it a question, or until it ended otherwise. A question that
-   * began with a key or the wake word has no window, so nothing is logged for it.
+   * Never the audio, nor what was said: only what the window followed, how it ended, and how long
+   * it was open, which is until its first speech made it a question, or until it ended otherwise. A
+   * question that began with a key or the wake word has no window, so nothing is logged for it.
    */
   #logTheEndOfTheWindow(followUp: FollowUpWindow | null, how: FollowUpEnd, endedAt: number): void {
     if (followUp === null) {
       return;
     }
     this.#ports.logger.info('follow_up_ended', {
+      after: followUp.after,
       how,
       windowMs: computeDurationMs(followUp.openedAt, followUp.speechAt ?? endedAt),
     });
@@ -1367,13 +1440,15 @@ export class Conversation {
 
   /**
    * What a listening does, which its start decides, once. The wait for speech is the question's,
-   * 5 s by default, unless the start shortens it: the cue's delay after "Hé Beni", where nobody
-   * speaking has Beni say the cue, and the window's, which the margin has shortened, where nobody
-   * speaking has Beni give the window up. In a window, the first speech makes it a question, and
-   * after "Hé Beni" it tells that the cue was skipped. After "Hé Beni" too, the first frames are
-   * heard, and kept in the question, but their verdicts do not count: the end of the phrase may
-   * still sound in them, and it is no question that follows the phrase. Every other start counts
-   * every verdict.
+   * 5 s by default, unless the start sets it: the cue's delay after "Hé Beni", where nobody
+   * speaking has Beni say the cue, and the window's, which a follow-up's margin shortens and the
+   * cue's does not, where nobody speaking has Beni give the window up. In a window, the first speech
+   * makes it a question, and after "Hé Beni" it tells that the cue was skipped. After "Hé Beni" too,
+   * the first frames are heard, and kept in the question, but their verdicts do not count: the end
+   * of the phrase may still sound in them, and it is no question that follows the phrase. So are the
+   * frames that a window after the cue holds, which were heard while the cue was said: they come
+   * before the window's wait, which they do not shorten, and a voice that goes on past them is
+   * heard from the first frame after them. Every other start counts every verdict.
    */
   #decideTheTermsOfTheListening(start: ListeningStart): ListeningTerms {
     const { question } = this.#settings;
@@ -1399,10 +1474,17 @@ export class Conversation {
             this.#startTheCue(start.cue);
           },
         };
-      case 'window':
+      case 'window': {
+        const heldMs = start.heldFrames * FRAME_MS;
         return {
-          settings: { ...question, noSpeechMs: FOLLOW_UP_WINDOW_MS },
-          ignoredMs: 0,
+          // The held frames count in the question's limit, which is 5 s at the least, so a window
+          // that holds some would reach it before its own time were over, and be cut and answered
+          // with nobody having spoken: the wait is held to the limit, as the settings hold it.
+          settings: {
+            ...question,
+            noSpeechMs: Math.min(heldMs + start.windowMs, question.limitMs),
+          },
+          ignoredMs: heldMs,
           onSpeech: () => {
             this.#turnTheWindowIntoAQuestion(start.followUp);
           },
@@ -1410,6 +1492,7 @@ export class Conversation {
             this.#giveUpTheQuestionAndForget('no-speech');
           },
         };
+      }
     }
   }
 
@@ -1427,33 +1510,59 @@ export class Conversation {
     return new CueSaying({
       clock: this.#ports.clock,
       say: (cut) => this.#sayTheCue(wav, cut),
-      onOver: () => {
-        this.#recordTheQuestionAfterTheCue();
+      hasAnEcho: this.#hasAnEchoOfTheCue,
+      onOver: (how) => {
+        this.#endTheCue(how);
       },
     });
   }
 
   /**
    * Nobody spoke within the cue's delay after "Hé Beni": the question that listened for it is
-   * dropped, with the frames that it holds, and Beni says the cue. Nobody is told of a failure of
-   * the cue's own, so it is logged here.
+   * dropped, and Beni says the cue. A microphone that does not hear the cue holds what it hands out
+   * from here on for the window that follows it, with the frames that the question was handed after
+   * the delay, whose verdicts are not in, and which come before the cue just as much: it loses
+   * nothing of a voice that goes on past the cue's end. One that hears it drops all of it. Nobody is
+   * told of a failure of the cue's own, so it is logged here.
    */
   #startTheCue(cue: CueSaying): void {
-    this.#takeTheQuestion();
+    const dropped = this.#takeTheQuestion();
     this.#cue = cue;
+    this.#heardOverTheCue = this.#hasAnEchoOfTheCue
+      ? null
+      : (dropped?.frames.slice(LISTENING_CUE_DELAY_FRAMES) ?? []);
     this.#enter('cueing');
     cue.begin().catch(makeFailureLogger(this.#ports.logger, 'listening_cue_failed'));
   }
 
   /**
-   * The cue is no more, if there was one: no question is recorded after it, and what is said goes
-   * on to its end. Whether there was a cue is returned.
+   * The cue is no more, if there was one: no window opens after it, and what is said goes on to its
+   * end. Whether there was a cue is returned.
    */
   #dropTheCue(): boolean {
     const cue = this.#cue;
     this.#cue = null;
+    this.#heardOverTheCue = null;
     cue?.drop();
     return cue !== null;
+  }
+
+  /**
+   * The cue is over: it was said to its end, or failed, and the wait for its echo is over where its
+   * microphone has one, so that the window opens, with what the microphone held as it was said; or
+   * the talk key cut it, which has the question begin at once, in the open microphone, with none of
+   * the frames since the phrase, as a question that Enter began does, and Beni listens. Its 5 s
+   * without speech then count from now, as the question's do.
+   */
+  #endTheCue(how: CueEnd): void {
+    const held = this.#heardOverTheCue ?? [];
+    this.#cue = null;
+    this.#heardOverTheCue = null;
+    if (how === 'cut') {
+      this.#startListeningInTheOpenMicrophone();
+      return;
+    }
+    this.#openTheWindowAfterTheCue(held);
   }
 
   /**
@@ -1492,24 +1601,6 @@ export class Conversation {
     } finally {
       cut.removeEventListener('abort', silence);
     }
-  }
-
-  /**
-   * The cue is over, its margin included, or the talk key cut it: the question's recording begins,
-   * in the open microphone, with none of the frames since the phrase, as a question that Enter began
-   * does, and Beni listens. Its 5 s without speech count from now.
-   */
-  #recordTheQuestionAfterTheCue(): void {
-    this.#cue = null;
-    const frames: AudioFrame[] = [];
-    this.#questionAudio = {
-      microphone: OPEN_MICROPHONE,
-      frames,
-      listening: this.#listenForTheEnd(frames),
-      followUp: null,
-    };
-    this.#listeningSince = this.#ports.clock.now();
-    this.#enter('listening');
   }
 
   /**
@@ -1685,16 +1776,21 @@ export class Conversation {
       await this.#endTheTurnEarly();
       return;
     }
-    // What a window heard that holds no word, such as a noise in the room, is no question to
-    // answer, nor one to say that Beni did not understand: Beni goes back to waiting in silence.
-    // The same goes for what could not be transcribed, whose problem is shown, and which the log
-    // tells apart.
+    // What a follow-up's window heard that holds no word, such as a noise in the room, is no
+    // question to answer, nor one to say that Beni did not understand: nobody was asked to speak,
+    // and Beni goes back to waiting in silence. The same goes for what could not be transcribed,
+    // whose problem is shown, and which the log tells apart. The window after the listening cue is
+    // different: Beni has said that it listens, so what it heard that holds no word is answered as
+    // any question's is, with Beni saying that it did not understand.
     if (followUp !== null && !hasWords(heard.text)) {
       this.#logTheEndOfTheWindow(followUp, heard.failed ? 'unheard' : 'no-words', endOfQuestion);
-      await this.#returnToRest();
-      return;
+      if (followUp.after === 'answer') {
+        await this.#returnToRest();
+        return;
+      }
+    } else {
+      this.#logTheEndOfTheWindow(followUp, 'question', endOfQuestion);
     }
-    this.#logTheEndOfTheWindow(followUp, 'question', endOfQuestion);
     this.#show({ type: 'heard', text: heard.text });
     let acknowledging: Promise<number | null> = Promise.resolve(null);
     const thought: Thought = hasWords(heard.text)
