@@ -46,7 +46,7 @@ To run on the real Beni, and to listen hands-free next to it, beni-voice needs:
 
 ## Status
 
-As of 2026-12-21:
+As of 2026-12-22:
 
 - The whole turn works on the Mac, in French and in English: the transcription, the answers, the three voices, and the read-only Twake Calendar, Mail and Chat, which the config turns on and off one by one (v1, [#1](https://github.com/mmaudet/beni-voice/issues/1)).
 - Beni presents itself as a voice assistant, and knows the weekday, the date, the time and the default city ([#85](https://github.com/mmaudet/beni-voice/issues/85)). It starts without a source whose server does not start, and says that it cannot consult it ([#84](https://github.com/mmaudet/beni-voice/issues/84)).
