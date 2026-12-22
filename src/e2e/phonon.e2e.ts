@@ -11,7 +11,9 @@ import type { VoiceProvider } from '../conversation/ports.ts';
 import { gatherSpeech, renderPhrase } from '../conversation/speech.ts';
 import {
   BeniVoiceProcess,
+  describeCommandTurn,
   fetchTestConfig,
+  findBeniLines,
   findFreePort,
   findLatePieces,
   occurrences,
@@ -242,7 +244,10 @@ describe('the beni-voice command with Phonon', () => {
 
   // The command records the microphone, where nobody speaks: a fake transcription service hears
   // the question. The model and Twake are real, so the answer tells what the agenda holds: only
-  // its line count, the timings and the logs are checked, and a failure leaves the terminal out.
+  // its line count, the timings and the logs are checked, as counts and booleans, so that a failed
+  // expectation prints no line of the terminal or of the logs. Each gives the description of the
+  // turn as its message, which holds no Twake data and names the stage of each problem, so that a
+  // failure says which stage had it.
   it('says that it reads the agenda before the answer to a question about it', async () => {
     const transcription = await startFakeTranscription(
       "Qu'est-ce que j'ai à l'agenda aujourd'hui ?",
@@ -257,19 +262,20 @@ describe('the beni-voice command with Phonon', () => {
         { showsTwakeData: true },
       );
 
-      const beniLines = beniVoice.stdout.split('\n').filter((line) => line.startsWith('Beni: '));
-      expect(beniLines.length).toBe(2);
-      expect(beniLines[0] === 'Beni: Je regarde votre agenda.').toBe(true);
-      expect(beniVoice.stdout.includes('Problem with')).toBe(false);
+      const description = describeCommandTurn(beniVoice);
+      const beniLines = findBeniLines(beniVoice.stdout);
+      expect(beniLines.length, description).toBe(2);
+      expect(beniLines[0] === 'Beni: Je regarde votre agenda.', description).toBe(true);
+      expect(beniVoice.stdout.includes('Problem with'), description).toBe(false);
       const timings = /· acknowledgement (\d+\.\d\d) s · first audio (\d+\.\d\d) s/.exec(
         beniVoice.stdout,
       );
-      expect(timings?.length).toBe(3);
-      expect(Number(timings?.[1])).toBeLessThan(Number(timings?.[2]));
-      expect(beniVoice.stderr).toContain(
-        '"event":"acknowledgements_ready","calendar":"phonon","mail":"phonon","chat":"phonon"',
-      );
-      expect(beniVoice.stderr).not.toContain('acknowledgement_failed');
+      expect(timings?.length, description).toBe(3);
+      expect(Number(timings?.[1]), description).toBeLessThan(Number(timings?.[2]));
+      const acknowledgementsReady =
+        '"event":"acknowledgements_ready","calendar":"phonon","mail":"phonon","chat":"phonon"';
+      expect(beniVoice.stderr.includes(acknowledgementsReady), description).toBe(true);
+      expect(beniVoice.stderr.includes('acknowledgement_failed'), description).toBe(false);
     } finally {
       await transcription.close();
     }

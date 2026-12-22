@@ -11,6 +11,9 @@ import type { Recorder, RecorderStart, RecordingStop } from '../conversation/por
 import {
   computeMailSenderWords,
   computeMedian,
+  describeCommandOutput,
+  describeCommandTurn,
+  describeLogsWithoutText,
   fetchSayVoices,
   findLatePieces,
   hasInOrder,
@@ -96,6 +99,279 @@ describe('the log records on stderr', () => {
 
   it('are none when stderr holds plain lines only', () => {
     expect(parseLogRecords('Phonon is off, as it did not answer.\n')).toEqual([]);
+  });
+
+  it('are not read past a line that begins like one and does not parse, which fails the reading', () => {
+    const stderr = ['{"level":"info","event":"turn"}', '{"level":"info","event":'].join('\n');
+
+    expect(() => parseLogRecords(stderr)).toThrow(SyntaxError);
+  });
+});
+
+/**
+ * The terminal of a turn that a test of the command reads back, made up, as the terminal shows it:
+ * the question about the agenda, the phrase that Beni says as it starts to read, an answer that
+ * tells what the agenda holds, and two problems whose messages quote what a service returned.
+ */
+const TURN_TERMINAL = [
+  '',
+  'Press Enter to talk to Beni, Ctrl-C to quit.',
+  'Opening the microphone…',
+  'Listening. Stop speaking, or press Enter, when you are done.',
+  'Transcribing…',
+  "You:  Qu'est-ce que j'ai à l'agenda aujourd'hui ?",
+  'Thinking…',
+  'Beni: Je regarde votre agenda.',
+  'Beni: Vous avez une réunion avec Hooli à quatorze heures, salle Jupiter.',
+  'Speaking…',
+  'Problem with synthesis: phonon: 503 {"detail":"the Globex voice is busy"}',
+  'Problem with playback: ffplay: the sound card of Initech is gone',
+  '',
+].join('\n');
+
+/** A line of the logs, as the JSON logger writes it. */
+function makeLogLine(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  fields: Readonly<Record<string, unknown>> = {},
+): string {
+  return JSON.stringify({ time: '2026-12-22T09:17:01.100Z', level, event, ...fields });
+}
+
+/**
+ * What the turn above logs on stderr, among a plain line for the presenter: its phases, the
+ * problems and their messages, and the fields of other records.
+ */
+const TURN_LOGS = [
+  'Twake Chat is off, as its MCP server did not start with mcp-twake-ai: not installed.',
+  makeLogLine('info', 'phase', { phase: 'opening' }),
+  makeLogLine('info', 'phase', { phase: 'listening' }),
+  makeLogLine('info', 'phase', { phase: 'transcribing' }),
+  makeLogLine('info', 'phase', { phase: 'thinking' }),
+  makeLogLine('info', 'acknowledgement', { source: 'calendar' }),
+  makeLogLine('info', 'phase', { phase: 'speaking' }),
+  makeLogLine('warn', 'problem', {
+    stage: 'synthesis',
+    message: 'phonon: 503 {"detail":"the Globex voice is busy"}',
+  }),
+  makeLogLine('warn', 'problem', {
+    stage: 'playback',
+    message: 'ffplay: the sound card of Initech is gone',
+  }),
+  makeLogLine('info', 'turn', {
+    outcome: 'answered',
+    tools: 'twake-dav__get_todays_schedule',
+    voice: 'say',
+  }),
+  makeLogLine('info', 'phase', { phase: 'idle' }),
+  '',
+].join('\n');
+
+describe('the description of a turn of the command', () => {
+  it("gives the count of Beni's lines, the stage of each problem and the phases, and none of what was said or returned", () => {
+    const description = describeCommandTurn({ stdout: TURN_TERMINAL, stderr: TURN_LOGS });
+
+    expect(description).toBe(
+      "Beni's lines: 2; problems with: synthesis, playback; " +
+        'phases: opening, listening, transcribing, thinking, speaking, idle',
+    );
+    expect(description).not.toMatch(/Hooli|Jupiter|regarde|Globex|Initech|503|ffplay|schedule/);
+  });
+
+  it("reads the problems and the phases from the logs, and no line of the terminal but Beni's", () => {
+    const description = describeCommandTurn({ stdout: TURN_TERMINAL, stderr: '' });
+
+    expect(description).toBe("Beni's lines: 2; problems with: none; phases: none");
+  });
+
+  it('names as unknown a stage or a phase that the core does not have, whatever the logs hold there', () => {
+    const stderr = [
+      makeLogLine('info', 'phase', { phase: 'a meeting with Hooli' }),
+      makeLogLine('info', 'phase', { phase: 14 }),
+      makeLogLine('warn', 'problem', { stage: 'the agenda of Globex', message: 'a message' }),
+      makeLogLine('warn', 'problem', { stage: 'toString', message: 'a message' }),
+      makeLogLine('warn', 'problem', { message: 'a message' }),
+    ].join('\n');
+
+    const description = describeCommandTurn({ stdout: '', stderr });
+
+    expect(description).toBe(
+      "Beni's lines: 0; problems with: unknown, unknown, unknown; phases: unknown, unknown",
+    );
+  });
+
+  it('leaves out a line of the logs that does not parse, instead of failing with a piece of it', () => {
+    const stderr = [
+      makeLogLine('info', 'phase', { phase: 'thinking' }),
+      '{"time":"2026-12-22T09:17:01.100Z","level":"warn","event":"problem","stage":"synth',
+      '{"event":"problem","stage": Hooli at two}',
+      makeLogLine('warn', 'problem', { stage: 'playback', message: 'a message' }),
+    ].join('\n');
+
+    const description = describeCommandTurn({ stdout: '', stderr });
+
+    expect(description).toBe("Beni's lines: 0; problems with: playback; phases: thinking");
+  });
+});
+
+describe('the logs of a command, shown without the text of a problem or a failure', () => {
+  it('keeps events, names and numbers, and leaves out the text of a problem or a failure', () => {
+    const stderr = [
+      makeLogLine('info', 'phase', { phase: 'thinking' }),
+      makeLogLine('warn', 'problem', {
+        stage: 'synthesis',
+        message: 'phonon: 503 {"detail":"the Globex voice is busy"}',
+      }),
+      makeLogLine('error', 'turn_failed', {
+        message: '429 {"error":"the key of Initech ending in 7f3a is over its budget"}',
+      }),
+      makeLogLine('warn', 'acknowledgement_failed', { reason: 'phonon: 503 for Globex' }),
+      makeLogLine('warn', 'voice_cut', {
+        voice: 'phonon',
+        synthesisMs: 812,
+        reason: 'the stream of Hooli ended',
+      }),
+      makeLogLine('warn', 'listening_cue_unrendered', { reasons: 'phonon: Jupiter is gone' }),
+      makeLogLine('warn', 'source_unavailable', {
+        source: 'chat',
+        reason: 'mcp-twake-ai: Initech is not installed',
+      }),
+      makeLogLine('info', 'turn', {
+        outcome: 'answered',
+        thinkingMs: 1204,
+        modelMs: '812, 1204',
+        tools: 'twake-dav__get_todays_schedule',
+        voice: 'say',
+        leftOutCharacters: null,
+      }),
+    ].join('\n');
+
+    const shown = describeLogsWithoutText(`${stderr}\n`);
+
+    expect(shown).toBe(
+      [
+        makeLogLine('info', 'phase', { phase: 'thinking' }),
+        makeLogLine('warn', 'problem', { stage: 'synthesis', message: '(left out)' }),
+        makeLogLine('error', 'turn_failed', { message: '(left out)' }),
+        makeLogLine('warn', 'acknowledgement_failed', { reason: '(left out)' }),
+        makeLogLine('warn', 'voice_cut', {
+          voice: 'phonon',
+          synthesisMs: 812,
+          reason: '(left out)',
+        }),
+        makeLogLine('warn', 'listening_cue_unrendered', { reasons: '(left out)' }),
+        makeLogLine('warn', 'source_unavailable', { source: 'chat', reason: '(left out)' }),
+        makeLogLine('info', 'turn', {
+          outcome: 'answered',
+          thinkingMs: 1204,
+          modelMs: '812, 1204',
+          tools: 'twake-dav__get_todays_schedule',
+          voice: 'say',
+          leftOutCharacters: null,
+        }),
+        '(lines that are no log record are left out: 0)',
+        '',
+      ].join('\n'),
+    );
+    expect(shown).not.toMatch(/Globex|Initech|Hooli|Jupiter|503|429|7f3a/);
+  });
+
+  it('leaves out a string that no field of the core names, and an object or a list', () => {
+    const stderr = makeLogLine('warn', 'a_new_event', {
+      detail: 'the agenda of Globex',
+      attempt: 2,
+      retried: true,
+      error: { text: 'Initech said no' },
+      items: ['Hooli', 'Jupiter'],
+    });
+
+    const shown = describeLogsWithoutText(stderr);
+
+    expect(shown).toBe(
+      [
+        makeLogLine('warn', 'a_new_event', {
+          detail: '(left out)',
+          attempt: 2,
+          retried: true,
+          error: '(left out)',
+          items: '(left out)',
+        }),
+        '(lines that are no log record are left out: 0)',
+        '',
+      ].join('\n'),
+    );
+    expect(shown).not.toMatch(/Globex|Initech|Hooli|Jupiter/);
+  });
+
+  it('keeps the voice that each source is rendered with', () => {
+    const stderr = makeLogLine('info', 'acknowledgements_ready', {
+      calendar: 'phonon',
+      mail: 'phonon',
+      chat: 'say',
+      weather: null,
+      web: 'phonon',
+    });
+
+    expect(describeLogsWithoutText(stderr)).toBe(
+      `${stderr}\n(lines that are no log record are left out: 0)\n`,
+    );
+  });
+
+  it('leaves out, and counts, the lines that are no log record', () => {
+    const stderr = [
+      'Twake Chat is off, as its MCP server did not start: Initech is not installed.',
+      makeLogLine('info', 'phase', { phase: 'idle' }),
+      '{"time":"2026-12-22T09:17:01.100Z","level":"warn","event":"problem","message":"Hooli at tw',
+      '{"event":"problem","stage": Globex at two}',
+      '["Jupiter"]',
+      JSON.stringify({ msg: 'Initech said no' }),
+      '   ',
+      '',
+    ].join('\n');
+
+    const shown = describeLogsWithoutText(stderr);
+
+    expect(shown).toBe(
+      [
+        makeLogLine('info', 'phase', { phase: 'idle' }),
+        '(lines that are no log record are left out: 5)',
+        '',
+      ].join('\n'),
+    );
+    expect(shown).not.toMatch(/Initech|Hooli|Globex|Jupiter/);
+  });
+
+  it('says that it left nothing out of nothing', () => {
+    expect(describeLogsWithoutText('')).toBe('(lines that are no log record are left out: 0)\n');
+  });
+});
+
+describe('the output of a command that a failed wait shows', () => {
+  const STDOUT = 'Beni: Vous avez une réunion avec Hooli à quatorze heures.\n';
+  const STDERR = [
+    makeLogLine('warn', 'problem', { stage: 'playback', message: 'ffplay: Initech is gone' }),
+    'Phonon is off, as the server of Globex did not answer.',
+    '',
+  ].join('\n');
+
+  it('is the terminal and stderr as they are, when the terminal shows no Twake data', () => {
+    expect(describeCommandOutput({ stdout: STDOUT, stderr: STDERR }, false)).toBe(
+      `${STDOUT}${STDERR}`,
+    );
+  });
+
+  it('leaves out the terminal and the text of the logs when it may show Twake data', () => {
+    const shown = describeCommandOutput({ stdout: STDOUT, stderr: STDERR }, true);
+
+    expect(shown).toBe(
+      [
+        '(the terminal is left out, as it may show what Twake holds)',
+        makeLogLine('warn', 'problem', { stage: 'playback', message: '(left out)' }),
+        '(lines that are no log record are left out: 1)',
+        '',
+      ].join('\n'),
+    );
+    expect(shown).not.toMatch(/Hooli|Initech|Globex|réunion|ffplay/);
   });
 });
 
