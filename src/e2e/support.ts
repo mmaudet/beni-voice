@@ -1,7 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants, mkdtempSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { loadavg, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -875,6 +875,11 @@ export function occurrences(text: string, needle: string): number {
 export function hasInOrder(text: string, first: string, second: string): boolean {
   const at = text.indexOf(first);
   return at !== -1 && text.includes(second, at + first.length);
+}
+
+/** The machine's load, which explains a timing that a test finds off. */
+export function describeLoad(): string {
+  return `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`;
 }
 
 /** The middle number once sorted, or the mean of the two in the middle; null for no number. */

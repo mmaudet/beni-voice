@@ -25,7 +25,13 @@ import {
   startCockpit,
   talkOnTheIntercom,
 } from './cockpit.ts';
-import { fetchTestConfig, findFreePort, makeTestTempDir, THREE_SENTENCES } from './support.ts';
+import {
+  describeLoad,
+  fetchTestConfig,
+  findFreePort,
+  makeTestTempDir,
+  THREE_SENTENCES,
+} from './support.ts';
 
 // End-to-end tests of the robot body that drives nebi-cockpit, against the real nebi-cockpit that
 // scripts/robot-cockpit.sh starts from the robot/ uv project, in simulator mode: no real robot is
@@ -56,11 +62,21 @@ const RESUME_SHOWN_MS = 5_000;
 /** How long a robot that sat down may take to show Beni's LEDs: the body reads its posture each 0.5 s. */
 const POSTURE_SHOWN_MS = 5_000;
 
+/**
+ * How long a robot in emergency stop may take to show its own eyes, which Beni hands back to it: the
+ * body reads its mode each 0.5 s, and the hand-back is one more request.
+ */
+const STOP_SHOWN_MS = 5_000;
+
 /** How long a test waits to see that the body does nothing: three of its checks, 0.5 s apart. */
 const NOTHING_HAPPENS_MS = 1_500;
 
 /** A check so long that none comes within a test, for the tests that no check may come before. */
 const NO_CHECK_MS = 600_000;
+
+/** What the simulated robot's eyes show, in red, green, blue and white, for these two colors. */
+const SOFT_WHITE_RGBW = [64, 43, 17, 45];
+const AMBER_RGBW = [255, 110, 0, 0];
 
 let config: Config;
 let cockpit: Cockpit;
@@ -491,11 +507,11 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
       const body = makeBody({ session });
 
       expect(await body.lightLeds('soft-white')).toEqual({ ok: true });
-      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [64, 43, 17, 45] });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: SOFT_WHITE_RGBW });
       expect(await body.lightLeds('blue')).toEqual({ ok: true });
       expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 60, 255, 0] });
       expect(await body.lightLeds('amber')).toEqual({ ok: true });
-      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [255, 110, 0, 0] });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: AMBER_RGBW });
       expect(await body.turnLedsOff()).toEqual({ ok: true });
       expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: [0, 0, 0, 0] });
       expect(await body.releaseLeds()).toEqual({ ok: true });
@@ -564,13 +580,123 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
 
         const restored = (): boolean => logs.some(({ event }) => event === 'leds_restored');
         expect(await waitUntil(restored, RESUME_SHOWN_MS, 100)).toBe(true);
-        expect(await cockpit.fetchEyes()).toMatchObject({
-          mode: 'color',
-          rgbw: [255, 110, 0, 0],
-        });
+        expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: AMBER_RGBW });
       });
     } finally {
       session.abort();
+    }
+  });
+
+  it('hands the eyes back as soon as the robot is in emergency stop, so that its red light shows, and shows the soft white again once it is resumed', async ({
+    annotate,
+  }) => {
+    const session = new AbortController();
+    const logs: LogRecord[] = [];
+    try {
+      const body = makeBody({ session, logs });
+      // Beni waits for "Hé Beni", with the soft white held on the eyes.
+      expect(await body.lightLeds('soft-white')).toEqual({ ok: true });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: SOFT_WHITE_RGBW });
+
+      // The eyes are watched from the moment that the stop is pressed, every 10 ms, to time how
+      // long the robot's red light waits for them.
+      const pressedAt = performance.now();
+      const handedBack = waitUntil(hasItsOwnEyes, STOP_SHOWN_MS, 10).then((isHandedBack) => ({
+        isHandedBack,
+        at: performance.now(),
+      }));
+      await cockpit.emergencyStop();
+      const reportedAt = performance.now();
+
+      const { isHandedBack, at: handedBackAt } = await handedBack;
+      expect(isHandedBack).toBe(true);
+      await annotate(
+        `the eyes were handed back ${String(Math.round(handedBackAt - pressedAt))} ms after the ` +
+          `stop was pressed, and the cockpit reported the stop ` +
+          `${String(Math.round(reportedAt - pressedAt))} ms after it; ${describeLoad()}`,
+      );
+      expect(logs.filter(({ event }) => event === 'leds_handed_back')).toEqual([
+        { event: 'leds_handed_back', fields: { leds: 'soft-white', mode: 'PAUSED' } },
+      ]);
+      // They stay the robot's own, as the robot is stopped, and beni-voice asks nothing meanwhile.
+      await sleep(NOTHING_HAPPENS_MS);
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
+      expect(logs.filter(({ event }) => event === 'leds_handed_back')).toHaveLength(1);
+
+      await cockpit.resume();
+
+      expect(await waitUntil(() => showsTheColor(SOFT_WHITE_RGBW), RESUME_SHOWN_MS, 100)).toBe(
+        true,
+      );
+      expect(logs).toContainEqual({
+        event: 'leds_restored',
+        fields: { leds: 'soft-white', mode: 'READY' },
+      });
+    } finally {
+      session.abort();
+      await resumeTheSimulatedRobotIfPaused();
+    }
+  });
+
+  it('asks nothing of the eyes while the robot is in emergency stop, and shows only the newest change once it is resumed', async () => {
+    const session = new AbortController();
+    const logs: LogRecord[] = [];
+    try {
+      const body = makeBody({ session, logs });
+      expect(await body.lightLeds('soft-white')).toEqual({ ok: true });
+      await cockpit.emergencyStop();
+      expect(await waitUntil(hasItsOwnEyes, STOP_SHOWN_MS, 10)).toBe(true);
+
+      expect(await body.lightLeds('blue')).toEqual({ ok: true });
+      expect(await body.lightLeds('amber')).toEqual({ ok: true });
+      await sleep(NOTHING_HAPPENS_MS);
+
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
+      expect(logs.filter(({ event }) => event === 'leds_skipped')).toEqual([
+        { event: 'leds_skipped', fields: { leds: 'blue', mode: 'PAUSED' } },
+        { event: 'leds_skipped', fields: { leds: 'amber', mode: 'PAUSED' } },
+      ]);
+
+      await cockpit.resume();
+
+      expect(await waitUntil(() => showsTheColor(AMBER_RGBW), RESUME_SHOWN_MS, 100)).toBe(true);
+      expect(logs.filter(({ event }) => event === 'leds_restored')).toEqual([
+        { event: 'leds_restored', fields: { leds: 'amber', mode: 'READY' } },
+      ]);
+    } finally {
+      session.abort();
+      await resumeTheSimulatedRobotIfPaused();
+    }
+  });
+
+  it('hands the eyes back when a change of the eyes is the first to read that the robot is in emergency stop, and shows the change asked after the resume', async () => {
+    const session = new AbortController();
+    const logs: LogRecord[] = [];
+    try {
+      // No check of the body comes within the test: only a change of the eyes reads the robot.
+      const body = makeBody({ session, logs, bodyCheckMs: NO_CHECK_MS });
+      expect(await body.lightLeds('soft-white')).toEqual({ ok: true });
+      await cockpit.emergencyStop();
+
+      expect(await body.lightLeds('blue')).toEqual({ ok: true });
+
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'firmware' });
+      expect(logs).toContainEqual({
+        event: 'leds_skipped',
+        fields: { leds: 'blue', mode: 'PAUSED' },
+      });
+      expect(logs.filter(({ event }) => event === 'leds_handed_back')).toEqual([
+        { event: 'leds_handed_back', fields: { leds: 'soft-white', mode: 'PAUSED' } },
+      ]);
+
+      await cockpit.resume();
+
+      // The blue that waited is not made after a newer change, which the resumed robot shows at once.
+      expect(await body.lightLeds('amber')).toEqual({ ok: true });
+      expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: AMBER_RGBW });
+    } finally {
+      session.abort();
+      await resumeTheSimulatedRobotIfPaused();
     }
   });
 
@@ -653,10 +779,7 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
       await withSimulatedAlert(SIMULATED_WARNING, async () => {
         expect(await body.lightLeds('amber')).toEqual({ ok: true });
 
-        expect(await cockpit.fetchEyes()).toMatchObject({
-          mode: 'color',
-          rgbw: [255, 110, 0, 0],
-        });
+        expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: AMBER_RGBW });
         expect(logs.filter(({ event }) => event === 'leds_skipped')).toEqual([]);
       });
     } finally {
@@ -664,6 +787,27 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
     }
   });
 });
+
+/** Whether the simulated robot's eyes are the robot's own, which nebi-cockpit reports as the firmware's. */
+async function hasItsOwnEyes(): Promise<boolean> {
+  const eyes = await cockpit.fetchEyes();
+  return isRecord(eyes) && eyes.mode === 'firmware';
+}
+
+/** Whether the simulated robot's eyes hold this color, in red, green, blue and white. */
+async function showsTheColor(rgbw: readonly number[]): Promise<boolean> {
+  const eyes = await cockpit.fetchEyes();
+  return (
+    isRecord(eyes) && eyes.mode === 'color' && JSON.stringify(eyes.rgbw) === JSON.stringify(rgbw)
+  );
+}
+
+/** Resumes the simulated robot if a test left it paused, so that the tests after it find it running. */
+async function resumeTheSimulatedRobotIfPaused(): Promise<void> {
+  if (await cockpit.fetchIsPaused()) {
+    await cockpit.resume();
+  }
+}
 
 /**
  * Runs the test while the simulated robot reports this alert, which it is told to raise first, and
