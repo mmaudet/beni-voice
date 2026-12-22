@@ -35,6 +35,11 @@ const POSTURE_REACHED_MS = 10_000;
 export interface Cockpit {
   /** Where it listens, which is where beni-voice drives it, unless a test has a proxy in front. */
   readonly url: string;
+  /**
+   * The folder where the script keeps its log and its pid file, by which a new start of the script
+   * finds that this cockpit runs.
+   */
+  readonly runDir: string;
   /** What it has logged so far. */
   readLog(): string;
   /** What the simulated robot's eyes show. */
@@ -66,6 +71,14 @@ export interface CockpitOptions {
    * robot to be connected from its page, and contacts none itself.
    */
   readonly simulator?: boolean;
+  /**
+   * Whether the simulated robot's microphone hears what is said through its intercom, 360 ms later
+   * and at 0.6 of its level, which is the default and the harder case for a client that listens
+   * while it speaks. The real robot gave back nothing of a short phrase in 11 tries of 12
+   * (mmaudet/nebi#94), so a test of what Beni hears while it speaks leaves the echo out. It holds
+   * for a simulator that is connected from the page later too.
+   */
+  readonly intercomEcho?: boolean;
 }
 
 /**
@@ -76,25 +89,34 @@ export interface CockpitOptions {
  * eyes of a robot that stands to the robot, whatever it shows. A test that needs it standing stands
  * it.
  */
-export async function startCockpit({ simulator = true }: CockpitOptions = {}): Promise<Cockpit> {
+export async function startCockpit({
+  simulator = true,
+  intercomEcho = true,
+}: CockpitOptions = {}): Promise<Cockpit> {
   const url = `http://127.0.0.1:${String(await findFreePort())}`;
   const runDir = makeTestTempDir();
-  const settings: CockpitSettings = { url, runDir, simulator };
+  const settings: CockpitSettings = {
+    url,
+    runDir,
+    simulator,
+    intercomEcho: intercomEcho ? 'on' : 'off',
+  };
   const stop = (): void => {
     try {
-      runCockpitScript('stop', settings);
+      runCockpitScriptOrThrow('stop', settings);
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }
   };
   try {
-    runCockpitScript('start', settings);
+    runCockpitScriptOrThrow('start', settings);
   } catch (error: unknown) {
     stop();
     throw error;
   }
   const cockpit: Cockpit = {
     url,
+    runDir,
     readLog: () => readFileSync(join(runDir, LOG_NAME), 'utf8'),
     fetchEyes: async () => {
       const eyes = await fetchJson(`${url}/api/eyes`);
@@ -145,15 +167,29 @@ export function countIntercomFrames(wav: Uint8Array): number {
   return audio.ok ? audio.frames.length : 0;
 }
 
+/** What a test may ask of talkOnTheIntercom besides the frames to say. */
+export interface TalkOptions {
+  /**
+   * Awaited once the client has the speaker, before the first frame is sent: a test that listens to
+   * the microphone reads from it where the microphone is when the frames begin, and may let them
+   * begin later.
+   */
+  readonly beforeTheFirstFrame?: () => Promise<void>;
+}
+
 /**
  * Says the frames on nebi-cockpit's intercom as a second client does, such as the cockpit's own
  * page: it starts the intercom, takes the speaker, sends each frame shortly before its time, and
- * lets the speaker go once the last one has played. The simulator plays them on its speaker, and
- * hears them back on its microphone, about 360 ms later and softer, as the robot's echo would be.
+ * lets the speaker go once the last one has played. The simulator plays them on its speaker.
+ * Whether its microphone hears them back, 360 ms later and at 0.6 of their level, depends on how
+ * the cockpit was started: it does, unless the cockpit was started without the echo of its
+ * intercom. A test that listens to the microphone meanwhile learns when the frames begin from
+ * beforeTheFirstFrame, whatever the handshake of the intercom took.
  */
 export async function talkOnTheIntercom(
   cockpitUrl: string,
   frames: readonly Uint8Array[],
+  { beforeTheFirstFrame }: TalkOptions = {},
 ): Promise<void> {
   const socket = new WebSocket(`${cockpitUrl.replace('http:', 'ws:')}/ws/intercom`);
   socket.binaryType = 'arraybuffer';
@@ -184,6 +220,7 @@ export async function talkOnTheIntercom(
     if (!(await waitUntil(() => states.some((state) => state.talking === true), 5_000))) {
       throw new Error("nebi-cockpit did not give the test's client the speaker");
     }
+    await beforeTheFirstFrame?.();
     const startedAt = Date.now();
     for (const [index, frame] of frames.entries()) {
       await sleep(Math.max(0, startedAt + index * INTERCOM_FRAME_MS - LEAD_MS - Date.now()));
@@ -197,15 +234,29 @@ export async function talkOnTheIntercom(
   }
 }
 
-/** Where the cockpit script runs nebi-cockpit, and whether with its simulator. */
-interface CockpitSettings {
+/**
+ * Where the cockpit script runs nebi-cockpit, whether with its simulator, and with which value of
+ * its echo setting: on or off, or, for a test of what the script refuses, another.
+ */
+export interface CockpitSettings {
   readonly url: string;
   readonly runDir: string;
   readonly simulator: boolean;
+  readonly intercomEcho: string;
 }
 
-/** Runs the cockpit script with these settings; a failure throws, failing the test. */
-function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): void {
+/** How a run of the cockpit script ended, and what it said on its standard output and error. */
+export interface ScriptRun {
+  readonly status: number | null;
+  readonly output: string;
+}
+
+/**
+ * Runs the cockpit script with these settings, and tells how it ended and what it said. Each
+ * setting is always given to the script, and wins over what the shell of the run holds for it, so
+ * that a test that does not ask for one gets its default.
+ */
+export function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings): ScriptRun {
   const run = spawnSync(join(ROOT, 'scripts/robot-cockpit.sh'), [command], {
     cwd: ROOT,
     env: {
@@ -213,11 +264,18 @@ function runCockpitScript(command: 'start' | 'stop', settings: CockpitSettings):
       BENI_COCKPIT_URL: settings.url,
       BENI_COCKPIT_RUN_DIR: settings.runDir,
       BENI_COCKPIT_SIM: settings.simulator ? 'on' : 'off',
+      BENI_COCKPIT_INTERCOM_ECHO: settings.intercomEcho,
     },
     encoding: 'utf8',
   });
+  return { status: run.status, output: `${run.stdout}${run.stderr}` };
+}
+
+/** Runs the cockpit script like runCockpitScript does; a failure throws, failing the test. */
+function runCockpitScriptOrThrow(command: 'start' | 'stop', settings: CockpitSettings): void {
+  const run = runCockpitScript(command, settings);
   if (run.status !== 0) {
-    throw new Error(`scripts/robot-cockpit.sh ${command} failed:\n${run.stdout}${run.stderr}`);
+    throw new Error(`scripts/robot-cockpit.sh ${command} failed:\n${run.output}`);
   }
 }
 

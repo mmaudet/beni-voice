@@ -1,3 +1,4 @@
+import { readdirSync, rmSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -7,13 +8,24 @@ import { makeNebiIntercom } from '../adapters/nebi-intercom.ts';
 import { makePhononVoice } from '../adapters/phonon-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { waitUntil } from '../adapters/wait-until.ts';
-import { INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import {
+  INTERCOM_FRAME_BYTES,
+  INTERCOM_FRAME_MS,
+  INTERCOM_FRAME_SAMPLES,
+  INTERCOM_SAMPLE_RATE,
+} from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
 import type { LogFields, RobotBody, Synthesis } from '../conversation/ports.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { isRecord } from '../json.ts';
-import { type Cockpit, countIntercomFrames, startCockpit } from './cockpit.ts';
-import { fetchTestConfig, findFreePort, THREE_SENTENCES } from './support.ts';
+import {
+  type Cockpit,
+  countIntercomFrames,
+  runCockpitScript,
+  startCockpit,
+  talkOnTheIntercom,
+} from './cockpit.ts';
+import { fetchTestConfig, findFreePort, makeTestTempDir, THREE_SENTENCES } from './support.ts';
 
 // End-to-end tests of the robot body that drives nebi-cockpit, against the real nebi-cockpit that
 // scripts/robot-cockpit.sh starts from the robot/ uv project, in simulator mode: no real robot is
@@ -71,7 +83,190 @@ describe('the cockpit script', () => {
       withoutSimulator.stop();
     }
   });
+
+  // The default is the harder case for a client that listens while it speaks, which the real robot
+  // seldom gave: in 11 tries of 12, its microphone gave back nothing of a short phrase
+  // (mmaudet/nebi#94). So this test, and the two after it, tell the echo from the room's own sounds.
+  it("starts nebi-cockpit's simulator with the echo of its intercom, unless told to leave it out", async () => {
+    expect(await countLoudFramesAfterATone(cockpit)).toBeGreaterThanOrEqual(TONE_FRAMES / 2);
+  });
+
+  it("starts nebi-cockpit's simulator without the echo of its intercom, when told to", async () => {
+    const withoutEcho = await startCockpit({ intercomEcho: false });
+    try {
+      expect(await countLoudFramesAfterATone(withoutEcho)).toBe(0);
+    } finally {
+      withoutEcho.stop();
+    }
+  });
+
+  // The cockpit that the script starts without a robot has no simulator yet: the one that its page
+  // connects later has no echo either, as the script was told.
+  it('leaves the echo out of a simulator that is connected after nebi-cockpit started without one', async () => {
+    const withoutSimulator = await startCockpit({ simulator: false, intercomEcho: false });
+    try {
+      await postToTheCockpit('/api/connection', { mode: 'simulator' }, withoutSimulator.url);
+
+      expect(await countLoudFramesAfterATone(withoutSimulator)).toBe(0);
+    } finally {
+      withoutSimulator.stop();
+    }
+  });
+
+  // A typo must not pass for "on", which would start a cockpit that plays a test's tone back to it.
+  // The script refuses it before it looks at what runs where it is asked to start: nothing, something
+  // that is not its cockpit, or its own cockpit, which goes on.
+  it('refuses a value of the echo that is neither on nor off, and starts nothing', async () => {
+    const freeUrl = `http://127.0.0.1:${String(await findFreePort())}`;
+    const nothingRuns = { url: freeUrl, runDir: makeTestTempDir() };
+    const somethingElseListens = { url: cockpit.url, runDir: makeTestTempDir() };
+    const itsCockpitRuns = { url: cockpit.url, runDir: cockpit.runDir };
+    try {
+      for (const [where, place] of Object.entries({
+        nothingRuns,
+        somethingElseListens,
+        itsCockpitRuns,
+      })) {
+        const run = runCockpitScript('start', {
+          ...place,
+          simulator: true,
+          intercomEcho: 'banana',
+        });
+
+        expect(run.status, where).toBe(1);
+        expect(run.output, where).toContain(
+          'BENI_COCKPIT_INTERCOM_ECHO must be on or off, not banana',
+        );
+      }
+      expect(readdirSync(nothingRuns.runDir)).toEqual([]);
+      expect(readdirSync(somethingElseListens.runDir)).toEqual([]);
+      await expect(fetch(`${nothingRuns.url}/api/status`)).rejects.toThrow();
+      expect((await fetch(`${cockpit.url}/api/status`)).ok).toBe(true);
+    } finally {
+      // A script that took the typo for a value would have started a cockpit where nothing ran.
+      runCockpitScript('stop', { ...nothingRuns, simulator: true, intercomEcho: 'on' });
+      rmSync(nothingRuns.runDir, { recursive: true, force: true });
+      rmSync(somethingElseListens.runDir, { recursive: true, force: true });
+    }
+  });
 });
+
+/**
+ * How many frames of the intercom the tone is, as long as 0.5 s: the simulator gives it back as
+ * many frames loud, 360 ms later, when it echoes.
+ */
+const TONE_FRAMES = 25;
+
+/** The tone's frequency, in hertz, and its peak, in sixteen-bit samples: a clear sound. */
+const TONE_HZ = 440;
+const TONE_PEAK = 9_000;
+
+/**
+ * The simulated robot's microphone gives a chirp of 200 ms, ten frames, every 3 s, 150 frames: the
+ * first with its first frame, which the first client of the intercom hears from its start.
+ */
+const CHIRP_PERIOD_FRAMES = 150;
+
+/**
+ * How far from a chirp, in frames, the tone and the frames that are read from it keep. After a
+ * chirp, because Opus rings when the echo of a tone comes with it, as nebi's own test of the echo
+ * found, so the tone comes well after the chirp's ten frames. Before the next, to allow for a
+ * listener that missed the first frames of the microphone, whose count then meets that chirp that
+ * many frames sooner than the period says.
+ */
+const FRAMES_FROM_A_CHIRP = 25;
+
+/** The delay of the echo, in frames of the intercom: the simulator buffers that many first. */
+const ECHO_DELAY_FRAMES = ECHO_DELAY_MS / INTERCOM_FRAME_MS;
+
+/**
+ * How many frames of the microphone, given but not counted yet, the listener may be behind when the
+ * tone begins, before the echo slips out of the frames that are read: half a second, which a test
+ * process on a busy machine may be late by.
+ */
+const LISTENER_LAG_FRAMES = 25;
+
+/**
+ * How many frames of the microphone are read from the tone on: as many as the tone and the delay
+ * of its echo, which is where the echo ends, and the listener's lag to spare. The tone begins
+ * where all of them end before the next chirp (isBetweenChirps).
+ */
+const FRAMES_FROM_THE_TONE = TONE_FRAMES + ECHO_DELAY_FRAMES + LISTENER_LAG_FRAMES;
+
+/**
+ * How long the test waits for the microphone to give the frames that it needs: those up to where
+ * the tone may begin, before the tone, and those up to the end of the frames that are read from it,
+ * after the tone.
+ */
+const MICROPHONE_FRAMES_MS = 10_000;
+
+/** The tone, as the frames that nebi-cockpit's intercom takes: 20 ms of 48 kHz mono 16-bit samples. */
+function makeToneFrames(frameCount: number): Uint8Array[] {
+  const frames: Uint8Array[] = [];
+  for (let frame = 0; frame < frameCount; frame += 1) {
+    const bytes = new Uint8Array(INTERCOM_FRAME_BYTES);
+    const view = new DataView(bytes.buffer);
+    for (let sample = 0; sample < INTERCOM_FRAME_SAMPLES; sample += 1) {
+      const seconds = (frame * INTERCOM_FRAME_SAMPLES + sample) / INTERCOM_SAMPLE_RATE;
+      view.setInt16(
+        sample * 2,
+        Math.round(TONE_PEAK * Math.sin(2 * Math.PI * TONE_HZ * seconds)),
+        true,
+      );
+    }
+    frames.push(bytes);
+  }
+  return frames;
+}
+
+/**
+ * Whether a tone may begin when the listener has counted this many frames of the microphone: far
+ * enough from the chirp before, and early enough for the frames that are read from the tone on to
+ * end far enough before the next.
+ */
+function isBetweenChirps(frameCount: number): boolean {
+  const frameOfThePeriod = frameCount % CHIRP_PERIOD_FRAMES;
+  return (
+    frameOfThePeriod >= FRAMES_FROM_A_CHIRP &&
+    frameOfThePeriod + FRAMES_FROM_THE_TONE <= CHIRP_PERIOD_FRAMES - FRAMES_FROM_A_CHIRP
+  );
+}
+
+/**
+ * Says the tone on the cockpit's intercom, as a second client of it does, such as the cockpit's
+ * page, and tells how many of the frames that the simulated robot's microphone gives from the tone
+ * on are loud: the echo of the tone, which is as many as the tone, or none but the room's own
+ * sounds, which are faint. The tone begins between two chirps of the microphone, once the client
+ * has the speaker, and the frames are counted from there, so that what the handshake of the
+ * intercom took changes nothing. The cockpit must have sent the whole tone to the robot, or none
+ * loud would say nothing of the echo.
+ */
+async function countLoudFramesAfterATone(target: Cockpit): Promise<number> {
+  const listener = await listenToTheRobot(target.url);
+  try {
+    const sentBefore = await target.fetchFramesSent();
+    let first = 0;
+    const waitBetweenChirps = async (): Promise<void> => {
+      const isThere = (): boolean => isBetweenChirps(listener.countFrames());
+      expect(
+        await waitUntil(isThere, MICROPHONE_FRAMES_MS),
+        'the microphone came between chirps',
+      ).toBe(true);
+      first = listener.countFrames();
+    };
+    await talkOnTheIntercom(target.url, makeToneFrames(TONE_FRAMES), {
+      beforeTheFirstFrame: waitBetweenChirps,
+    });
+    const last = first + FRAMES_FROM_THE_TONE;
+    const read = (): boolean => listener.countFrames() >= last;
+    expect(await waitUntil(read, MICROPHONE_FRAMES_MS), 'the microphone went on').toBe(true);
+    const sent = (await target.fetchFramesSent()) - sentBefore;
+    expect(sent, 'the frames of the tone that the cockpit sent to the robot').toBe(TONE_FRAMES);
+    return listener.countLoudFrames(first, last);
+  } finally {
+    listener.close();
+  }
+}
 
 interface LogRecord {
   readonly event: string;
@@ -122,6 +317,11 @@ interface HeardFrame {
   readonly rms: number;
 }
 
+/** Whether a frame of the microphone is louder than the room. */
+function isLoud({ rms }: HeardFrame): boolean {
+  return rms > LOUD_FRAME_RMS;
+}
+
 /**
  * A second client of the intercom, as a person at the cockpit's page: it starts the intercom too,
  * and hears the simulated robot's microphone, which plays back what the robot is sent.
@@ -129,12 +329,19 @@ interface HeardFrame {
 interface RobotListener {
   /** The share of the frames heard between the two times that are louder than the room. */
   loudShareBetween(from: number, to: number): number;
+  /** How many frames of the microphone have come so far. */
+  countFrames(): number;
+  /**
+   * How many of the frames numbered from fromIndex up to before toIndex are louder than the room.
+   * The frames are numbered in the order that they came, from 0 for the first.
+   */
+  countLoudFrames(fromIndex: number, toIndex: number): number;
   close(): void;
 }
 
-async function listenToTheRobot(): Promise<RobotListener> {
+async function listenToTheRobot(cockpitUrl: string = cockpit.url): Promise<RobotListener> {
   const heard: HeardFrame[] = [];
-  const socket = new WebSocket(`${cockpit.url.replace('http:', 'ws:')}/ws/intercom`);
+  const socket = new WebSocket(`${cockpitUrl.replace('http:', 'ws:')}/ws/intercom`);
   socket.binaryType = 'arraybuffer';
   socket.addEventListener('message', (event) => {
     const data: unknown = event.data;
@@ -159,9 +366,11 @@ async function listenToTheRobot(): Promise<RobotListener> {
   return {
     loudShareBetween: (from, to) => {
       const frames = heard.filter(({ at }) => at >= from && at < to);
-      const loud = frames.filter(({ rms }) => rms > LOUD_FRAME_RMS);
+      const loud = frames.filter(isLoud);
       return frames.length === 0 ? 0 : loud.length / frames.length;
     },
+    countFrames: () => heard.length,
+    countLoudFrames: (fromIndex, toIndex) => heard.slice(fromIndex, toIndex).filter(isLoud).length,
     close: () => {
       socket.send(JSON.stringify({ type: 'stop' }));
       socket.close();
@@ -458,8 +667,12 @@ async function withSimulatedAlert(alert: SimulatedAlert, run: () => Promise<void
   }
 }
 
-async function postToTheCockpit(path: string, payload: object): Promise<void> {
-  const response = await fetch(`${cockpit.url}${path}`, {
+async function postToTheCockpit(
+  path: string,
+  payload: object,
+  cockpitUrl: string = cockpit.url,
+): Promise<void> {
+  const response = await fetch(`${cockpitUrl}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

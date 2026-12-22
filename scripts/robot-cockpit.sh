@@ -15,6 +15,14 @@
 # NEBI_COCKPIT_BIN      the nebi-cockpit command (default: the one of the robot/ uv project, which this
 #                       script installs first with uv sync --locked --project robot)
 # BENI_COCKPIT_SIM      "on" (default) starts the simulator; "off" starts against a real robot
+# BENI_COCKPIT_INTERCOM_ECHO
+#                       "on" (default): the simulator's microphone hears what is said through its
+#                       intercom, 360 ms later and at 0.6 of its level; "off" starts nebi-cockpit with
+#                       --no-intercom-echo, so that it does not. The real robot's microphone gave back
+#                       nothing of a short phrase in 11 tries of 12 (mmaudet/nebi#94). "off" holds for a
+#                       simulator that is connected from the cockpit's page later too, as with
+#                       BENI_COCKPIT_SIM=off. start refuses any other value, even where nebi-cockpit
+#                       runs already, which keeps the echo that it started with
 # BENI_COCKPIT_RUN_DIR  its working directory, where it keeps its log and this script's pid file
 #                       (default: .robot-cockpit)
 set -euo pipefail
@@ -50,6 +58,7 @@ read_settings() {
   COCKPIT_PORT="${BASH_REMATCH[1]}"
   BASE="http://127.0.0.1:$COCKPIT_PORT"
   SIM="${BENI_COCKPIT_SIM:-on}"
+  INTERCOM_ECHO="${BENI_COCKPIT_INTERCOM_ECHO:-on}"
 }
 
 # Usage: is_alive <pid>. A process that exited but was not reaped yet does not count.
@@ -92,6 +101,13 @@ die_with_log() {
 }
 
 start() {
+  # Strict, unlike BENI_COCKPIT_SIM: a value that this script took for "on" would start a cockpit that
+  # echoes, and a test that asked for none would hear its own tone back. It comes before anything
+  # that returns, so that a typo never passes silently, whatever runs on the port already.
+  case "$INTERCOM_ECHO" in
+    on | off) ;;
+    *) die "BENI_COCKPIT_INTERCOM_ECHO must be on or off, not $INTERCOM_ECHO" ;;
+  esac
   local pid
   if pid="$(find_cockpit_pid)"; then
     log "nebi-cockpit already runs on $BASE (pid $pid)"
@@ -112,6 +128,12 @@ start() {
   rm -f "$PID_FILE"
   local sim_flag=()
   [ "$SIM" = off ] || sim_flag=(--sim)
+  # The echo is nebi-cockpit's option, on its own line, not nebi's setting and not tied to --sim: the
+  # simulator that a cockpit started without a robot connects later has none either. A setting of this
+  # script's own would not get through the clean environment below, which lets only PYNEBI_* and
+  # NEBI_* pass.
+  local echo_flag=()
+  [ "$INTERCOM_ECHO" = on ] || echo_flag=(--no-intercom-echo)
   # A clean environment, so that no key of this shell reaches nebi-cockpit, which loads
   # extensions: only what it needs to run, and nebi's own settings, PYNEBI_* and NEBI_*.
   local environment=(HOME="$HOME" USER="${USER:-$(id -un)}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}")
@@ -120,10 +142,11 @@ start() {
   while IFS= read -r setting; do
     environment+=("$setting")
   done < <(env | grep -E '^(PYNEBI|NEBI)_[A-Za-z0-9_]*=' || true)
-  # env runs nebi-cockpit in its own place, so $! is nebi-cockpit's pid. The guarded expansion
-  # passes nothing for an empty array, which macOS's bash 3.2 would otherwise refuse under set -u,
-  # as it does when BENI_COCKPIT_SIM is off.
+  # env runs nebi-cockpit in its own place, so $! is nebi-cockpit's pid. The guarded expansions
+  # pass nothing for an empty array, which macOS's bash 3.2 would otherwise refuse under set -u,
+  # as it does when BENI_COCKPIT_SIM is off, or the echo is on.
   env -i "${environment[@]}" "$COCKPIT_BIN" serve ${sim_flag[@]+"${sim_flag[@]}"} \
+    ${echo_flag[@]+"${echo_flag[@]}"} \
     --host 127.0.0.1 --port "$COCKPIT_PORT" </dev/null >"$LOG_FILE" 2>&1 &
   pid=$!
   printf '%s\n' "$pid" >"$PID_FILE"
@@ -141,8 +164,10 @@ start() {
   done
   if [ "$SIM" = off ]; then
     log "nebi-cockpit is ready on $BASE (pid $pid); connect your robot from its UI at $BASE"
+    [ "$INTERCOM_ECHO" = on ] || log "a simulator that you connect there has no echo of its intercom"
   else
     log "nebi-cockpit is ready on $BASE (pid $pid), in simulator mode"
+    [ "$INTERCOM_ECHO" = on ] || log "the simulator has no echo of its intercom"
   fi
 }
 

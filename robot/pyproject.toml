@@ -14,12 +14,15 @@ package = false
 
 # From mmaudet/nebi at one commit, the same for the three. It is a maintained fork of lukaville/nebi,
 # whose last commit is from 2026-11-21: the fixes now land in the fork, which publishes nothing to
-# PyPI (#163). The commit is the fork's merge of mmaudet/nebi#62, from which POST /api/eyes/color
-# takes refresh_hz, how many times a second a held color is sent, from 5 to 50 (#170). It holds
-# what came before it in the fork too, such as the two parts in which the robot's firmware V26.11
-# sends each HMS fault, its module_id and its 16-bit fault_code, which nebi-lib 0.2.0 on PyPI reads
-# as unknown faults (#160), and is_paused, which the robot's emergency stop sets.
+# PyPI (#163). The commit is the fork's merge of mmaudet/nebi#96, which refuses the requests that
+# move the robot, Stand up included, while its emergency stop holds (mmaudet/nebi#93), on top of
+# mmaudet/nebi#95, from which nebi-cockpit serve takes --no-intercom-echo, to start the simulator
+# without the echo of its intercom (mmaudet/nebi#94, #199). It holds what came before in the fork
+# too, such as refresh_hz, from which POST /api/eyes/color takes how many times a second a held color
+# is sent, from 5 to 50 (#170), the two parts in which the robot's firmware V26.11 sends each HMS
+# fault, its module_id and its 16-bit fault_code, which nebi-lib 0.2.0 on PyPI reads as unknown
+# faults (#160), and is_paused, which the robot's emergency stop sets.
 [tool.uv.sources]
-nebi-cli = { git = "https://github.com/mmaudet/nebi", rev = "2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3", subdirectory = "nebi-cli" }
-nebi-cockpit = { git = "https://github.com/mmaudet/nebi", rev = "2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3", subdirectory = "nebi-cockpit" }
-nebi-lib = { git = "https://github.com/mmaudet/nebi", rev = "2bc9cec61a1a1248f8eaa31ccdf55a8333b33de3", subdirectory = "nebi-lib" }
+nebi-cli = { git = "https://github.com/mmaudet/nebi", rev = "5c6d8f42107b05bc6d819e9dcc4ffc532c72fb8c", subdirectory = "nebi-cli" }
+nebi-cockpit = { git = "https://github.com/mmaudet/nebi", rev = "5c6d8f42107b05bc6d819e9dcc4ffc532c72fb8c", subdirectory = "nebi-cockpit" }
+nebi-lib = { git = "https://github.com/mmaudet/nebi", rev = "5c6d8f42107b05bc6d819e9dcc4ffc532c72fb8c", subdirectory = "nebi-lib" }
