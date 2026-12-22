@@ -88,13 +88,13 @@ describe('the cockpit script', () => {
   // seldom gave: in 11 tries of 12, its microphone gave back nothing of a short phrase
   // (mmaudet/nebi#94). So this test, and the two after it, tell the echo from the room's own sounds.
   it("starts nebi-cockpit's simulator with the echo of its intercom, unless told to leave it out", async () => {
-    expect(await countLoudFramesAfterATone(cockpit.url)).toBeGreaterThanOrEqual(TONE_FRAMES / 2);
+    expect(await countLoudFramesAfterATone(cockpit)).toBeGreaterThanOrEqual(TONE_FRAMES / 2);
   });
 
   it("starts nebi-cockpit's simulator without the echo of its intercom, when told to", async () => {
     const withoutEcho = await startCockpit({ intercomEcho: false });
     try {
-      expect(await countLoudFramesAfterATone(withoutEcho.url)).toBe(0);
+      expect(await countLoudFramesAfterATone(withoutEcho)).toBe(0);
     } finally {
       withoutEcho.stop();
     }
@@ -107,7 +107,7 @@ describe('the cockpit script', () => {
     try {
       await postToTheCockpit('/api/connection', { mode: 'simulator' }, withoutSimulator.url);
 
-      expect(await countLoudFramesAfterATone(withoutSimulator.url)).toBe(0);
+      expect(await countLoudFramesAfterATone(withoutSimulator)).toBe(0);
     } finally {
       withoutSimulator.stop();
     }
@@ -162,19 +162,42 @@ const TONE_HZ = 440;
 const TONE_PEAK = 9_000;
 
 /**
- * How many frames of the simulated robot's microphone pass before the tone is said. It begins with
- * a chirp of 200 ms, ten frames, and Opus rings when the echo of a tone comes with it, as nebi's
- * own test of the echo found, so the tone comes after the chirp.
+ * The simulated robot's microphone gives a chirp of 200 ms, ten frames, every 3 s, 150 frames: the
+ * first with its first frame, which the first client of the intercom hears from its start.
  */
-const FRAMES_BEFORE_THE_TONE = 25;
+const CHIRP_PERIOD_FRAMES = 150;
 
 /**
- * How many frames of the microphone are read from the tone on: its echo ends 18 frames, 360 ms,
- * after the tone does, and the microphone's next chirp comes 3 s, 150 frames, after the first.
+ * How far from a chirp, in frames, the tone and the frames that are read from it keep. After a
+ * chirp, because Opus rings when the echo of a tone comes with it, as nebi's own test of the echo
+ * found, so the tone comes well after the chirp's ten frames. Before the next, to allow for a
+ * listener that missed the first frames of the microphone, whose count then meets that chirp that
+ * many frames sooner than the period says.
  */
-const FRAMES_FROM_THE_TONE = 80;
+const FRAMES_FROM_A_CHIRP = 25;
 
-/** How long the microphone may take to give the frames that come before the tone. */
+/** The delay of the echo, in frames of the intercom: the simulator buffers that many first. */
+const ECHO_DELAY_FRAMES = ECHO_DELAY_MS / INTERCOM_FRAME_MS;
+
+/**
+ * How many frames of the microphone, given but not counted yet, the listener may be behind when the
+ * tone begins, before the echo slips out of the frames that are read: half a second, which a test
+ * process on a busy machine may be late by.
+ */
+const LISTENER_LAG_FRAMES = 25;
+
+/**
+ * How many frames of the microphone are read from the tone on: as many as the tone and the delay
+ * of its echo, which is where the echo ends, and the listener's lag to spare. The tone begins
+ * where all of them end before the next chirp (isBetweenChirps).
+ */
+const FRAMES_FROM_THE_TONE = TONE_FRAMES + ECHO_DELAY_FRAMES + LISTENER_LAG_FRAMES;
+
+/**
+ * How long the test waits for the microphone to give the frames that it needs: those up to where
+ * the tone may begin, before the tone, and those up to the end of the frames that are read from it,
+ * after the tone.
+ */
 const MICROPHONE_FRAMES_MS = 10_000;
 
 /** The tone, as the frames that nebi-cockpit's intercom takes: 20 ms of 48 kHz mono 16-bit samples. */
@@ -197,23 +220,48 @@ function makeToneFrames(frameCount: number): Uint8Array[] {
 }
 
 /**
- * Says the tone on the cockpit's intercom, as a second client of it does, such as the cockpit's
- * page, once the simulated robot's microphone has passed its first chirp, and tells how many of the
- * frames of that microphone are loud from then on: the echo of the tone, which is as many as the
- * tone, or none but the room's own sounds, which are faint.
+ * Whether a tone may begin when the listener has counted this many frames of the microphone: far
+ * enough from the chirp before, and early enough for the frames that are read from the tone on to
+ * end far enough before the next.
  */
-async function countLoudFramesAfterATone(cockpitUrl: string): Promise<number> {
-  const listener = await listenToTheRobot(cockpitUrl);
+function isBetweenChirps(frameCount: number): boolean {
+  const frameOfThePeriod = frameCount % CHIRP_PERIOD_FRAMES;
+  return (
+    frameOfThePeriod >= FRAMES_FROM_A_CHIRP &&
+    frameOfThePeriod + FRAMES_FROM_THE_TONE <= CHIRP_PERIOD_FRAMES - FRAMES_FROM_A_CHIRP
+  );
+}
+
+/**
+ * Says the tone on the cockpit's intercom, as a second client of it does, such as the cockpit's
+ * page, and tells how many of the frames that the simulated robot's microphone gives from the tone
+ * on are loud: the echo of the tone, which is as many as the tone, or none but the room's own
+ * sounds, which are faint. The tone begins between two chirps of the microphone, once the client
+ * has the speaker, and the frames are counted from there, so that what the handshake of the
+ * intercom took changes nothing. The cockpit must have sent the whole tone to the robot, or none
+ * loud would say nothing of the echo.
+ */
+async function countLoudFramesAfterATone(target: Cockpit): Promise<number> {
+  const listener = await listenToTheRobot(target.url);
   try {
-    const passed = (): boolean => listener.countFrames() >= FRAMES_BEFORE_THE_TONE;
-    expect(await waitUntil(passed, MICROPHONE_FRAMES_MS), 'the microphone gave its frames').toBe(
-      true,
-    );
-    const first = listener.countFrames();
-    await talkOnTheIntercom(cockpitUrl, makeToneFrames(TONE_FRAMES));
+    const sentBefore = await target.fetchFramesSent();
+    let first = 0;
+    const waitBetweenChirps = async (): Promise<void> => {
+      const isThere = (): boolean => isBetweenChirps(listener.countFrames());
+      expect(
+        await waitUntil(isThere, MICROPHONE_FRAMES_MS),
+        'the microphone came between chirps',
+      ).toBe(true);
+      first = listener.countFrames();
+    };
+    await talkOnTheIntercom(target.url, makeToneFrames(TONE_FRAMES), {
+      beforeTheFirstFrame: waitBetweenChirps,
+    });
     const last = first + FRAMES_FROM_THE_TONE;
     const read = (): boolean => listener.countFrames() >= last;
     expect(await waitUntil(read, MICROPHONE_FRAMES_MS), 'the microphone went on').toBe(true);
+    const sent = (await target.fetchFramesSent()) - sentBefore;
+    expect(sent, 'the frames of the tone that the cockpit sent to the robot').toBe(TONE_FRAMES);
     return listener.countLoudFrames(first, last);
   } finally {
     listener.close();

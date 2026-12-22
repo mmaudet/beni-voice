@@ -167,17 +167,29 @@ export function countIntercomFrames(wav: Uint8Array): number {
   return audio.ok ? audio.frames.length : 0;
 }
 
+/** What a test may ask of talkOnTheIntercom besides the frames to say. */
+export interface TalkOptions {
+  /**
+   * Awaited once the client has the speaker, before the first frame is sent: a test that listens to
+   * the microphone reads from it where the microphone is when the frames begin, and may let them
+   * begin later.
+   */
+  readonly beforeTheFirstFrame?: () => Promise<void>;
+}
+
 /**
  * Says the frames on nebi-cockpit's intercom as a second client does, such as the cockpit's own
  * page: it starts the intercom, takes the speaker, sends each frame shortly before its time, and
  * lets the speaker go once the last one has played. The simulator plays them on its speaker.
  * Whether its microphone hears them back, 360 ms later and at 0.6 of their level, depends on how
  * the cockpit was started: it does, unless the cockpit was started without the echo of its
- * intercom.
+ * intercom. A test that listens to the microphone meanwhile learns when the frames begin from
+ * beforeTheFirstFrame, whatever the handshake of the intercom took.
  */
 export async function talkOnTheIntercom(
   cockpitUrl: string,
   frames: readonly Uint8Array[],
+  { beforeTheFirstFrame }: TalkOptions = {},
 ): Promise<void> {
   const socket = new WebSocket(`${cockpitUrl.replace('http:', 'ws:')}/ws/intercom`);
   socket.binaryType = 'arraybuffer';
@@ -208,6 +220,7 @@ export async function talkOnTheIntercom(
     if (!(await waitUntil(() => states.some((state) => state.talking === true), 5_000))) {
       throw new Error("nebi-cockpit did not give the test's client the speaker");
     }
+    await beforeTheFirstFrame?.();
     const startedAt = Date.now();
     for (const [index, frame] of frames.entries()) {
       await sleep(Math.max(0, startedAt + index * INTERCOM_FRAME_MS - LEAD_MS - Date.now()));
