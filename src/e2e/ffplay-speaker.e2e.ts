@@ -52,6 +52,15 @@ describe('the ffplay speaker', () => {
       expect(playback.ok).toBe(false);
     },
   );
+
+  it('plays audio that ends before the samples its header says, as audio with its silence cut does, and ends well', async () => {
+    const playing = makeFfplaySpeaker({ signal: new AbortController().signal }).start();
+    playing.write(FIRST_HALF_SECOND);
+
+    const playback = await playing.finish();
+
+    expect(playback).toEqual({ ok: true });
+  });
 });
 
 /** Starts ffplay, gives it the audio if any, and lets it run so many milliseconds. */

@@ -4,9 +4,11 @@ import { beforeAll, describe, expect, inject, it } from 'vitest';
 import { makePhononVoice } from '../adapters/phonon-voice.ts';
 import type { SpeechLimits } from '../adapters/speech-stream.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
+import { computeWavAudioMs } from '../audio/wav.ts';
 import type { Config } from '../config.ts';
+import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
-import { gatherSpeech } from '../conversation/speech.ts';
+import { gatherSpeech, renderPhrase } from '../conversation/speech.ts';
 import {
   BeniVoiceProcess,
   fetchTestConfig,
@@ -83,6 +85,58 @@ describe("Phonon's voice", () => {
       for (const word of ['bonjour', 'beau', 'paris']) {
         expect(transcript).toContain(word);
       }
+    } finally {
+      session.abort();
+    }
+  });
+
+  it('still has the transcription service hear the last word of a sentence once the silence that ends its audio is cut', async () => {
+    const session = new AbortController();
+    try {
+      const transcriber = makeTranscriptionClient({
+        url: config.transcriptionUrl,
+        signal: session.signal,
+      });
+
+      const rendered = await renderPhrase(
+        [makeVoice(session.signal)],
+        "Bonjour, il fait beau aujourd'hui à Paris.",
+        'fr',
+      );
+      if (!rendered.ok) {
+        throw new Error(`Phonon did not speak: ${rendered.error}`);
+      }
+      const heard = await transcriber.transcribe(rendered.wav, 'fr');
+
+      expect(heard.ok ? 'heard' : heard.error).toBe('heard');
+      expect(heard.ok ? heard.text.toLowerCase() : '').toContain('paris');
+    } finally {
+      session.abort();
+    }
+  });
+
+  it('has the listening cue last less than 0.8 s, and its last word still heard, once the silence that ends its audio is cut', async () => {
+    const session = new AbortController();
+    try {
+      const transcriber = makeTranscriptionClient({
+        url: config.transcriptionUrl,
+        signal: session.signal,
+      });
+
+      const rendered = await renderPhrase(
+        [makeVoice(session.signal)],
+        SPOKEN_MESSAGES.fr.listeningCue,
+        'fr',
+      );
+      if (!rendered.ok) {
+        throw new Error(`Phonon did not speak: ${rendered.error}`);
+      }
+      const heard = await transcriber.transcribe(rendered.wav, 'fr');
+
+      // Phonon ends the cue with a silence that the cut leaves 50 ms of (see SILENCE_LEVEL_DBFS).
+      expect(computeWavAudioMs(rendered.wav)).toBeLessThan(800);
+      expect(heard.ok ? 'heard' : heard.error).toBe('heard');
+      expect(heard.ok ? heard.text.toLowerCase() : '').toContain('écoute');
     } finally {
       session.abort();
     }

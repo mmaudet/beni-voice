@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type AudioFrame, FRAME_SAMPLES } from './frames.ts';
-import { LevelWindow } from './level.ts';
+import { fromDbfs, LevelWindow } from './level.ts';
 
 // dBFS counts from a sample of 32768, the full scale of 16 bits, which is 0 dBFS: half of it is
 // minus 6.02 dBFS, a tenth of it minus 20 dBFS. The expected values are worked out by hand from
@@ -105,5 +105,23 @@ describe('the level of a window of frames, in dBFS', () => {
 
     expect(level.rmsDbfs).toBe(Number.NEGATIVE_INFINITY);
     expect(level.peakDbfs).toBe(Number.NEGATIVE_INFINITY);
+  });
+});
+
+describe('the amplitude of a level in dBFS', () => {
+  it('is the full scale of 16 bits, 32768, at 0 dBFS', () => {
+    expect(fromDbfs(0)).toBe(32_768);
+  });
+
+  it('is a tenth of it at minus 20 dBFS, and half of it at minus 6.02 dBFS', () => {
+    expect(fromDbfs(-20)).toBeCloseTo(3_276.8, 5);
+    expect(fromDbfs(-6.02)).toBeCloseTo(16_384, -1);
+  });
+
+  it('is what the level of a sample, in dBFS, comes back to', () => {
+    const window = new LevelWindow();
+    window.add(constantFrame(1_234));
+
+    expect(fromDbfs(window.take().peakDbfs)).toBeCloseTo(1_234, 5);
   });
 });

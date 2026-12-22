@@ -43,3 +43,8 @@ export class LevelWindow {
 function toDbfs(amplitude: number): number {
   return 20 * Math.log10(amplitude / FULL_SCALE);
 }
+
+/** The amplitude of a sample at a level in dBFS, as toDbfs counts it: 32768 for 0 dBFS. */
+export function fromDbfs(dbfs: number): number {
+  return FULL_SCALE * 10 ** (dbfs / 20);
+}

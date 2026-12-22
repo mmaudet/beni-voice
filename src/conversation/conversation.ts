@@ -1,4 +1,5 @@
 import { type AudioFrame, encodeFramesAsWav } from '../audio/frames.ts';
+import { joinBytes } from '../audio/join-bytes.ts';
 import { computeWavAudioMs, isPlayableWav } from '../audio/wav.ts';
 import { describeError, makeFailureLogger } from '../errors.ts';
 import { hasWords } from '../text.ts';
@@ -52,14 +53,7 @@ import {
   type QuestionSettings,
 } from './question-listening.ts';
 import { SOURCES, type SourceName } from './sources.ts';
-import {
-  askForSpeech,
-  gatherSpeech,
-  joinPieces,
-  NO_AUDIO,
-  renderPhrase,
-  takeUntil,
-} from './speech.ts';
+import { askForSpeech, gatherSpeech, NO_AUDIO, renderPhrase, takeUntil } from './speech.ts';
 import { computeTextLength } from './spoken-answer.ts';
 import { WakeListening } from './wake-listening.ts';
 
@@ -323,8 +317,9 @@ function isSaidToItsEnd({ attempts, firstAudioAt, cutOnTheRobot }: Spoken): bool
 }
 
 /**
- * How much of a voice's audio comes before Beni plays it on the Mac. It absorbs the start of
- * Gradium's stream, which can run up to 0.1 s behind real time.
+ * How much of a voice's audio comes before Beni plays it on the Mac, the silence that the cut holds
+ * back until a sound follows it counted: the speaker may start with less to play. It absorbs the
+ * start of Gradium's stream, which can run up to 0.1 s behind real time.
  */
 const PLAYBACK_START_MS = 250;
 
@@ -2085,7 +2080,9 @@ export class Conversation {
 
   /**
    * Hands the voice's pieces to the playing audio as they come, from the moment PLAYBACK_START_MS
-   * of audio has come, or once the voice is done if it gave less.
+   * of audio has come, or once the voice is done if it gave less. The audio that has come is all
+   * that the voice has given, so it counts the silence that waits for a sound, which the playing
+   * audio does not get before the sound.
    */
   async #streamTheVoice(
     voice: VoiceProvider,
@@ -2102,18 +2099,22 @@ export class Conversation {
           : { kind: 'cut', error: piece.error, firstAudioAt };
       }
       if (firstAudioAt !== null) {
-        playing.write(piece.bytes);
+        if (piece.bytes.length > 0) {
+          playing.write(piece.bytes);
+        }
         continue;
       }
-      waiting.push(piece.bytes);
-      if (computeWavAudioMs(joinPieces(waiting)) >= PLAYBACK_START_MS) {
+      if (piece.bytes.length > 0) {
+        waiting.push(piece.bytes);
+      }
+      if (computeWavAudioMs(joinBytes(waiting)) + piece.heldMs >= PLAYBACK_START_MS) {
         firstAudioAt = this.#startSpeaking(playing, waiting, text);
       }
     }
     if (firstAudioAt !== null) {
       return { kind: 'whole', firstAudioAt };
     }
-    return isPlayableWav(joinPieces(waiting))
+    return isPlayableWav(joinBytes(waiting))
       ? { kind: 'whole', firstAudioAt: this.#startSpeaking(playing, waiting, text) }
       : { kind: 'failed', error: NO_AUDIO };
   }

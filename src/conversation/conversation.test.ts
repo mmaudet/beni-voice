@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
-import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
+import { computeWavAudioMs, encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { computeOfferedName, makeChatBrain } from './chat-brain.ts';
 import { Conversation } from './conversation.ts';
 import type { SessionLanguage } from './language.ts';
@@ -351,11 +351,12 @@ interface FakeVoice {
 }
 
 /**
- * A step of a fake voice, so long after the request: a piece with so many milliseconds of silence,
- * the first one with the header, or the failure that ends the voice.
+ * A step of a fake voice, so long after the request: a piece with so many milliseconds of audio,
+ * the first one with the header, or the failure that ends the voice. The audio is silence, but for
+ * the first loudMs of it, which are a loud voice.
  */
 type FakeStep =
-  | { readonly atMs: number; readonly audioMs: number }
+  | { readonly atMs: number; readonly audioMs: number; readonly loudMs?: number }
   | { readonly atMs: number; readonly error: string }
   /** The presenter quits, as with Ctrl-C, which aborts the request: the voice fails with quitError. */
   | { readonly atMs: number; readonly quitError: string }
@@ -406,6 +407,9 @@ interface FakePlayback {
 const FAKE_SAMPLE_RATE = 100;
 const FAKE_MS_PER_BYTE = 5;
 
+/** What each byte of the samples of a loud step holds: samples of 0x4040, a half of full scale. */
+const LOUD_BYTE = 0x40;
+
 /** What a fake voice gives for the text: its audio in pieces, in order, or why it cannot speak. */
 function* speakAsAFakeVoice(
   voice: FakeVoice,
@@ -442,7 +446,17 @@ function* takeFakeSteps(
   const { clock } = surroundings;
   const askedAt = clock.now();
   const audioMs = steps.reduce((total, step) => total + ('audioMs' in step ? step.audioMs : 0), 0);
-  const wav = encodeWav(new Uint8Array(audioMs / FAKE_MS_PER_BYTE), FAKE_SAMPLE_RATE);
+  const pcm = new Uint8Array(audioMs / FAKE_MS_PER_BYTE);
+  let painted = 0;
+  for (const step of steps) {
+    if ('audioMs' in step) {
+      if (step.loudMs !== undefined) {
+        pcm.fill(LOUD_BYTE, painted, painted + step.loudMs / FAKE_MS_PER_BYTE);
+      }
+      painted += step.audioMs / FAKE_MS_PER_BYTE;
+    }
+  }
+  const wav = encodeWav(pcm, FAKE_SAMPLE_RATE);
   let sent = 0;
   for (const step of steps) {
     clock.advance(askedAt + step.atMs - clock.now());
@@ -601,6 +615,8 @@ interface Beni {
   readonly speaker: SpeakerEvent[];
   /** What Beni asked the robot to say. */
   readonly said: string[];
+  /** How many milliseconds of audio the robot's body got for each of the texts it was asked to say. */
+  readonly saidAudioMs: number[];
   /** The phases shown and the commands to the robot's body, in order. */
   readonly timeline: string[];
   readonly shown: TurnEvent[];
@@ -650,6 +666,7 @@ function setUp(script: Script = {}): Beni {
     played: [],
     speaker: [],
     said: [],
+    saidAudioMs: [],
     timeline: [],
     shown: [],
     logs: [],
@@ -779,6 +796,7 @@ function setUp(script: Script = {}): Beni {
         return audio;
       }
       beni.played.push(hearText(audio.wav));
+      beni.saidAudioMs.push(computeWavAudioMs(audio.wav));
       if (
         robot.hearsTheWakePhraseWhileSaying === text &&
         (await hearTheWakePhrase()) === 'stopped'
@@ -5035,6 +5053,279 @@ describe('the voice chain', () => {
     expect(timingsOf(beni)?.synthesis).toEqual([
       { voice: 'gradium', durationMs: 200, outcome: 'failed' },
       { voice: 'say', durationMs: 300, outcome: 'spoke' },
+    ]);
+  });
+});
+
+/**
+ * A voice that says its text for 0.6 s and goes on in silence for 1.2 s, as a voice does that pads
+ * what it says: its audio ends 1.2 s after its last sound.
+ */
+const VOICE_WITH_A_SILENT_END: FakeVoice = {
+  name: 'phonon',
+  steps: [
+    { atMs: 0, audioMs: 600, loudMs: 600 },
+    { atMs: 0, audioMs: 1_200 },
+  ],
+};
+
+/**
+ * A voice that says a short word, for 0.2 s, and ends its audio with 1.2 s of silence, as a server
+ * that streams gives it, in pieces of 80 ms: the word fills the first two and half of the third.
+ */
+const A_SHORT_WORD_AND_A_SILENT_END: FakeVoice = {
+  name: 'phonon',
+  steps: [
+    { atMs: 0, audioMs: 80, loudMs: 80 },
+    { atMs: 80, audioMs: 80, loudMs: 80 },
+    { atMs: 160, audioMs: 80, loudMs: 40 },
+    ...Array.from({ length: 14 }, (_, index) => ({ atMs: 240 + 80 * index, audioMs: 80 })),
+    { atMs: 1_360, audioMs: 40 },
+  ],
+};
+
+/**
+ * How many milliseconds of audio each speech got, in order: each playback of the Mac's speaker, or
+ * each text that the robot's body was asked to say.
+ */
+function audioMsOf(beni: Beni, output: 'mac' | 'robot'): number[] {
+  if (output === 'robot') {
+    return beni.saidAudioMs;
+  }
+  const playbacks: number[] = [];
+  for (const event of beni.speaker) {
+    if (typeof event === 'object' && 'startedAtMs' in event) {
+      playbacks.push(0);
+    } else if (typeof event === 'object' && 'audioMs' in event) {
+      playbacks.push((playbacks.pop() ?? 0) + event.audioMs);
+    }
+  }
+  return playbacks;
+}
+
+describe('the silence that ends what Beni says', () => {
+  it.each(['mac', 'robot'] as const)(
+    'is cut to 50 ms from the listening cue, said on the %s',
+    async (output) => {
+      const beni = setUp({
+        output,
+        wakeWord: {},
+        listeningCue: true,
+        voices: [VOICE_WITH_A_SILENT_END],
+      });
+
+      await beginTheCue(beni);
+
+      // 0.6 s of the voice, and 50 ms of the 1.2 s of silence that follow it.
+      expect(audioMsOf(beni, output)).toEqual([650]);
+    },
+  );
+
+  it.each(['mac', 'robot'] as const)(
+    'is cut to 50 ms from a phrase that Beni says as it reads Twake, and from the answer that follows it, on the %s',
+    async (output) => {
+      const beni = setUp({
+        output,
+        voices: [VOICE_WITH_A_SILENT_END],
+        chatReplies: [
+          callingTool('twake-dav__get_todays_schedule'),
+          { ok: true, text: 'Vous avez le point équipe à dix heures.' },
+        ],
+      });
+      await beni.conversation.renderAcknowledgements();
+
+      await askAQuestion(beni);
+
+      expect(audioMsOf(beni, output)).toEqual([650, 650]);
+    },
+  );
+
+  it.each(['mac', 'robot'] as const)(
+    'is cut to 50 ms from what Beni says when it did not understand, on the %s',
+    async (output) => {
+      const beni = setUp({
+        output,
+        voices: [VOICE_WITH_A_SILENT_END],
+        transcription: { ok: true, text: '' },
+      });
+
+      await askAQuestion(beni);
+
+      expect(beni.synthesized).toEqual([
+        { text: "Désolé, je n'ai pas compris. Pouvez-vous répéter ?", language: 'fr' },
+      ]);
+      expect(audioMsOf(beni, output)).toEqual([650]);
+    },
+  );
+
+  it.each(['mac', 'robot'] as const)(
+    'is cut to 50 ms from the apology of Beni when the model fails, on the %s',
+    async (output) => {
+      const beni = setUp({
+        output,
+        voices: [VOICE_WITH_A_SILENT_END],
+        chatReplies: [{ ok: false, error: 'the model did not answer within 8 s' }],
+      });
+
+      await askAQuestion(beni);
+
+      expect(beni.synthesized).toEqual([
+        { text: 'Désolé, je ne peux pas vous répondre pour le moment.', language: 'fr' },
+      ]);
+      expect(audioMsOf(beni, output)).toEqual([650]);
+    },
+  );
+
+  it.each(['mac', 'robot'] as const)(
+    'leaves the voice of a fake that has no sound as it is, on the %s',
+    async (output) => {
+      const beni = setUp({
+        output,
+        voices: [
+          {
+            name: 'phonon',
+            steps: [
+              { atMs: 0, audioMs: 600 },
+              { atMs: 0, audioMs: 1_200 },
+            ],
+          },
+        ],
+      });
+
+      await askAQuestion(beni);
+
+      expect(audioMsOf(beni, output)).toEqual([1_800]);
+    },
+  );
+
+  it('has the Mac start the speaker as it did when the voice streams, 0.25 s of audio after the request, and cuts what ends the audio', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 100, loudMs: 100 },
+            { atMs: 200, audioMs: 100, loudMs: 100 },
+            { atMs: 300, audioMs: 100, loudMs: 100 },
+            { atMs: 400, audioMs: 900 },
+          ],
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      { audioMs: 300, atMs: 300 },
+      { audioMs: 50, atMs: 400 },
+      'finished',
+    ]);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(300);
+  });
+
+  it('has the Mac start the speaker once the voice has given 0.25 s of audio, the silence that waits for a sound included, as it did', async () => {
+    const beni = setUp({ voices: [A_SHORT_WORD_AND_A_SILENT_END] });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      // The 4th piece comes 0.24 s after the request, and brings what the voice has given to 0.32 s,
+      // of which 0.2 s are the word and the rest waits for a sound, which does not come.
+      { audioMs: 200, atMs: 240 },
+      // Of the 1.2 s that end the audio, 50 ms go on once the voice is done.
+      { audioMs: 50, atMs: 1_360 },
+      'finished',
+    ]);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(240);
+  });
+
+  it('has the Mac start the speaker once the voice has given 0.25 s of audio, though a pause after a short word waits for a sound, and sends the pause on whole with that sound', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'phonon',
+          steps: [
+            { atMs: 0, audioMs: 80, loudMs: 80 },
+            { atMs: 80, audioMs: 80, loudMs: 80 },
+            { atMs: 160, audioMs: 80, loudMs: 40 },
+            { atMs: 240, audioMs: 80 },
+            { atMs: 320, audioMs: 80 },
+            { atMs: 400, audioMs: 80, loudMs: 80 },
+          ],
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      { audioMs: 200, atMs: 240 },
+      // The pause of 0.2 s goes on whole with the sound that follows it.
+      { audioMs: 280, atMs: 400 },
+      'finished',
+    ]);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(240);
+  });
+
+  it('holds the silence of a streamed answer until the voice goes on, which sends it on whole', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 300, loudMs: 300 },
+            { atMs: 200, audioMs: 400 },
+            { atMs: 300, audioMs: 200, loudMs: 200 },
+            { atMs: 400, audioMs: 1_200 },
+          ],
+        },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      // The first 0.3 s of the voice go on as soon as they come, as they did.
+      { audioMs: 300, atMs: 100 },
+      // The pause of 0.4 s goes on with the voice that follows it, which is hers.
+      { audioMs: 600, atMs: 300 },
+      // Of the 1.2 s that end the audio, 50 ms go on once the voice is done.
+      { audioMs: 50, atMs: 400 },
+      'finished',
+    ]);
+    expect(timingsOf(beni)?.firstAudioMs).toBe(100);
+  });
+
+  it('gives the Mac what the voice said before it failed, whole, and cuts its voice as it did', async () => {
+    const beni = setUp({
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 300, loudMs: 300 },
+            { atMs: 200, audioMs: 400 },
+            { atMs: 2_100, error: 'Gradium sent nothing for 2 s' },
+          ],
+        },
+        { name: 'say' },
+      ],
+    });
+
+    await askAQuestion(beni);
+
+    expect(beni.voicesAsked).toEqual(['gradium']);
+    expect(beni.speaker).toEqual([
+      { startedAtMs: 0 },
+      { audioMs: 300, atMs: 100 },
+      { audioMs: 400, atMs: 2_100 },
+      { stoppedAtMs: 2_100 },
+    ]);
+    expect(timingsOf(beni)?.synthesis).toEqual([
+      { voice: 'gradium', durationMs: 2_100, outcome: 'cut' },
     ]);
   });
 });

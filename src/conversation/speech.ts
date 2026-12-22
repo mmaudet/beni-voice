@@ -1,3 +1,5 @@
+import { joinBytes } from '../audio/join-bytes.ts';
+import { SilentEndCutter } from '../audio/silent-end.ts';
 import { isPlayableWav } from '../audio/wav.ts';
 import { describeError } from '../errors.ts';
 import type { SessionLanguage } from './language.ts';
@@ -7,20 +9,59 @@ import type { Clock, SpeechPiece, Synthesis, VoiceProvider } from './ports.ts';
 export const NO_AUDIO = 'gave no audio';
 
 /**
- * Asks the voice for the text's audio, until the signal, if given, aborts the request. A voice that
- * throws breaks its contract: its throw ends its pieces as a failure, so that the next voice still
- * gets its turn.
+ * A piece of what a voice said, once the silence that ends its audio is cut: the bytes that go on
+ * now, which may be none, and how many milliseconds of the audio that the voice has given are held
+ * back, as a run of silence that waits for a sound or for the end. What the voice has given is what
+ * has gone on and what is held back, which is what a reader counts that waits for some audio.
+ */
+export type CutSpeechPiece =
+  | { readonly ok: true; readonly bytes: Uint8Array; readonly heldMs: number }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Asks the voice for the text's audio, until the signal, if given, aborts the request. The pieces
+ * that this gives end at most 50 ms after the voice's last sound, as voices end what they say with
+ * silence, which the Mac would play and the robot would wait through: SILENCE_LEVEL_DBFS has what
+ * Phonon and say end with. The silence before the voice and between its sounds is left as it is,
+ * and so is the audio of a voice with no sound at all. A run of silence goes on once a sound
+ * follows it, so that a voice that streams has its sounds go on as they come: a piece of the voice
+ * that holds nothing but such silence is given with none of its bytes, and says how much audio is
+ * held back.
+ *
+ * A voice that throws breaks its contract: its throw ends its pieces as a failure, so that the next
+ * voice still gets its turn. What the voice said before it failed or threw is all given, as it came.
  */
 export async function* askForSpeech(
   voice: VoiceProvider,
   text: string,
   language: SessionLanguage,
   signal?: AbortSignal,
-): AsyncGenerator<SpeechPiece> {
+): AsyncGenerator<CutSpeechPiece> {
+  const cutter = new SilentEndCutter();
   try {
-    yield* voice.synthesize(text, language, signal);
+    for await (const piece of voice.synthesize(text, language, signal)) {
+      if (piece.ok) {
+        const bytes = cutter.push(piece.bytes);
+        const heldMs = cutter.computeHeldMs();
+        if (bytes.length > 0 || heldMs > 0) {
+          yield { ok: true, bytes, heldMs };
+        }
+      } else {
+        yield* asPieces(cutter.release());
+        yield piece;
+      }
+    }
+    yield* asPieces(cutter.end());
   } catch (error: unknown) {
+    yield* asPieces(cutter.release());
     yield { ok: false, error: describeError(error) };
+  }
+}
+
+/** The bytes as a piece that holds nothing back, or none when there are none. */
+function* asPieces(bytes: Uint8Array): Generator<CutSpeechPiece> {
+  if (bytes.length > 0) {
+    yield { ok: true, bytes, heldMs: 0 };
   }
 }
 
@@ -55,7 +96,7 @@ export async function gatherSpeech(pieces: AsyncIterable<SpeechPiece>): Promise<
     }
     received.push(piece.bytes);
   }
-  const wav = joinPieces(received);
+  const wav = joinBytes(received);
   return isPlayableWav(wav) ? { ok: true, wav } : { ok: false, error: NO_AUDIO };
 }
 
@@ -82,15 +123,4 @@ export async function renderPhrase(
     reasons.push(`${voice.name}: ${speech.error}`);
   }
   return { ok: false, error: reasons.join('; ') };
-}
-
-/** Joins a voice's pieces, in order, into one run of bytes. */
-export function joinPieces(pieces: readonly Uint8Array[]): Uint8Array {
-  const whole = new Uint8Array(pieces.reduce((length, piece) => length + piece.length, 0));
-  let offset = 0;
-  for (const piece of pieces) {
-    whole.set(piece, offset);
-    offset += piece.length;
-  }
-  return whole;
 }
