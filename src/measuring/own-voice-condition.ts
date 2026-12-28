@@ -45,3 +45,25 @@ export function labelOwnVoiceCondition(condition: OwnVoiceCondition, phrase: str
     ? 'nobody speaking'
     : `"${phrase}" at ${String(condition.distanceM)} m`;
 }
+
+/** What the presenter is asked to do in a try of the condition, as the line that opens the run says it. */
+export function askOwnVoiceCondition(condition: OwnVoiceCondition, phrase: string): string {
+  return condition.kind === 'nobody'
+    ? 'stay silent while Beni says its answer'
+    : `say "${phrase}" over Beni's answer, and press Enter as each phrase ends`;
+}
+
+/** What the presenter is told as a try of the condition is about to begin. */
+export function announceOwnVoiceTry(condition: OwnVoiceCondition, phrase: string): string {
+  return (
+    'Beni says one of its long answers in a second: ' +
+    (condition.kind === 'nobody'
+      ? 'stay silent.'
+      : `say "${phrase}" over it, and press Enter as each phrase ends.`)
+  );
+}
+
+/** Whether the presenter says the phrase in the condition, and marks where each ends with Enter. */
+export function marksPhrases(condition: OwnVoiceCondition): boolean {
+  return condition.kind === 'phrase';
+}

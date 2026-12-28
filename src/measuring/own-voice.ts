@@ -5,7 +5,13 @@ import { computeFrameCount } from '../conversation/question-listening.ts';
 import { describeError } from '../errors.ts';
 import type { AnswerOutput, AnswerSaid } from './answers.ts';
 import { EchoTrace } from './echo-trace.ts';
-import { labelOwnVoiceCondition, type OwnVoiceCondition } from './own-voice-condition.ts';
+import {
+  announceOwnVoiceTry,
+  askOwnVoiceCondition,
+  labelOwnVoiceCondition,
+  marksPhrases,
+  type OwnVoiceCondition,
+} from './own-voice-condition.ts';
 import {
   type AnswerSecond,
   type PhraseScore,
@@ -117,10 +123,7 @@ export class OwnVoice implements TriesMeasurement {
     this.name = `own voice, ${labelOwnVoiceCondition(options.condition, options.phrase)}`;
     const { output, microphone, gainDb } = options.runner;
     this.#label = formatLabel({ measurement: this.name, output, microphone, gainDb });
-    this.asks =
-      options.condition.kind === 'nobody'
-        ? 'stay silent while Beni says its answer'
-        : `say "${options.phrase}" over Beni's answer, and press Enter as each phrase ends`;
+    this.asks = askOwnVoiceCondition(options.condition, options.phrase);
   }
 
   observe(): void {
@@ -131,12 +134,7 @@ export class OwnVoice implements TriesMeasurement {
     const { answers, condition, phrase } = this.#options;
     const index = this.#started % answers.count;
     this.#started += 1;
-    say(
-      'Beni says one of its long answers in a second: ' +
-        (condition.kind === 'nobody'
-          ? 'stay silent.'
-          : `say "${phrase}" over it, and press Enter as each phrase ends.`),
-    );
+    say(announceOwnVoiceTry(condition, phrase));
     return new OwnVoiceTry({
       ...this.#options,
       label: this.#label,
@@ -209,7 +207,7 @@ class OwnVoiceTry implements Try {
   }
 
   mark(): boolean {
-    if (this.#context.condition.kind !== 'phrase') {
+    if (!marksPhrases(this.#context.condition)) {
       return false;
     }
     this.#presses.push(this.#heard);
