@@ -18,9 +18,11 @@ import { renderPhrase } from '../conversation/speech.ts';
 import { type Cockpit, startCockpit, talkOnTheIntercom } from './cockpit.ts';
 import {
   MeasureProcess,
+  type OwnVoiceLine,
   parseCueSummaryLine,
   parseCueTryLine,
   parseMeasuredLine,
+  parseOwnVoiceLine,
   parseRangeSummaryLine,
   parseRangeTryLine,
   parseSummaryLine,
@@ -167,6 +169,74 @@ const RANGE_GAP_TOLERANCE_MS = 350;
  */
 const SIMULATOR_ECHO_DELAY_MS = 360;
 const SIMULATOR_ECHO_LEVEL = 0.6;
+
+/** How many tries the wake word over Beni's own voice is measured in, at each of its conditions. */
+const OWN_VOICE_TRIES = 1;
+
+/** What the lines of each condition of the wake word over Beni's own voice say that they measure, and the lines that sum the run up. */
+const NOBODY_LABEL = 'own voice, nobody speaking';
+const PHRASE_AT_1_M_LABEL = `own voice, "${WAKE_PHRASE}" at 1 m`;
+const SERIES_LABEL = "wake word over Beni's own voice";
+
+/** How long the command may take to render the 5 answers that it has Beni say, with say, before it starts. */
+const OWN_VOICE_RENDER_LIMIT_MS = 60_000;
+
+/**
+ * How long a try of the wake word over Beni's own voice may take to end: the second of silence that
+ * opens it, the answer, which say speaks in about 12 s, and the second that follows it, to the end
+ * of the one that is under way.
+ */
+const OWN_VOICE_TRY_LIMIT_MS = 60_000;
+
+/** What the test of two conditions may take: the waits of each try, one after the other. */
+const OWN_VOICE_TEST_LIMIT_MS =
+  STARTUP_LIMIT_MS +
+  OWN_VOICE_RENDER_LIMIT_MS +
+  2 * (TRY_OPENS_LIMIT_MS + OWN_VOICE_TRY_LIMIT_MS) +
+  EXIT_LIMIT_MS;
+
+/** What the test of one condition may take. */
+const OWN_VOICE_ONE_TRY_TEST_LIMIT_MS =
+  STARTUP_LIMIT_MS + OWN_VOICE_RENDER_LIMIT_MS + OWN_VOICE_TRY_LIMIT_MS + EXIT_LIMIT_MS;
+
+/**
+ * How long after a try says that it begins the presenter presses Enter, which marks the end of a
+ * phrase that they would have said over the answer: the try is silent for its first second, and the
+ * shortest of the answers goes on for much longer than the 2.5 s that follow.
+ */
+const PHRASE_ENDS_AFTER_MS = 3_500;
+
+/**
+ * How far the delay that a try measures may be from the simulator's, which is the echo's own, one
+ * frame of the microphone's: the sent audio is placed among the frames in the order that they came
+ * (README, "The wake word over Beni's own voice"), which is known to a frame, and the median over
+ * all the frames that were sent puts it a few ms from where the audio went. The delay is of the
+ * audio that went out, so the 80 ms by which each frame is sent ahead of its slot (LEAD_MS) are not
+ * in it, as they are in the echo of the cue, which is counted from the moment that the cue is said.
+ */
+const OWN_VOICE_DELAY_TOLERANCE_MS = FRAME_MS;
+
+/**
+ * The size that the scale of the simulator's echo may be found at. The simulator mixes its echo in
+ * at 0.6, and the runs gave -0.49: the echo went through Opus twice, and the delay that matches it
+ * best may lie where it is upside down. So a try's scale is held to a size, not to a sign.
+ */
+const SIMULATOR_SCALE_SIZE = { lowest: 0.3, highest: 0.8 };
+
+/**
+ * How much lower than what the microphone heard the level left must be, over the whole of an
+ * answer, once the delayed, scaled audio is taken out: 3 dB, where the simulator's echo gave 5 dB
+ * in the runs. The simulator does not give back a copy of what it is sent, but a copy that went
+ * through Opus twice, whose short response a single delay and scale cannot take out (README,
+ * Checks), so that the level left stays far over the room's, and only what is taken out is held.
+ */
+const LEAST_ECHO_TAKEN_OUT_DB = 3;
+
+/** How loud the room is at most, in dBFS, in a second that holds nothing but the room: its tone is -62. */
+const ROOM_DBFS = -55;
+
+/** How loud the simulator's echo of an answer is at least, in dBFS, in a second of speech: -18 to -23 in the runs. */
+const ECHO_AT_LEAST_DBFS = -30;
 
 /**
  * Where the simulator replays the end of the cue, counted from the moment that Beni says the cue is
@@ -604,6 +674,346 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
     },
   );
 
+  it(
+    "measures the wake word over Beni's own voice at two conditions, in two tries that Enter starts, " +
+      'and finds the echo that the simulator gives back of what Beni says',
+    { timeout: OWN_VOICE_TEST_LIMIT_MS },
+    async ({ skip }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      await inTemporaryFolders(async ({ commandTempDir }) => {
+        const measure = startTheCommand(
+          ['own-voice', 'nobody', '1m', '--tries', String(OWN_VOICE_TRIES)],
+          commandTempDir,
+          CUE_VOICE_SETTINGS,
+        );
+
+        await measure.until(
+          () => measure.stderr.includes('Press Enter to start a try'),
+          STARTUP_LIMIT_MS + OWN_VOICE_RENDER_LIMIT_MS,
+        );
+        // At the first condition, nobody speaks over the answer.
+        measure.pressEnter();
+        await measure.until(
+          () => measure.stderr.includes('Condition 2 of 2'),
+          OWN_VOICE_TRY_LIMIT_MS,
+        );
+        // At the second, the presenter presses Enter once, as the phrase that they say over the
+        // answer ends. No second client says it here: it cannot talk on the intercom while Beni
+        // holds the robot's speaker, so that what is said of the phrase is its mark and its place.
+        measure.pressEnter();
+        await measure.until(
+          () => measure.stderr.includes(`say "${WAKE_PHRASE}" over it`),
+          TRY_OPENS_LIMIT_MS,
+        );
+        await sleep(PHRASE_ENDS_AFTER_MS);
+        measure.pressEnter();
+
+        // The command ends by itself after the lines that sum the run up: nobody interrupts it.
+        expect(await measure.exited, `its output:\n${measure.stdout}${measure.stderr}`).toBe(0);
+        const message = `its output:\n${measure.stdout}`;
+        const lines = readOwnVoiceLines(measure);
+        const label = { output: 'robot', microphone: 'robot', gainDb: 0 };
+
+        // The first condition: the seconds of the answer, numbered in turn, and the try that heard
+        // the simulator's echo, which the summary of the condition gives as it is.
+        const nobody = lines.filter(({ measurement }) => measurement === NOBODY_LABEL);
+        const nobodySeconds = pickLines(nobody, 'second');
+        expectTheSecondsOfAnAnswer(nobodySeconds, message);
+        expect(nobodySeconds.filter(({ phrases }) => phrases.length > 0)).toEqual([]);
+        expect(pickLines(nobody, 'phrase')).toEqual([]);
+        const nobodyTry = pickOne(nobody, 'try', message);
+        expect(nobodyTry).toMatchObject({ ...label, number: 1 });
+        reportTheOwnVoiceFigures('nobody speaking', nobodyTry, nobodySeconds);
+        expectTheOwnVoiceEchoToBeTheSimulators(nobodyTry, nobodySeconds, message);
+        expectTheSummaryToBeThatOfOneTry(pickLines(nobody, 'summary'), nobodyTry, message);
+
+        // The second: the same, with the phrase that the Enter marked, in the seconds that it overlaps.
+        const phrase = lines.filter(({ measurement }) => measurement === PHRASE_AT_1_M_LABEL);
+        const phraseSeconds = pickLines(phrase, 'second');
+        expectTheSecondsOfAnAnswer(phraseSeconds, message);
+        const phraseTry = pickOne(phrase, 'try', message);
+        expect(phraseTry).toMatchObject({ ...label, number: 1 });
+        reportTheOwnVoiceFigures(`"${WAKE_PHRASE}" at 1 m`, phraseTry, phraseSeconds);
+        expectTheOwnVoiceEchoToBeTheSimulators(phraseTry, phraseSeconds, message);
+        expectTheSummaryToBeThatOfOneTry(pickLines(phrase, 'summary'), phraseTry, message);
+        const mark = pickOne(phrase, 'phrase', message);
+        expect(mark, message).toMatchObject({ ...label, try: 1, phrase: 1 });
+        // The press came 2.5 s into the answer, and the phrase's second before it ends there.
+        const markedSecond = mark.second ?? Number.NaN;
+        expect(markedSecond, message).toBeGreaterThanOrEqual(2);
+        expect(markedSecond, message).toBeLessThanOrEqual(4);
+        const overlapped = phraseSeconds.filter(({ phrases }) => phrases.length > 0);
+        expect(overlapped.map(({ phrases }) => phrases)).toEqual(overlapped.map(() => [1]));
+        expect(
+          overlapped.map(({ second }) => second),
+          message,
+        ).toContain(markedSecond);
+        expect(overlapped.length, message).toBeLessThanOrEqual(2);
+
+        // The lines that sum the run up: Beni's own voice, apart from the seconds that the phrase
+        // overlaps, the phrase at its distance, and the echo of both tries.
+        const ownSeconds = [
+          ...nobodySeconds,
+          ...phraseSeconds.filter(({ phrases }) => phrases.length === 0),
+        ];
+        const own = pickOne(lines, 'own voice', message);
+        expect(own, message).toMatchObject({
+          measurement: SERIES_LABEL,
+          ...label,
+          seconds: ownSeconds.length,
+          highest: Math.max(...ownSeconds.map(({ wake }) => wake)),
+          atLeast: [0.5, 0.4, 0.3].map((level) => ({
+            level,
+            seconds: ownSeconds.filter(({ wake }) => wake >= level).length,
+          })),
+        });
+        const markedWake = mark.wake;
+        expect(pickLines(lines, 'phrases'), message).toEqual([
+          {
+            kind: 'phrases',
+            measurement: SERIES_LABEL,
+            ...label,
+            distanceM: 1,
+            phrases: 1,
+            median: markedWake,
+            lowest: markedWake,
+            highest: markedWake,
+            atLeast: markedWake >= 0.5 ? 1 : 0,
+          },
+        ]);
+        const echo = pickOne(lines, 'echo', message);
+        expect(echo, message).toMatchObject({
+          measurement: SERIES_LABEL,
+          ...label,
+          found: 2,
+          tries: 2,
+        });
+        // The median of two is their mean, and their spread what lies between them. The lines are
+        // rounded, to the ms and to a tenth of a dB, as the figures are read from them.
+        const [firstDelay, secondDelay] = [
+          nobodyTry.delayMs ?? Number.NaN,
+          phraseTry.delayMs ?? Number.NaN,
+        ];
+        expect(
+          Math.abs((echo.delayMedianMs ?? Number.NaN) - (firstDelay + secondDelay) / 2),
+          message,
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs((echo.spreadMs ?? Number.NaN) - Math.abs(firstDelay - secondDelay)),
+          message,
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(
+            (echo.leftMedianDbfs ?? Number.NaN) -
+              ((nobodyTry.leftDbfs ?? Number.NaN) + (phraseTry.leftDbfs ?? Number.NaN)) / 2,
+          ),
+          message,
+        ).toBeLessThanOrEqual(0.2);
+        expect(
+          Math.abs(
+            (echo.silenceMedianDbfs ?? Number.NaN) -
+              ((nobodyTry.silenceDbfs ?? Number.NaN) + (phraseTry.silenceDbfs ?? Number.NaN)) / 2,
+          ),
+          message,
+        ).toBeLessThanOrEqual(0.2);
+        // Nothing but these lines: the seconds, the phrase, the tries and their summaries, and the three that sum up.
+        expect(lines, message).toHaveLength(
+          nobodySeconds.length + phraseSeconds.length + 1 + 2 + 2 + 3,
+        );
+
+        // What is not a figure is for the person, on stderr: what is rendered and measured, each
+        // condition and try, and the phrase that was marked.
+        expect(measure.stderr).toContain('The 5 answers are rendered with the say voice.');
+        expect(measure.stderr).toContain(
+          "Measuring the wake word over Beni's own voice through the robot's microphone, with no trial gain, " +
+            'in 1 try at each of 2 conditions',
+        );
+        expect(measure.stderr).toContain('Condition 1 of 2: nobody speaks.');
+        expect(measure.stderr).toContain(
+          `Condition 2 of 2: you say "${WAKE_PHRASE}" over each answer, 1 m from the robot.`,
+        );
+        expect(measure.stderr).toContain(
+          'Try 1 of 1: Beni says one of its long answers in a second: stay silent.',
+        );
+        expect(measure.stderr).toContain('Try 1 of 1: phrase 1 marked.');
+        expect(parseLogRecords(measure.stderr)).toEqual([]);
+        expectTheWakeUpPausedAroundTheLines(measure);
+        // It asked nebi-cockpit for its intercom and for the pause of the robot's own wake-up and
+        // its resume, nothing else: it speaks through the intercom, and moves nothing.
+        expect(cockpitProxy.requests.map(({ route }) => route)).toEqual([
+          'GET /ws/intercom',
+          WAKE_UP_ROUTE,
+          WAKE_UP_ROUTE,
+        ]);
+        expectNothingKept(commandTempDir);
+      });
+    },
+  );
+
+  for (const streaming of ['off', 'on'] as const) {
+    it(
+      `measures the wake word over Beni's own voice with the robot's streaming ${streaming}, and finds the ` +
+        "simulator's echo of what Beni says, by the way that the output says it",
+      { timeout: OWN_VOICE_ONE_TRY_TEST_LIMIT_MS },
+      async ({ skip }) => {
+        if (skipReason !== null) {
+          skip(skipReason);
+        }
+        await inTemporaryFolders(async ({ commandTempDir }) => {
+          // With the streaming off, the body says the answer's text; with it on, the speaker says the
+          // audio. Either way the audio goes to the intercom, and its delay is read from there.
+          const { measure, lines } = await runOwnVoiceWhereNobodySpeaks(
+            cockpitProxy,
+            commandTempDir,
+            { BENI_ROBOT_STREAMING: streaming },
+          );
+
+          const message = `its output:\n${measure.stdout}`;
+          const attempt = pickOne(lines, 'try', message);
+          const seconds = pickLines(lines, 'second');
+          expectTheSecondsOfAnAnswer(seconds, message);
+          reportTheOwnVoiceFigures(`streaming ${streaming}`, attempt, seconds);
+          expectTheOwnVoiceEchoToBeTheSimulators(attempt, seconds, message);
+          expectTheSummaryToBeThatOfOneTry(pickLines(lines, 'summary'), attempt, message);
+          expect(pickLines(lines, 'echo'), message).toMatchObject([
+            { found: 1, tries: 1, delayMedianMs: attempt.delayMs, spreadMs: 0 },
+          ]);
+          expect(parseLogRecords(measure.stderr)).toEqual([]);
+          expectTheWakeUpPausedAroundTheLines(measure);
+          expect(cockpitProxy.requests.map(({ route }) => route)).toEqual([
+            'GET /ws/intercom',
+            WAKE_UP_ROUTE,
+            WAKE_UP_ROUTE,
+          ]);
+          expectNothingKept(commandTempDir);
+        });
+      },
+    );
+  }
+
+  it(
+    "finds no echo of Beni's own voice in the microphone of a simulator that gives none back, which hears the room",
+    { timeout: OWN_VOICE_ONE_TRY_TEST_LIMIT_MS },
+    async ({ skip }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      // nebi-cockpit started with --no-intercom-echo: its microphone hears the room and the chirp.
+      const quietCockpit = await startCockpit({ intercomEcho: false });
+      const quietProxy = await startRecordingProxy(quietCockpit.url);
+      try {
+        await inTemporaryFolders(async ({ commandTempDir }) => {
+          const { measure, lines } = await runOwnVoiceWhereNobodySpeaks(
+            quietProxy,
+            commandTempDir,
+            {},
+          );
+
+          const message = `its output:\n${measure.stdout}`;
+          const seconds = pickLines(lines, 'second');
+          expectTheSecondsOfAnAnswer(seconds, message);
+          // The try says that it found no echo, which is listed and counted as the figure of no try.
+          reportTheOwnVoiceFigures(
+            'no echo from the simulator',
+            pickOne(lines, 'try', message),
+            seconds,
+          );
+          expect(pickLines(lines, 'try'), message).toMatchObject([
+            { number: 1, outcome: 'no echo', delayMs: null, scale: null },
+          ]);
+          expect(pickLines(lines, 'summary'), message).toMatchObject([
+            { echoes: 0, tries: 1, delay: { median: null, maximum: null } },
+          ]);
+          expect(pickLines(lines, 'echo'), message).toMatchObject([
+            { found: 0, tries: 1, delayMedianMs: null, spreadMs: null },
+          ]);
+          // Nothing is taken out of what no echo explains: the level that is left is the one that
+          // the microphone heard, in each second, and in at least three of them it is the room's.
+          for (const second of seconds) {
+            expect(second.leftDbfs, message).toBe(second.heardDbfs);
+          }
+          expect(
+            seconds.filter(({ heardDbfs }) => heardDbfs <= ROOM_DBFS).length,
+            message,
+          ).toBeGreaterThanOrEqual(3);
+          expect(parseLogRecords(measure.stderr)).toEqual([]);
+          expectTheWakeUpPausedAroundTheLines(measure, quietProxy);
+          expect(quietProxy.requests.map(({ route }) => route)).toEqual([
+            'GET /ws/intercom',
+            WAKE_UP_ROUTE,
+            WAKE_UP_ROUTE,
+          ]);
+          expectNothingKept(commandTempDir);
+        });
+      } finally {
+        try {
+          quietCockpit.stop();
+        } finally {
+          await quietProxy.close();
+        }
+      }
+    },
+  );
+
+  it("refuses to measure the wake word over Beni's own voice through the Mac's microphone, with why, and touches nothing", async ({
+    skip,
+  }) => {
+    if (skipReason !== null) {
+      skip(skipReason);
+    }
+    await inTemporaryFolders(async ({ commandTempDir }) => {
+      // The robot is the output, and the microphone that Beni listens through is the Mac's.
+      const measure = startTheCommand(['own-voice', 'nobody'], commandTempDir, {
+        ...CUE_VOICE_SETTINGS,
+        BENI_INPUT: 'mac',
+      });
+
+      const exitCode = await measure.exited;
+
+      expect(exitCode, `its output:\n${measure.stdout}${measure.stderr}`).toBe(1);
+      expect(measure.stdout).toBe('');
+      expect(measure.stderr).toContain(
+        "The wake word over Beni's own voice is measured through the robot's microphone only",
+      );
+      expect(measure.stderr).toContain("Beni listens through the Mac's microphone now");
+      // Nothing was started: no answer was rendered, no measuring was said to begin, and the robot
+      // was asked for nothing.
+      expect(measure.stderr).not.toContain('rendered');
+      expect(measure.stderr).not.toContain("Measuring the wake word over Beni's own voice");
+      expectNothingTouched();
+      expectNothingKept(commandTempDir);
+    });
+  });
+
+  it("refuses to measure the wake word over Beni's own voice with no condition, and with one that it does not know, and says which there are", async ({
+    skip,
+  }) => {
+    if (skipReason !== null) {
+      skip(skipReason);
+    }
+    await inTemporaryFolders(async ({ commandTempDir }) => {
+      for (const [args, reason] of [
+        [
+          ['own-voice'],
+          'The own-voice measurement is run at the conditions that you name after it',
+        ],
+        [['own-voice', '2m'], '"2m" is no condition of own-voice'],
+      ] as const) {
+        const measure = startTheCommand(args, commandTempDir);
+
+        const exitCode = await measure.exited;
+
+        expect(exitCode, `its output:\n${measure.stdout}${measure.stderr}`).toBe(2);
+        expect(measure.stdout).toBe('');
+        expect(measure.stderr).toContain(reason);
+        expect(measure.stderr).toContain('nobody, 1m, 3m');
+        expectNothingTouched();
+      }
+    });
+  });
+
   it("refuses to measure the range through the Mac's microphone, with why, and touches nothing", async ({
     skip,
   }) => {
@@ -817,9 +1227,19 @@ function startTheCommand(
   commandTempDir: string,
   settings: Readonly<Record<string, string>> = {},
 ): MeasureProcess {
-  cockpitProxy.requests.length = 0;
+  return startTheCommandThrough(cockpitProxy, args, commandTempDir, settings);
+}
+
+/** The same, for the robot of another proxy than the one that the tests share. */
+function startTheCommandThrough(
+  proxy: RecordingProxy,
+  args: readonly string[],
+  commandTempDir: string,
+  settings: Readonly<Record<string, string>> = {},
+): MeasureProcess {
+  proxy.requests.length = 0;
   return new MeasureProcess(args, {
-    ...makeRobotSettings(cockpitProxy.url),
+    ...makeRobotSettings(proxy.url),
     TMPDIR: commandTempDir,
     ...settings,
   });
@@ -949,8 +1369,11 @@ function expectNothingTouched(): void {
  * The robot's own wake-up is paused before the first line that the command printed, and resumed
  * after the last: the figures of a half second, or the summary of the tries.
  */
-function expectTheWakeUpPausedAroundTheLines(measure: MeasureProcess): void {
-  const wakeUp = findWakeUpRequests();
+function expectTheWakeUpPausedAroundTheLines(
+  measure: MeasureProcess,
+  proxy: RecordingProxy = cockpitProxy,
+): void {
+  const wakeUp = findWakeUpRequests(proxy);
   expect(wakeUp.map(({ body }) => body)).toEqual([WAKE_UP_PAUSED, WAKE_UP_RESUMED]);
   const [paused, resumed] = wakeUp;
   expect(getReceivedAt(paused), 'when the wake-up was paused').toBeLessThan(
@@ -972,8 +1395,171 @@ function expectNothingKept(commandTempDir: string): void {
 }
 
 /** The requests that pause and resume the robot's own voice wake-up, in the order of the proxy. */
-function findWakeUpRequests(): RecordedRequest[] {
-  return cockpitProxy.requests.filter(({ route }) => route === WAKE_UP_ROUTE);
+function findWakeUpRequests(proxy: RecordingProxy = cockpitProxy): RecordedRequest[] {
+  return proxy.requests.filter(({ route }) => route === WAKE_UP_ROUTE);
+}
+
+/** A line of the wake word over Beni's own voice of the kind named, with the figures that it gives. */
+type OwnVoiceLineOf<Kind extends OwnVoiceLine['kind']> = Extract<OwnVoiceLine, { kind: Kind }>;
+
+/**
+ * The lines that the command printed, read as the lines of the wake word over Beni's own voice.
+ * Nothing but the figures is printed, so that they can be copied: every line is one of them.
+ */
+function readOwnVoiceLines(measure: MeasureProcess): OwnVoiceLine[] {
+  const read = measure.lines.map((line) => parseOwnVoiceLine(line));
+  expect(
+    measure.lines.filter((_, index) => read[index] === null),
+    `its output:\n${measure.stdout}`,
+  ).toEqual([]);
+  return read.flatMap((line) => (line === null ? [] : [line]));
+}
+
+/** The lines of a kind, in the order that they were printed. */
+function pickLines<Kind extends OwnVoiceLine['kind']>(
+  lines: readonly OwnVoiceLine[],
+  kind: Kind,
+): OwnVoiceLineOf<Kind>[] {
+  return lines.filter((line): line is OwnVoiceLineOf<Kind> => line.kind === kind);
+}
+
+/** The one line of a kind that the command printed, there being no more and no fewer. */
+function pickOne<Kind extends OwnVoiceLine['kind']>(
+  lines: readonly OwnVoiceLine[],
+  kind: Kind,
+  message: string,
+): OwnVoiceLineOf<Kind> {
+  const picked = pickLines(lines, kind);
+  expect(picked, message).toHaveLength(1);
+  const [only] = picked;
+  if (only === undefined) {
+    throw new Error(`There is no line of kind "${kind}" in the output of the command.`);
+  }
+  return only;
+}
+
+/**
+ * Runs the wake word over Beni's own voice at the one condition where nobody speaks, in one try that
+ * Enter starts, against the robot of the proxy, and gives the command and the lines that it printed
+ * once it has ended by itself, after the lines that sum the run up: nobody interrupts it.
+ */
+async function runOwnVoiceWhereNobodySpeaks(
+  proxy: RecordingProxy,
+  commandTempDir: string,
+  settings: Readonly<Record<string, string>>,
+): Promise<{ readonly measure: MeasureProcess; readonly lines: OwnVoiceLine[] }> {
+  const measure = startTheCommandThrough(
+    proxy,
+    ['own-voice', 'nobody', '--tries', String(OWN_VOICE_TRIES)],
+    commandTempDir,
+    { ...CUE_VOICE_SETTINGS, ...settings },
+  );
+  await measure.until(
+    () => measure.stderr.includes('Press Enter to start a try'),
+    STARTUP_LIMIT_MS + OWN_VOICE_RENDER_LIMIT_MS,
+  );
+  measure.pressEnter();
+  expect(await measure.exited, `its output:\n${measure.stdout}${measure.stderr}`).toBe(0);
+  return { measure, lines: readOwnVoiceLines(measure) };
+}
+
+/**
+ * The seconds of an answer are listed from the first, in turn and with none missing, all of the
+ * first try, with a score from 0 to 1: the shortest answer is spoken in more than 8 s.
+ */
+function expectTheSecondsOfAnAnswer(
+  seconds: readonly OwnVoiceLineOf<'second'>[],
+  message: string,
+): void {
+  expect(
+    seconds.map(({ second }) => second),
+    message,
+  ).toEqual(seconds.map((_, index) => index + 1));
+  expect(seconds.length, message).toBeGreaterThanOrEqual(8);
+  for (const { try: number, wake } of seconds) {
+    expect(number, message).toBe(1);
+    expect(wake, message).toBeGreaterThanOrEqual(0);
+    expect(wake, message).toBeLessThanOrEqual(1);
+  }
+}
+
+/** The summary of a condition with one try that found an echo is that try's own figures. */
+function expectTheSummaryToBeThatOfOneTry(
+  summaries: readonly OwnVoiceLineOf<'summary'>[],
+  attempt: OwnVoiceLineOf<'try'>,
+  message: string,
+): void {
+  const alone = (figure: number | null): { median: number | null; maximum: number | null } => ({
+    median: figure,
+    maximum: figure,
+  });
+  expect(summaries, message).toMatchObject([
+    {
+      echoes: 1,
+      tries: 1,
+      delay: alone(attempt.delayMs),
+      scale: alone(attempt.scale),
+      left: alone(attempt.leftDbfs),
+      silence: alone(attempt.silenceDbfs),
+      wake: alone(attempt.wake),
+    },
+  ]);
+}
+
+/** The level that the energies of the levels, in dBFS, have on average: what a stretch of them holds. */
+function meanLevelDbfs(levels: readonly number[]): number {
+  const energy = levels.reduce((sum, level) => sum + 10 ** (level / 10), 0);
+  return 10 * Math.log10(energy / levels.length);
+}
+
+/**
+ * Tells on stderr what a try of the wake word over Beni's own voice measured against the simulator,
+ * for whoever reads the run: the delay and the scale of the echo that it found, the level that the
+ * microphone heard over the answer, what was left of it, and the room's level before the answer.
+ */
+function reportTheOwnVoiceFigures(
+  what: string,
+  attempt: OwnVoiceLineOf<'try'>,
+  seconds: readonly OwnVoiceLineOf<'second'>[],
+): void {
+  const heard = meanLevelDbfs(seconds.map(({ heardDbfs }) => heardDbfs));
+  const write = (figure: number | null): string => (figure === null ? 'none' : String(figure));
+  const delay = attempt.delayMs === null ? 'none' : `${String(attempt.delayMs)} ms`;
+  process.stderr.write(
+    `Own voice, ${what}: delay ${delay}, scale ${write(attempt.scale)}, ` +
+      `heard ${heard.toFixed(1)} dBFS, left ${write(attempt.leftDbfs)} dBFS, ` +
+      `silence ${write(attempt.silenceDbfs)} dBFS.\n`,
+  );
+}
+
+/**
+ * The echo that a try found is the simulator's. Its delay is the 360 ms that the simulator replays
+ * what it is sent after, within one frame of 32 ms. Its scale has the size of the simulator's
+ * (SIMULATOR_SCALE_SIZE). And taking it out lowers the level of what the microphone heard, over the
+ * answer, by at least LEAST_ECHO_TAKEN_OUT_DB.
+ */
+function expectTheOwnVoiceEchoToBeTheSimulators(
+  attempt: OwnVoiceLineOf<'try'>,
+  seconds: readonly OwnVoiceLineOf<'second'>[],
+  message: string,
+): void {
+  expect(attempt.outcome, message).toBe('echo');
+  expect(
+    Math.abs((attempt.delayMs ?? Number.NaN) - SIMULATOR_ECHO_DELAY_MS),
+    message,
+  ).toBeLessThanOrEqual(OWN_VOICE_DELAY_TOLERANCE_MS);
+  const scale = Math.abs(attempt.scale ?? Number.NaN);
+  expect(scale, message).toBeGreaterThanOrEqual(SIMULATOR_SCALE_SIZE.lowest);
+  expect(scale, message).toBeLessThanOrEqual(SIMULATOR_SCALE_SIZE.highest);
+  const heard = meanLevelDbfs(seconds.map(({ heardDbfs }) => heardDbfs));
+  expect(attempt.leftDbfs ?? Number.NaN, message).toBeLessThanOrEqual(
+    heard - LEAST_ECHO_TAKEN_OUT_DB,
+  );
+  // The echo is loud in the seconds of speech, which is what there is to take out.
+  expect(
+    seconds.filter(({ heardDbfs }) => heardDbfs >= ECHO_AT_LEAST_DBFS).length,
+    message,
+  ).toBeGreaterThanOrEqual(5);
 }
 
 /** When the proxy had the request; the test fails when nebi-cockpit was not sent it. */
