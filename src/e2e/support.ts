@@ -1196,10 +1196,21 @@ const COMMON_ANSWER_WORDS: ReadonlySet<string> = new Set(
   ].flatMap((words) => words.split(' ')),
 );
 
+/**
+ * Whether any answer says the word, whoever it names: it is one of the words above, or it is made of
+ * digits only. The mail's sender words leave such words out, and so do the words of the chat
+ * mentions in twake.e2e.ts, which keep the words that tell a kind of sender, as a room can be
+ * called "Support". The list was written for the answers about the unread mail, so it holds no
+ * word of the chat's own, such as "chat" or "salon": a room with such a name passes any answer that
+ * says it.
+ */
+export function isCommonAnswerWord(word: string): boolean {
+  return COMMON_ANSWER_WORDS.has(word) || /^[0-9]+$/.test(word);
+}
+
 function computeNamingWords(text: string): string[] {
   return normalizeWords(text).filter(
-    (word) =>
-      !KIND_OF_SENDER_WORDS.has(word) && !COMMON_ANSWER_WORDS.has(word) && !/^[0-9]+$/.test(word),
+    (word) => !KIND_OF_SENDER_WORDS.has(word) && !isCommonAnswerWord(word),
   );
 }
 

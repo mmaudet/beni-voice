@@ -35,7 +35,8 @@
 # ones only read Twake Calendar, Mail and Chat, through their live MCP servers: each allowed tool
 # listed as read-only, the newest unread mail and the unread chat rooms left unread once read
 # directly, today's agenda, "Et demain ?" as a follow-up, the important unread mail, which stays
-# unread, the latest chat mentions and the unread chat messages, which leave the rooms unread, and
+# unread, the chat mentions and the unread chat messages, which leave the rooms unread (the test
+# of the mentions is skipped, with a notice, when there is none in the last three days), and
 # requests to add an event, to reply to, send or forward a mail, and to write or send a message in
 # the chat, which Beni declines.
 # While the end-to-end tests run, it probes the services that they call every 5 s, without a key,
