@@ -578,8 +578,9 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
 
         await postToTheCockpit('/api/system/hms/clear', SIMULATED_FATAL_ALERT);
 
-        const restored = (): boolean => logs.some(({ event }) => event === 'leds_restored');
-        expect(await waitUntil(restored, RESUME_SHOWN_MS, 100)).toBe(true);
+        expect(await waitUntil(() => hasLogged(logs, 'leds_restored'), RESUME_SHOWN_MS, 100)).toBe(
+          true,
+        );
         expect(await cockpit.fetchEyes()).toMatchObject({ mode: 'color', rgbw: AMBER_RGBW });
       });
     } finally {
@@ -615,6 +616,9 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
           `stop was pressed, and the cockpit reported the stop ` +
           `${String(Math.round(reportedAt - pressedAt))} ms after it; ${describeLoad()}`,
       );
+      expect(await waitUntil(() => hasLogged(logs, 'leds_handed_back'), STOP_SHOWN_MS, 10)).toBe(
+        true,
+      );
       expect(logs.filter(({ event }) => event === 'leds_handed_back')).toEqual([
         { event: 'leds_handed_back', fields: { leds: 'soft-white', mode: 'PAUSED' } },
       ]);
@@ -626,6 +630,9 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
       await cockpit.resume();
 
       expect(await waitUntil(() => showsTheColor(SOFT_WHITE_RGBW), RESUME_SHOWN_MS, 100)).toBe(
+        true,
+      );
+      expect(await waitUntil(() => hasLogged(logs, 'leds_restored'), RESUME_SHOWN_MS, 100)).toBe(
         true,
       );
       expect(logs).toContainEqual({
@@ -660,6 +667,9 @@ describe("Beni's LEDs, through nebi-cockpit's simulated robot", () => {
       await cockpit.resume();
 
       expect(await waitUntil(() => showsTheColor(AMBER_RGBW), RESUME_SHOWN_MS, 100)).toBe(true);
+      expect(await waitUntil(() => hasLogged(logs, 'leds_restored'), RESUME_SHOWN_MS, 100)).toBe(
+        true,
+      );
       expect(logs.filter(({ event }) => event === 'leds_restored')).toEqual([
         { event: 'leds_restored', fields: { leds: 'amber', mode: 'READY' } },
       ]);
@@ -800,6 +810,16 @@ async function showsTheColor(rgbw: readonly number[]): Promise<boolean> {
   return (
     isRecord(eyes) && eyes.mode === 'color' && JSON.stringify(eyes.rgbw) === JSON.stringify(rgbw)
   );
+}
+
+/**
+ * Whether the body has logged this event. The body logs a change of the eyes once nebi-cockpit's
+ * answer to it is back, and the simulated robot's eyes can show the change before that answer
+ * reaches the body: nebi-lib's LedController changes them before it answers. So a test that reads
+ * a line waits for the line itself, not for the eyes.
+ */
+function hasLogged(logs: readonly LogRecord[], event: string): boolean {
+  return logs.some((record) => record.event === event);
 }
 
 /** Resumes the simulated robot if a test left it paused, so that the tests after it find it running. */
