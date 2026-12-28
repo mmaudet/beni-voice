@@ -50,13 +50,6 @@ function numbersOf(cockpit: FakeIntercom): number[] {
   return cockpit.audio.map((frame) => new DataView(frame.buffer).getInt16(0, true));
 }
 
-/** When the fake cockpit heard what it did, in the clock's ms. */
-function timesOf(cockpit: FakeIntercom, heard: 'audio' | 'talk on' | 'talk off'): number[] {
-  return cockpit.heard.flatMap((message) =>
-    (message.kind === 'audio' ? 'audio' : message.command) === heard ? [message.at] : [],
-  );
-}
-
 /**
  * How a speech ends, with when its first frame was sent, or null if none was, when the robot said
  * it, to its end or not; why the robot could not say it, otherwise.
@@ -96,8 +89,8 @@ describe("the robot's speaker, through nebi-cockpit's intercom", () => {
     expect(await finishing).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
     expect(storyBeforeTheEnd).not.toContain('talk off');
     expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    expect(timesOf(cockpit, 'audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100]);
-    expect(timesOf(cockpit, 'talk off')).toEqual([200]);
+    expect(cockpit.timesOf('audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100]);
+    expect(cockpit.timesOf('talk off')).toEqual([200]);
   });
 
   it('sends the frames of a WAV that comes in pieces as each is whole, whatever the pieces cut', async () => {
@@ -158,7 +151,7 @@ describe("the robot's speaker, through nebi-cockpit's intercom", () => {
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 12, 13, 14, 15,
     ]);
     // 25 frames play from 0 to 500 ms.
-    expect(timesOf(cockpit, 'talk off')).toEqual([500]);
+    expect(cockpit.timesOf('talk off')).toEqual([500]);
   });
 
   it('ends the talk at the end of the audio, whatever the pieces that came late', async () => {
@@ -173,7 +166,7 @@ describe("the robot's speaker, through nebi-cockpit's intercom", () => {
     expect(await finishing).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
     // At 100 ms, the frames due by 180 ms have gone: the first 10, of which 8 are silence.
     expect(numbersOf(cockpit)).toEqual([1, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
-    expect(timesOf(cockpit, 'talk off')).toEqual([200]);
+    expect(cockpit.timesOf('talk off')).toEqual([200]);
   });
 
   it('fills the end of the last frame with silence, as the whole WAV is', async () => {
@@ -284,7 +277,7 @@ describe("the robot's speaker, through nebi-cockpit's intercom", () => {
     expect(await finishing).toEqual({ ok: true, completed: false, firstFrameAt: 0 });
     // By 40 ms, the frames due by 120 ms have gone: the first 7.
     expect(cockpit.audio).toHaveLength(7);
-    expect(timesOf(cockpit, 'talk off')).toEqual([40]);
+    expect(cockpit.timesOf('talk off')).toEqual([40]);
   });
 
   it('is stopped once the talk has stopped, for the turn to go on from the robot being quiet', async () => {

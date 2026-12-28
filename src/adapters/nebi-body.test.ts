@@ -1643,8 +1643,8 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
 
     expect(said).toEqual({ ok: true, completed: true });
     // The 10 frames play from 0 to 200 ms, the first at once, so the first 5 go at once.
-    expect(timesOf(intercom, 'audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100]);
-    expect(timesOf(intercom, 'talk off')).toEqual([200]);
+    expect(intercom.timesOf('audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100]);
+    expect(intercom.timesOf('talk off')).toEqual([200]);
   });
 
   it('stops the intercom and closes the connection 3 s after Beni has spoken', async () => {
@@ -1657,7 +1657,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect(intercom.story).not.toContain('stop');
     await clock.advance(1);
 
-    expect(timesOf(intercom, 'stop')).toEqual([3_020]);
+    expect(intercom.timesOf('stop')).toEqual([3_020]);
     expect(intercom.openConnections).toBe(0);
   });
 
@@ -1696,7 +1696,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     expect(await said).toEqual({ ok: true, completed: false });
     // By 40 ms, the frames due by 120 ms have gone: the first 7.
     expect(intercom.audio).toHaveLength(7);
-    expect(timesOf(intercom, 'talk off')).toEqual([40]);
+    expect(intercom.timesOf('talk off')).toEqual([40]);
   });
 
   it('cuts the speech under way for a newer one, which talks once the cut one has stopped', async () => {
@@ -1806,7 +1806,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
       { route: 'POST /api/eyes/color', body: { r: 0, g: 0, b: 0, w: 0, hold_sec: null } },
     ]);
     expect(intercom.story).toEqual(['start', 'stop']);
-    expect(timesOf(intercom, 'stop')).toEqual([3_000]);
+    expect(intercom.timesOf('stop')).toEqual([3_000]);
   });
 
   it('gets ready at startup with the robot standing: hands its eyes back, as no color is asked of them', async () => {
@@ -1881,7 +1881,7 @@ describe("Beni's voice, through nebi-cockpit's intercom", () => {
     session.abort();
     await clock.advance(0);
 
-    expect(timesOf(intercom, 'stop')).toEqual([20]);
+    expect(intercom.timesOf('stop')).toEqual([20]);
     expect(intercom.openConnections).toBe(0);
   });
 
@@ -1948,10 +1948,3 @@ const WHAT_TO_DO =
   'BENI_COCKPIT_SIM=off scripts/robot-cockpit.sh start for the real robot, which you then ' +
   "connect from the cockpit's page. After the robot was switched off, put it back on the Wi-Fi " +
   'with: uv run --locked --project robot nebi setup-wifi (see Robot output in the README).';
-
-/** When the fake cockpit heard each of what it heard as this, in milliseconds of the fake clock. */
-function timesOf(intercom: FakeIntercom, heard: string): number[] {
-  return intercom.heard.flatMap((message) =>
-    (message.kind === 'audio' ? 'audio' : message.command) === heard ? [message.at] : [],
-  );
-}

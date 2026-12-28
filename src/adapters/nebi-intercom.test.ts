@@ -240,13 +240,6 @@ function numbersOf(cockpit: FakeIntercom): number[] {
   return cockpit.audio.map((frame) => frame[0] ?? 0);
 }
 
-/** When the fake cockpit heard what it did, in the clock's ms, for the audio or a command. */
-function timesOf(cockpit: FakeIntercom, heard: 'audio' | 'talk on' | 'talk off'): number[] {
-  return cockpit.heard.flatMap((message) =>
-    (message.kind === 'audio' ? 'audio' : message.command) === heard ? [message.at] : [],
-  );
-}
-
 /** How a talk went once it is over, with when its first frame was sent, or null if none was. */
 async function outcomeOf(
   talk: LiveTalk,
@@ -278,8 +271,8 @@ describe('a talk whose frames come as they are made', () => {
     expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
     expect(storyBeforeTheEnd).not.toContain('talk off');
     // The 10 frames play from 0 to 200 ms, the first at once, so the first 5 go at once.
-    expect(timesOf(cockpit, 'audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100]);
-    expect(timesOf(cockpit, 'talk off')).toEqual([200]);
+    expect(cockpit.timesOf('audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100]);
+    expect(cockpit.timesOf('talk off')).toEqual([200]);
     expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(cockpit.story.filter((heard) => heard !== 'audio')).toEqual([
       'start',
@@ -300,8 +293,8 @@ describe('a talk whose frames come as they are made', () => {
 
     expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
     expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-    expect(timesOf(cockpit, 'audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100, 120, 140]);
-    expect(timesOf(cockpit, 'talk off')).toEqual([240]);
+    expect(cockpit.timesOf('audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100, 120, 140]);
+    expect(cockpit.timesOf('talk off')).toEqual([240]);
   });
 
   it('sends a frame of silence in the place of each that has not come by the time it is to be sent, at the same pace, and ends later by as many frames', async () => {
@@ -317,11 +310,11 @@ describe('a talk whose frames come as they are made', () => {
 
     expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
     expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 0, 0, 0, 0, 6, 7, 8, 9, 10]);
-    expect(timesOf(cockpit, 'audio')).toEqual([
+    expect(cockpit.timesOf('audio')).toEqual([
       0, 0, 0, 0, 0, 20, 40, 60, 80, 100, 120, 140, 160, 180,
     ]);
     // 14 frames, 4 of them silence, play from 0 to 280 ms.
-    expect(timesOf(cockpit, 'talk off')).toEqual([280]);
+    expect(cockpit.timesOf('talk off')).toEqual([280]);
   });
 
   it('goes on with silence for as long as the voice goes on, and ends once it has, at the end of the frames sent', async () => {
@@ -338,7 +331,7 @@ describe('a talk whose frames come as they are made', () => {
     // By 300 ms, the frames due by 380 ms have gone: the first 20, of which one is the voice's.
     expect(numbersOf(cockpit)).toEqual([1, ...Array.from({ length: 19 }, () => 0)]);
     expect(storyWhileItWaits).not.toContain('talk off');
-    expect(timesOf(cockpit, 'talk off')).toEqual([400]);
+    expect(cockpit.timesOf('talk off')).toEqual([400]);
   });
 
   it('says nothing but that it talks for a voice that ends with no frame', async () => {
@@ -368,8 +361,8 @@ describe('a talk whose frames come as they are made', () => {
     expect(audioBeforeTheReport).toBe(0);
     expect(firstFrameBeforeTheReport).toBeNull();
     expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 70 });
-    expect(timesOf(cockpit, 'audio')).toEqual([70, 70, 70, 70, 70]);
-    expect(timesOf(cockpit, 'talk off')).toEqual([170]);
+    expect(cockpit.timesOf('audio')).toEqual([70, 70, 70, 70, 70]);
+    expect(cockpit.timesOf('talk off')).toEqual([170]);
   });
 
   it("fails with nebi-cockpit's reason when another client talks, and sends no audio", async () => {
@@ -417,7 +410,7 @@ describe('a talk whose frames come as they are made', () => {
     expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: 0 });
     // By 40 ms, the frames due by 120 ms have gone: the first 7.
     expect(cockpit.audio).toHaveLength(7);
-    expect(timesOf(cockpit, 'talk off')).toEqual([40]);
+    expect(cockpit.timesOf('talk off')).toEqual([40]);
   });
 
   it('is cut before it takes the speaker when it is cut as the cockpit has not handed it over', async () => {
@@ -634,7 +627,7 @@ describe('a talk whose frames come as they are made', () => {
 
     expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
     expect(storyBeforeTheLinger).not.toContain('stop');
-    expect(timesOf(cockpit, 'talk off')).toEqual([20]);
+    expect(cockpit.timesOf('talk off')).toEqual([20]);
     expect(cockpit.story).toContain('stop');
   });
 });

@@ -101,6 +101,16 @@ export class FakeIntercom {
     return this.heard.map((message) => (message.kind === 'audio' ? 'audio' : message.command));
   }
 
+  /**
+   * When the cockpit heard each of what it did, in the time that `now` gives, in order: the name of
+   * a command, as the story gives it, or "audio" for a frame of audio.
+   */
+  timesOf(heard: string): number[] {
+    return this.heard.flatMap((message) =>
+      (message.kind === 'audio' ? 'audio' : message.command) === heard ? [message.at] : [],
+    );
+  }
+
   /** How many connections are open. */
   get openConnections(): number {
     return this.#connections.filter(({ open }) => open).length;
