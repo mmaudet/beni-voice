@@ -79,7 +79,9 @@ export class OwnVoiceSeries implements TriesRun {
     });
     const [first] = stages;
     if (first === undefined) {
-      throw new RangeError('the wake word over own voice is measured at one condition at least');
+      throw new RangeError(
+        "the wake word over Beni's own voice is measured at one condition at least",
+      );
     }
     this.#stages = stages;
     this.#runner = runner;

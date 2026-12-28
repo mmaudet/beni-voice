@@ -105,7 +105,7 @@ const MAKERS: Readonly<
     if (settings.answers === null) {
       // The command renders the answers, or refuses, before it runs this measurement: only a bug gets here.
       throw new Error(
-        'the wake word over Beni own voice is measured through an output that says answers',
+        "the wake word over Beni's own voice is measured through an output that says answers",
       );
     }
     return new OwnVoiceSeries({

@@ -132,7 +132,7 @@ const NO_ECHO_SUMMARY =
   'echoes 0 of 1  delay median none  maximum none  scale median none  maximum none  ' +
   'left median none  maximum none  silence median none  maximum none  wake median none  maximum none';
 
-describe('the wake word over Beni own voice, with nobody speaking', () => {
+describe("the wake word over Beni's own voice, with nobody speaking", () => {
   it('has Beni say its first answer, and lists each second of it, then the try that heard no echo', async () => {
     // The answer goes from the try's 34th frame, so its second 1 is the frames 34 to 65 and its
     // second 2 the frames 66 to 96. The wake word scores 0.12 in the frame 40, in the first, and
@@ -206,7 +206,7 @@ describe('the wake word over Beni own voice, with nobody speaking', () => {
   });
 });
 
-describe('the echo of Beni own voice in the microphone', () => {
+describe("the echo of Beni's own voice in the microphone", () => {
   it('is found at its delay, and what is left is the room, as quiet as it was before the answer', async () => {
     const script = new Script().scenario(
       makeScenario({ firstSentMs: 1100, frames: 100, echo: true }),
@@ -378,7 +378,7 @@ describe('the conditions of a run', () => {
   });
 });
 
-describe('a try of the wake word over Beni own voice that goes wrong or is cut', () => {
+describe("a try of the wake word over Beni's own voice that goes wrong or is cut", () => {
   it('fails, with why, when the answer cannot be said, and resumes the robot as it does for any failure', async () => {
     const script = new Script().flat({
       ended: { ok: false, error: 'Another cockpit tab is talking' },
@@ -419,7 +419,7 @@ describe('a try of the wake word over Beni own voice that goes wrong or is cut',
   });
 });
 
-describe('the wake word over Beni own voice through the Mac', () => {
+describe("the wake word over Beni's own voice through the Mac", () => {
   it('is refused, with the reason, before anything is touched', async () => {
     const rig = new Rig('mac');
 
