@@ -303,6 +303,51 @@ describe("the robot's speaker, through nebi-cockpit's intercom", () => {
     expect(storyWhenStopped.at(-1)).toBe('talk off');
   });
 
+  it('is stopped at once while the robot has not handed over its speaker, which it then gets back, and says it was cut', async () => {
+    const { clock, cockpit, speaker } = setUp();
+    cockpit.holdsAnswerToTalk = true;
+    const speech = speaker.start();
+    speech.write(makeWav(5));
+    await clock.advance(10);
+    let hasStopped = false;
+
+    const stopping = speech.stop().then(() => {
+      hasStopped = true;
+    });
+    await clock.advance(0);
+    const wasStopped = hasStopped;
+    cockpit.answerHeldTalks();
+    await clock.advance(10);
+    await stopping;
+
+    expect(wasStopped).toBe(true);
+    expect(await finishAndTime(speech)).toEqual({ ok: true, completed: false, firstFrameAt: null });
+    expect(cockpit.audio).toEqual([]);
+    expect(cockpit.story).toEqual(['start', 'talk on', 'talk off']);
+  });
+
+  it('is stopped at once while the cockpit has not answered its start, which a turn that is stopped would wait 5 s for', async () => {
+    const { clock, cockpit, speaker } = setUp();
+    cockpit.answersCommands = false;
+    const speech = speaker.start();
+    speech.write(makeWav(5));
+    await clock.advance(10);
+    let hasStopped = false;
+
+    const stopping = speech.stop().then(() => {
+      hasStopped = true;
+    });
+    await clock.advance(0);
+    const wasStopped = hasStopped;
+    await clock.advance(5_000);
+    await stopping;
+
+    expect(wasStopped).toBe(true);
+    expect(await finishAndTime(speech)).toEqual({ ok: true, completed: false, firstFrameAt: null });
+    // The intercom that did not start is left as the start that failed leaves it, and no talk is asked.
+    expect(cockpit.story).toEqual(['start', 'stop']);
+  });
+
   it('stops before it began to talk with nothing sent, and writes nothing after it stopped', async () => {
     const { clock, cockpit, speaker } = setUp();
     const speech = speaker.start();

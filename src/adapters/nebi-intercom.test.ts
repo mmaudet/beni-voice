@@ -251,8 +251,17 @@ function timesOf(cockpit: FakeIntercom, heard: 'audio' | 'talk on' | 'talk off')
 async function outcomeOf(
   talk: LiveTalk,
 ): Promise<BodySayResult & { readonly firstFrameAt: number | null }> {
-  const end = await talk.over;
+  const end = await talk.whenOver;
   return { ...end, firstFrameAt: talk.firstFrameAt };
+}
+
+/** Whether the talk is over by now, which is read without waiting for it. */
+function watchOver(talk: LiveTalk): { readonly isOver: () => boolean } {
+  let isOver = false;
+  void talk.whenOver.then(() => {
+    isOver = true;
+  });
+  return { isOver: () => isOver };
 }
 
 describe('a talk whose frames come as they are made', () => {
@@ -427,6 +436,87 @@ describe('a talk whose frames come as they are made', () => {
     expect(cockpit.story).toEqual(['start', 'talk on', 'talk off']);
   });
 
+  it('is over as soon as it is cut while the robot has not handed over its speaker, and gives the speaker back once the robot does', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.holdsAnswerToTalk = true;
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(5));
+    await clock.advance(10);
+    const watched = watchOver(talk);
+    talk.cut();
+    await clock.advance(0);
+    const wasOver = watched.isOver();
+    const storyWhileTheTakeIsHeld = [...cockpit.story];
+    cockpit.answerHeldTalks();
+    await clock.advance(10);
+
+    expect(wasOver).toBe(true);
+    expect(storyWhileTheTakeIsHeld).toEqual(['start', 'talk on']);
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: null });
+    expect(cockpit.story).toEqual(['start', 'talk on', 'talk off']);
+    expect(cockpit.audio).toEqual([]);
+  });
+
+  it('is over as soon as it is cut while the cockpit has not answered its start, which would fail it after 5 s', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.answersCommands = false;
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(5));
+    await clock.advance(10);
+    const watched = watchOver(talk);
+    talk.cut();
+    await clock.advance(0);
+    const wasOver = watched.isOver();
+    await clock.advance(5_000);
+
+    expect(wasOver).toBe(true);
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: null });
+    // The intercom that did not start is left as the start that failed leaves it, and no talk is asked.
+    expect(cockpit.story).toEqual(['start', 'stop']);
+  });
+
+  it('is over as soon as it is cut while it waits for the talk before it, which the next talk then waits for as well', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.holdsAnswerToTalk = true;
+    const first = intercom.beginTalk();
+    first.push(makeNumberedFrames(5));
+    await clock.advance(10);
+    const second = intercom.beginTalk();
+    second.push(makeNumberedFrames(5, 6));
+    await clock.advance(10);
+
+    const watched = watchOver(second);
+    second.cut();
+    const third = intercom.beginTalk();
+    third.push(makeNumberedFrames(2, 11));
+    third.end();
+    await clock.advance(0);
+    const wasOver = watched.isOver();
+    const storyWhileTheFirstHoldsTheTake = [...cockpit.story];
+    cockpit.holdsAnswerToTalk = false;
+    cockpit.answerHeldTalks();
+    await clock.advance(1_000);
+
+    expect(wasOver).toBe(true);
+    expect(storyWhileTheFirstHoldsTheTake).toEqual(['start', 'talk on']);
+    expect(await outcomeOf(first)).toEqual({ ok: true, completed: false, firstFrameAt: null });
+    expect(await outcomeOf(second)).toEqual({ ok: true, completed: false, firstFrameAt: null });
+    expect(await outcomeOf(third)).toEqual({ ok: true, completed: true, firstFrameAt: 20 });
+    // The third talk talks once the first has said that it stops, and not before.
+    expect(cockpit.story).toEqual([
+      'start',
+      'talk on',
+      'talk off',
+      'talk on',
+      'audio',
+      'audio',
+      'talk off',
+    ]);
+    expect(numbersOf(cockpit)).toEqual([11, 12]);
+  });
+
   it('is cut before it asks to talk when it was cut as soon as it began', async () => {
     const { clock, cockpit, intercom } = setUp();
 
@@ -447,13 +537,13 @@ describe('a talk whose frames come as they are made', () => {
     cut.cut();
     cut.push(makeNumberedFrames(3, 20));
     await clock.advance(100);
-    await cut.over;
+    await cut.whenOver;
     const ended = intercom.beginTalk();
     ended.push(makeNumberedFrames(1, 30));
     ended.end();
     ended.push(makeNumberedFrames(1, 31));
     await clock.advance(1_000);
-    await ended.over;
+    await ended.whenOver;
 
     // The first five frames of the talk that was cut went at once, and the one of the other.
     expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 30]);

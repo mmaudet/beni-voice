@@ -46,7 +46,7 @@ function startSpeech(intercom: Pick<IntercomSession, 'beginTalk'>): RobotSpeech 
       hand(framer.flush());
     }
     talk?.end();
-    const talked = talk === null ? null : await talk.over;
+    const talked = talk === null ? null : await talk.whenOver;
     if (refusal !== null) {
       return { ok: false, error: refusal };
     }
@@ -68,7 +68,7 @@ function startSpeech(intercom: Pick<IntercomSession, 'beginTalk'>): RobotSpeech 
     stop: async () => {
       isStopped = true;
       talk?.cut();
-      await talk?.over;
+      await talk?.whenOver;
     },
     get firstFrameAt() {
       return talk?.firstFrameAt ?? null;

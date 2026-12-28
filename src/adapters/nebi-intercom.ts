@@ -17,7 +17,10 @@ export interface IntercomSessionOptions {
 export interface IntercomSession {
   /**
    * Has the robot play the frames, 20 ms of 48 kHz mono 16-bit samples each, on its speaker, and
-   * resolves once they have played, saying whether all of them did.
+   * resolves once they have played, saying whether all of them did. It is the body's way of
+   * speaking, whose frames are all at hand: `beginTalk` is the speaker's, whose frames come as they
+   * are made. They stay two until the body's way of speaking goes, once the robot has been checked
+   * with the speaker (#222).
    *
    * `onTake`, which only the command that measures gives, is told once how long the robot took to
    * hand over its speaker: the time, in ms, from the request to talk to the cockpit's report that
@@ -29,7 +32,8 @@ export interface IntercomSession {
    * has it play them. It asks the robot for its speaker at once, so it is begun once its first
    * frames are at hand, as the first of them goes as soon as the robot hands the speaker over. A
    * newer talk, or a stop, cuts it as it cuts any talk, and it waits for the one before it to have
-   * stopped, as a talk does.
+   * stopped, as a talk does. It is the speaker's way of speaking, as `talk` is the body's: see
+   * there why they are two.
    */
   beginTalk(): LiveTalk;
   /** Cuts the talk under way, if any: it sends no more audio, and reports that it was cut. */
@@ -66,10 +70,14 @@ export interface LiveTalk {
   cut(): void;
   /**
    * Settles once the talk is over, which is when the robot has played its last frame, or the talk was
-   * cut: it then says that it did not complete. Never rejects: a talk that the robot does not take
-   * says why.
+   * cut: it then says that it did not complete. A talk that is cut before the robot has handed over
+   * its speaker is over at once, whether the intercom is still starting, the talk before it still
+   * stopping, or the robot still to answer: it goes on to wait for them out of sight, as the next
+   * talk talks after it, and gives the speaker back once the robot answers if it asked for it. A
+   * talk that is cut with the speaker is over once it has said that it stops talking. Never
+   * rejects: a talk that the robot does not take says why.
    */
-  readonly over: Promise<BodySayResult>;
+  readonly whenOver: Promise<BodySayResult>;
   /**
    * When the first frame was sent, or null while none has been: not before the robot has handed
    * over its speaker. It stays after the talk is over.
@@ -279,7 +287,9 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
     beginTalk: () => {
       // As talk does it, in the same order: a newer speech cuts the one under way, which stops
       // talking before this one talks. The two are alike until the speaker is handed over, and
-      // after the last frame; talk, whose frames are all at hand, stays as it was.
+      // after the last frame. They stay two protocols, as talk is the body's, until the body's way
+      // of speaking goes once the robot has been checked with the speaker (#222): talk, whose
+      // frames are all at hand, stays as it was until then, and beginTalk takes its place after.
       speaking?.abort();
       const speech = new AbortController();
       speaking = speech;
@@ -287,10 +297,26 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
       const queued: Uint8Array[] = [];
       let hasEnded = false;
       let isOver = false;
+      let hasTheSpeaker = false;
       let firstFrameAt: number | null = null;
       const talked = Promise.withResolvers<undefined>();
       const before = lastTalk;
       lastTalk = talked.promise;
+      // How the talk went. A talk that is cut before the robot has handed over its speaker has sent
+      // no audio, and reports no more than that it was cut: it is over at once, though it goes on
+      // for as long as the intercom takes to start, the talk before it to stop and the robot to
+      // answer, which it must, to give the speaker back if it asked for it, and for the next talk
+      // to talk after it. A turn that is stopped need not wait for any of that.
+      const over = Promise.withResolvers<BodySayResult>();
+      cut.addEventListener(
+        'abort',
+        () => {
+          if (!hasTheSpeaker) {
+            over.resolve({ ok: true, completed: false });
+          }
+        },
+        { once: true },
+      );
       const talk = async (): Promise<BodySayResult> => {
         const joined = await hold();
         try {
@@ -307,6 +333,7 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
           if (!talking.ok) {
             return talking;
           }
+          hasTheSpeaker = true;
           // The talk stops when it is cut, or when the cockpit closes the intercom.
           const stopped = AbortSignal.any([cut, connection.closed]);
           const startedAt = options.clock.now();
@@ -339,7 +366,7 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
           release();
         }
       };
-      const over = talk();
+      void talk().then(over.resolve, over.reject);
       return {
         push: (frames) => {
           if (!hasEnded && !isOver && !cut.aborted) {
@@ -356,7 +383,7 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
         cut: () => {
           speech.abort();
         },
-        over,
+        whenOver: over.promise,
         get firstFrameAt() {
           return firstFrameAt;
         },
