@@ -1,7 +1,6 @@
-import type { SessionLanguage } from '../conversation/language.ts';
-import type { VoiceProvider } from '../conversation/ports.ts';
 import { renderPhrase } from '../conversation/speech.ts';
 import { ANSWER_TEXTS } from './answer-texts.ts';
+import { describeNoVoiceLeft, type RenderOptions } from './render-options.ts';
 
 /** One of Beni's long answers as the command that measures says it: its text, and the audio of a voice. */
 export interface RenderedAnswer {
@@ -23,14 +22,6 @@ export type AnswersRendering =
   | { readonly ok: true; readonly rendered: RenderedAnswers }
   | { readonly ok: false; readonly error: string };
 
-export interface AnswersOptions {
-  /** The voice chain, as beni-voice speaks with it: those that are left, in the order of the settings. */
-  readonly voices: readonly VoiceProvider[];
-  /** How to bring back each voice of the order that is off, as the startup of the chain says it. */
-  readonly remedies: readonly string[];
-  readonly language: SessionLanguage;
-}
-
 /**
  * Renders the fixed set of long answers of the session language, one after the other, each with the
  * first voice of the chain that can, as the conversation renders what it says, and keeps the audio
@@ -42,15 +33,9 @@ export async function renderAnswers({
   voices,
   remedies,
   language,
-}: AnswersOptions): Promise<AnswersRendering> {
+}: RenderOptions): Promise<AnswersRendering> {
   if (voices.length === 0) {
-    const how = 'Bring one back, or add "say" to voices.order in beni-voice.config.json';
-    return {
-      ok: false,
-      error:
-        `No voice is left to render the answers with. ${how}` +
-        (remedies.length === 0 ? '.' : `:\n${remedies.map((remedy) => `- ${remedy}`).join('\n')}`),
-    };
+    return { ok: false, error: describeNoVoiceLeft('the answers', remedies) };
   }
   const texts = ANSWER_TEXTS[language];
   const answers: RenderedAnswer[] = [];

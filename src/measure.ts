@@ -21,13 +21,10 @@ import type { Logger, Recorder } from './conversation/ports.ts';
 import { makeRobotAnswerOutput } from './measuring/answer-output.ts';
 import { MEASURE_USAGE, parseMeasureArguments } from './measuring/arguments.ts';
 import { makeMacCueOutput, makeRobotCueOutput } from './measuring/cue.ts';
-import { findMicrophoneRefusal } from './measuring/measurements.ts';
-import {
-  type AnswersRendering,
-  renderAnswers,
-  type RenderedAnswers,
-} from './measuring/render-answers.ts';
-import { type CueRendering, renderListeningCue, type RenderedCue } from './measuring/render-cue.ts';
+import { findMicrophoneRefusal, type MeasurementName } from './measuring/measurements.ts';
+import { renderAnswers, type RenderedAnswers } from './measuring/render-answers.ts';
+import { renderListeningCue, type RenderedCue } from './measuring/render-cue.ts';
+import type { RenderOptions } from './measuring/render-options.ts';
 import { type MeasuringPorts, runMeasuringSession } from './measuring/session.ts';
 import { startVoices } from './voices.ts';
 
@@ -112,35 +109,16 @@ async function main(args: readonly string[]): Promise<number> {
   for (const stream of [process.stdout, process.stderr]) {
     stream.on('error', stop);
   }
-  // The echo of the cue says the cue, so its audio is rendered first, before anything starts or
-  // connects: with no voice that can render it, the command refuses, with their reasons, and has
-  // touched nothing.
-  const rendering =
-    parsed.tries?.measurement === 'cue-echo'
-      ? await renderTheCue(loaded.config, stopping.signal)
-      : null;
-  if (rendering !== null && !rendering.ok) {
+  // What the measurement has Beni say, the cue of the echo of the cue or the answers of own-voice,
+  // is rendered first, before anything starts or connects: with no voice that can render it, the
+  // command refuses, with their reasons, and has touched nothing.
+  const rendering = await renderWhatIsSaid(
+    parsed.tries?.measurement,
+    loaded.config,
+    stopping.signal,
+  );
+  if (!rendering.ok) {
     return stopping.signal.aborted ? 0 : refuse(rendering.error);
-  }
-  const cue = rendering === null ? null : rendering.cue;
-  if (cue !== null) {
-    process.stderr.write(`The listening cue is rendered with the ${cue.voice} voice.\n`);
-  }
-  // The same goes for the answers that `own-voice` has Beni say, which are rendered before anything
-  // starts or connects.
-  const answersRendering =
-    parsed.tries?.measurement === 'own-voice'
-      ? await renderTheAnswers(loaded.config, stopping.signal)
-      : null;
-  if (answersRendering !== null && !answersRendering.ok) {
-    return stopping.signal.aborted ? 0 : refuse(answersRendering.error);
-  }
-  const answers = answersRendering === null ? null : answersRendering.rendered;
-  if (answers !== null) {
-    process.stderr.write(
-      `The ${String(answers.answers.length)} answers are rendered with the ` +
-        `${describeVoices(answers.voices)}.\n`,
-    );
   }
   const voice = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
   if (!voice.ok) {
@@ -156,7 +134,7 @@ async function main(args: readonly string[]): Promise<number> {
   try {
     const result = await runMeasuringSession(
       {
-        ...connect(output, closing.signal, { cue, answers }),
+        ...connect(output, closing.signal, rendering.rendered),
         voice: voice.meter,
         wakeWord: wakeWord.meter,
         print: (line) => {
@@ -195,41 +173,81 @@ function refuse(reason: string): number {
   return 1;
 }
 
-/**
- * Renders the listening cue with the voice chain as beni-voice starts it, which voices.ts does for
- * both: the voices that are off are told on stderr as beni-voice tells them. A stop during the
- * start renders nothing, and the command ends as it stops.
- */
-async function renderTheCue(config: Config, signal: AbortSignal): Promise<CueRendering> {
-  const started = await startVoices(config, signal);
-  if (started === null) {
-    return { ok: false, error: 'Measuring was stopped before the listening cue was rendered.' };
-  }
-  return renderListeningCue({ ...started, language: config.language });
+/** What a rendering that failed says, and what any rendering gives when it did not. */
+interface RenderingFailed {
+  readonly ok: false;
+  readonly error: string;
 }
 
 /**
- * Renders the answers that `own-voice` has Beni say with the voice chain as beni-voice starts it,
- * as the cue is: the voices that are off are told on stderr as beni-voice tells them. A stop during
- * the start renders nothing, and the command ends as it stops.
+ * Renders what the measurement says with the voice chain as beni-voice starts it, which voices.ts
+ * does for all of it: the voices that are off are told on stderr as beni-voice tells them. A stop
+ * during the start renders nothing, and the command ends as it stops, saying `stopped`.
  */
-async function renderTheAnswers(config: Config, signal: AbortSignal): Promise<AnswersRendering> {
+async function renderThroughTheVoices<Rendering extends { readonly ok: true }>(
+  config: Config,
+  signal: AbortSignal,
+  stopped: string,
+  render: (options: RenderOptions) => Promise<Rendering | RenderingFailed>,
+): Promise<Rendering | RenderingFailed> {
   const started = await startVoices(config, signal);
   if (started === null) {
-    return { ok: false, error: 'Measuring was stopped before the answers were rendered.' };
+    return { ok: false, error: stopped };
   }
-  return renderAnswers({ ...started, language: config.language });
+  return render({ ...started, language: config.language });
+}
+
+/** What the measuring says through the output: the audio rendered before it began, by its text. */
+interface RenderedAudio {
+  readonly cue: RenderedCue | null;
+  readonly answers: RenderedAnswers | null;
+}
+
+/**
+ * Renders what the measurement has Beni say, if it has it say anything, and tells on stderr which
+ * voices rendered it: the listening cue for the echo of the cue, and the set of long answers for
+ * `own-voice`. The other measurements say nothing, and render nothing.
+ */
+async function renderWhatIsSaid(
+  measurement: MeasurementName | undefined,
+  config: Config,
+  signal: AbortSignal,
+): Promise<{ readonly ok: true; readonly rendered: RenderedAudio } | RenderingFailed> {
+  if (measurement === 'cue-echo') {
+    const rendering = await renderThroughTheVoices(
+      config,
+      signal,
+      'Measuring was stopped before the listening cue was rendered.',
+      renderListeningCue,
+    );
+    if (!rendering.ok) {
+      return rendering;
+    }
+    process.stderr.write(`The listening cue is rendered with the ${rendering.cue.voice} voice.\n`);
+    return { ok: true, rendered: { cue: rendering.cue, answers: null } };
+  }
+  if (measurement === 'own-voice') {
+    const rendering = await renderThroughTheVoices(
+      config,
+      signal,
+      'Measuring was stopped before the answers were rendered.',
+      renderAnswers,
+    );
+    if (!rendering.ok) {
+      return rendering;
+    }
+    const { answers, voices } = rendering.rendered;
+    process.stderr.write(
+      `The ${String(answers.length)} answers are rendered with the ${describeVoices(voices)}.\n`,
+    );
+    return { ok: true, rendered: { cue: null, answers: rendering.rendered } };
+  }
+  return { ok: true, rendered: { cue: null, answers: null } };
 }
 
 /** The voices that rendered the answers, as a phrase: `say voice`, or `phonon and say voices`. */
 function describeVoices(voices: RenderedAnswers['voices']): string {
   return `${voices.join(' and ')} ${voices.length === 1 ? 'voice' : 'voices'}`;
-}
-
-/** What the measuring says through the output: the audio rendered before it began, by its text. */
-interface Rendered {
-  readonly cue: RenderedCue | null;
-  readonly answers: RenderedAnswers | null;
 }
 
 /**
@@ -245,7 +263,7 @@ interface Rendered {
 function connect(
   output: OutputSettings,
   signal: AbortSignal,
-  { cue, answers }: Rendered,
+  { cue, answers }: RenderedAudio,
 ): Pick<MeasuringPorts, 'recorder' | 'robot' | 'cue' | 'answers'> {
   if (output.kind === 'mac') {
     return {
