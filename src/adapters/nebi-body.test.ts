@@ -767,6 +767,7 @@ describe("Beni's eyes, seated and standing", () => {
       await run(makeBody(cockpit));
 
       cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture('BALANCING') }));
+      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
       await sleep(NOTHING_HAPPENS_MS);
 
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
