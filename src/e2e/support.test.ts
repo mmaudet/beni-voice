@@ -7,7 +7,7 @@ import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
 import { joinBytes } from '../audio/join-bytes.ts';
 import { encodeWav } from '../audio/wav.ts';
 import { fetchConfig } from '../config.ts';
-import type { Recorder, RecorderStart, RecordingStop } from '../conversation/ports.ts';
+import type { Recorder, RecorderStart, RecordingStop, WarmPeriod } from '../conversation/ports.ts';
 import {
   computeMailSenderWords,
   computeMedian,
@@ -20,6 +20,7 @@ import {
   hasSaidWord,
   hasWholePhrase,
   isCommonAnswerWord,
+  makeKeepWarmObserver,
   makePathWithout,
   makeReplayMicrophone,
   makeReplayRecorder,
@@ -690,6 +691,180 @@ describe('the median of numbers', () => {
 
   it('is null for no number', () => {
     expect(computeMedian([])).toBeNull();
+  });
+});
+
+const OPENED: WarmPeriod = { ok: true, opened: true };
+
+describe('the warm period of a turn, told from the answer to its request', () => {
+  it('says the warm period opened when the service answers that it opened one', async () => {
+    const observer = makeKeepWarmObserver();
+    const turn = observer.beginTurn();
+
+    await observer.observe(() => Promise.resolve(OPENED))();
+
+    expect(turn.describeWarmPeriod()).toBe('warm period opened');
+  });
+
+  it('says the warm period is not opened when the service answers that it has no warm periods', async () => {
+    const observer = makeKeepWarmObserver();
+    const turn = observer.beginTurn();
+
+    await observer.observe(() => Promise.resolve({ ok: true, opened: false }))();
+
+    expect(turn.describeWarmPeriod()).toBe(
+      'warm period not opened: the service has no warm periods',
+    );
+  });
+
+  it('says the warm period is not opened, with the error, when the service answers with a failure', async () => {
+    const observer = makeKeepWarmObserver();
+    const turn = observer.beginTurn();
+    const error = 'the transcription service at http://127.0.0.1:1 did not answer: timed out';
+
+    await observer.observe(() => Promise.resolve({ ok: false, error }))();
+
+    expect(turn.describeWarmPeriod()).toBe(`warm period not opened: ${error}`);
+  });
+
+  it('says the warm period is not opened, with the error as the conversation describes it, when the request throws', async () => {
+    const observer = makeKeepWarmObserver();
+    const turn = observer.beginTurn();
+    const failure = new Error('the client broke', { cause: new Error('the socket closed') });
+
+    await expect(observer.observe(() => Promise.reject(failure))()).rejects.toBe(failure);
+
+    expect(turn.describeWarmPeriod()).toBe(
+      'warm period not opened: the client broke: the socket closed',
+    );
+  });
+
+  it('says the warm period is unknown while its request has no answer', () => {
+    const observer = makeKeepWarmObserver();
+    const turn = observer.beginTurn();
+
+    void observer.observe(() => new Promise<WarmPeriod>(() => undefined))();
+
+    expect(turn.describeWarmPeriod()).toBe('warm period unknown: no answer yet');
+  });
+
+  it('says the warm period is unknown when no request was seen', () => {
+    const observer = makeKeepWarmObserver();
+
+    expect(observer.beginTurn().describeWarmPeriod()).toBe('warm period unknown: no request seen');
+  });
+
+  it('says what a late answer came to once it has come, not before', async () => {
+    const observer = makeKeepWarmObserver();
+    const answer = Promise.withResolvers<WarmPeriod>();
+    const turn = observer.beginTurn();
+    const asking = observer.observe(() => answer.promise)();
+
+    expect(turn.describeWarmPeriod()).toBe('warm period unknown: no answer yet');
+
+    answer.resolve({ ok: false, error: 'HTTP 503' });
+    await asking;
+
+    expect(turn.describeWarmPeriod()).toBe('warm period not opened: HTTP 503');
+  });
+
+  it('says the warm period opened when one of its requests opened it, though another failed', async () => {
+    const observer = makeKeepWarmObserver();
+    const turn = observer.beginTurn();
+
+    await observer.observe(() => Promise.resolve({ ok: false, error: 'HTTP 500' }))();
+    await observer.observe(() => Promise.resolve(OPENED))();
+
+    expect(turn.describeWarmPeriod()).toBe('warm period opened');
+  });
+
+  it('says the warm period is unknown while a request has no answer, though another failed', async () => {
+    const observer = makeKeepWarmObserver();
+    const turn = observer.beginTurn();
+
+    await observer.observe(() => Promise.resolve({ ok: false, error: 'HTTP 500' }))();
+    void observer.observe(() => new Promise<WarmPeriod>(() => undefined))();
+
+    expect(turn.describeWarmPeriod()).toBe('warm period unknown: no answer yet');
+  });
+
+  it('gives the reason of each request when none of them opened the warm period', async () => {
+    const observer = makeKeepWarmObserver();
+    const turn = observer.beginTurn();
+
+    await observer.observe(() => Promise.resolve({ ok: false, error: 'HTTP 500' }))();
+    await observer.observe(() => Promise.resolve({ ok: true, opened: false }))();
+
+    expect(turn.describeWarmPeriod()).toBe(
+      'warm period not opened: HTTP 500; the service has no warm periods',
+    );
+  });
+});
+
+describe('the turns that the observer of the requests for a warm period tells apart', () => {
+  it('gives each request to the turn that began last when it was sent', async () => {
+    const observer = makeKeepWarmObserver();
+
+    const first = observer.beginTurn();
+    await observer.observe(() => Promise.resolve(OPENED))();
+    const second = observer.beginTurn();
+    await observer.observe(() => Promise.resolve({ ok: false, error: 'HTTP 500' }))();
+    const third = observer.beginTurn();
+    await observer.observe(() => Promise.resolve({ ok: true, opened: false }))();
+
+    expect(first.describeWarmPeriod()).toBe('warm period opened');
+    expect(second.describeWarmPeriod()).toBe('warm period not opened: HTTP 500');
+    expect(third.describeWarmPeriod()).toBe(
+      'warm period not opened: the service has no warm periods',
+    );
+  });
+
+  it('gives an answer that comes after the next question began to the turn that sent the request', async () => {
+    const observer = makeKeepWarmObserver();
+    const answer = Promise.withResolvers<WarmPeriod>();
+    const first = observer.beginTurn();
+    const asking = observer.observe(() => answer.promise)();
+    const second = observer.beginTurn();
+
+    answer.resolve(OPENED);
+    await asking;
+
+    expect(first.describeWarmPeriod()).toBe('warm period opened');
+    expect(second.describeWarmPeriod()).toBe('warm period unknown: no request seen');
+  });
+
+  it('gives a request sent before the first question began to no turn', async () => {
+    const observer = makeKeepWarmObserver();
+
+    await observer.observe(() => Promise.resolve(OPENED))();
+
+    expect(observer.beginTurn().describeWarmPeriod()).toBe('warm period unknown: no request seen');
+  });
+
+  it('says what a turn came to when it is asked, after later turns began', async () => {
+    const observer = makeKeepWarmObserver();
+    const first = observer.beginTurn();
+    await observer.observe(() => Promise.resolve({ ok: false, error: 'HTTP 500' }))();
+    observer.beginTurn();
+    await observer.observe(() => Promise.resolve(OPENED))();
+
+    expect(first.describeWarmPeriod()).toBe('warm period not opened: HTTP 500');
+  });
+
+  it('hands back the answer of the request as it is', async () => {
+    const observer = makeKeepWarmObserver();
+    const answer: WarmPeriod = { ok: false, error: 'HTTP 500' };
+    observer.beginTurn();
+
+    await expect(observer.observe(() => Promise.resolve(answer))()).resolves.toBe(answer);
+  });
+
+  it('throws the failure of the request again as it is', async () => {
+    const observer = makeKeepWarmObserver();
+    const failure = new Error('the service is gone');
+    observer.beginTurn();
+
+    await expect(observer.observe(() => Promise.reject(failure))()).rejects.toBe(failure);
   });
 });
 

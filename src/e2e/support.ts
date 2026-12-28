@@ -44,10 +44,12 @@ import type {
   VoiceDetector,
   VoiceProvider,
   WakeWordDetector,
+  WarmPeriod,
 } from '../conversation/ports.ts';
 import { SOURCE_NAMES, type SourceName } from '../conversation/sources.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { computeTextLength, SPOKEN_LIMITS } from '../conversation/spoken-answer.ts';
+import { describeError } from '../errors.ts';
 import { isRecord } from '../json.ts';
 
 // What the end-to-end tests share.
@@ -950,6 +952,104 @@ export function computeMedian(numbers: readonly number[]): number | null {
   }
   const lower = sorted.length % 2 === 1 ? upper : (sorted[sorted.length / 2 - 1] ?? upper);
   return (lower + upper) / 2;
+}
+
+/** What became of a request for a warm period, as far as the test has seen. */
+type KeepWarmOutcome =
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'opened' }
+  | { readonly kind: 'not-opened'; readonly why: string };
+
+/** A request that the conversation sent, whose outcome changes when it is answered. */
+interface SentKeepWarmRequest {
+  outcome: KeepWarmOutcome;
+}
+
+/** What the answer to a request for a warm period came to. */
+function computeKeepWarmOutcome(warmPeriod: WarmPeriod): KeepWarmOutcome {
+  if (!warmPeriod.ok) {
+    return { kind: 'not-opened', why: warmPeriod.error };
+  }
+  return warmPeriod.opened
+    ? { kind: 'opened' }
+    : { kind: 'not-opened', why: 'the service has no warm periods' };
+}
+
+/**
+ * Whether the warm period opened, and if not why. It opened when a request opened it, whatever
+ * the others came to. It is unknown while a request has no answer, and when no request was seen.
+ */
+function describeWarmPeriodOf(requests: readonly SentKeepWarmRequest[]): string {
+  const outcomes = requests.map(({ outcome }) => outcome);
+  if (outcomes.some(({ kind }) => kind === 'opened')) {
+    return 'warm period opened';
+  }
+  if (outcomes.length === 0) {
+    return 'warm period unknown: no request seen';
+  }
+  if (outcomes.some(({ kind }) => kind === 'pending')) {
+    return 'warm period unknown: no answer yet';
+  }
+  const reasons = outcomes.flatMap((outcome) =>
+    outcome.kind === 'not-opened' ? [outcome.why] : [],
+  );
+  return `warm period not opened: ${reasons.join('; ')}`;
+}
+
+/** What the keep-warm test sees of the warm period of one turn. */
+export interface KeepWarmTurn {
+  /**
+   * Whether the warm period opened in the turn and, if not, why, in a few words that carry the
+   * error of the request and nothing of what was said. It tells what has come when it is asked.
+   */
+  describeWarmPeriod(): string;
+}
+
+export interface KeepWarmObserver {
+  /**
+   * Wraps the request. It belongs to the turn that began last when it is called, which keeps its
+   * answer or its failure; both go on to the caller as they are.
+   */
+  observe(request: () => Promise<WarmPeriod>): () => Promise<WarmPeriod>;
+  /** A question begins, and the requests sent from now on belong to its turn: this is its handle. */
+  beginTurn(): KeepWarmTurn;
+}
+
+/**
+ * Sees the request for a warm period that the conversation sends the transcription service as each
+ * question begins, for a test that tells whether each question had one open. It reads each turn's
+ * warm period from what the request returns or throws, and not from the lines that the
+ * conversation logs: it logs nothing when a warm period opens (see #keepTranscriptionWarm), so a
+ * line that is missing or renamed would read as a warm period that opened.
+ *
+ * The conversation does not wait for the request, so its answer may come after the turn's
+ * transcription, and after the turn is over: a turn tells what it has when it is asked. A request
+ * belongs to the turn that began last when it is sent, and its answer to that turn, whenever it
+ * comes, so call beginTurn before the question begins, as the request is sent as it begins. A
+ * request sent before the first turn began belongs to no turn.
+ */
+export function makeKeepWarmObserver(): KeepWarmObserver {
+  let requestsOfTheTurn: SentKeepWarmRequest[] | null = null;
+  return {
+    observe: (request) => async (): Promise<WarmPeriod> => {
+      const sent: SentKeepWarmRequest = { outcome: { kind: 'pending' } };
+      requestsOfTheTurn?.push(sent);
+      try {
+        const warmPeriod = await request();
+        sent.outcome = computeKeepWarmOutcome(warmPeriod);
+        return warmPeriod;
+      } catch (error: unknown) {
+        // Described as the conversation describes it (see #keepTranscriptionWarmAndForget).
+        sent.outcome = { kind: 'not-opened', why: describeError(error) };
+        throw error;
+      }
+    },
+    beginTurn: () => {
+      const requests: SentKeepWarmRequest[] = [];
+      requestsOfTheTurn = requests;
+      return { describeWarmPeriod: () => describeWarmPeriodOf(requests) };
+    },
+  };
 }
 
 /**
