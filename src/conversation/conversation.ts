@@ -417,14 +417,52 @@ type StreamEnd =
 
 /**
  * Where a voice's audio goes: the Mac's playing audio, or a speech of the robot's speaker, which
- * says it as it comes.
+ * says it as it comes. Either is written the pieces and stopped alike, so the one `audio` stands
+ * for it wherever that is all that is done with it; only its end is told apart, by the kind.
  */
 type VoiceOutlet =
-  | { readonly kind: 'mac'; readonly playing: PlayingAudio }
-  | { readonly kind: 'robot'; readonly speech: RobotSpeech };
+  | { readonly kind: 'mac'; readonly audio: PlayingAudio }
+  | { readonly kind: 'robot'; readonly audio: RobotSpeech };
 
-/** The robot output: its body, and the speaker that says Beni's voice as it renders, if it has one. */
-type RobotOutput = Extract<OutputTarget, { readonly kind: 'robot' }>;
+/**
+ * The ways that Beni says something with the output of the session, one for each output: on the
+ * Mac's speaker, through the robot's speaker, which says it as it comes, or through the robot's
+ * body, which says it once the voices have rendered all of it. Which way it is, is decided in
+ * chooseTheWay, and nowhere else.
+ */
+interface SayingWays<Said> {
+  readonly onTheMac: (speaker: Speaker) => Promise<Said>;
+  readonly throughTheRobotSpeaker: (body: RobotBody, speaker: RobotSpeaker) => Promise<Said>;
+  readonly throughTheRobotBody: (body: RobotBody) => Promise<Said>;
+}
+
+/** Says it the way that the output has: the Mac's speaker, or the robot's, or else its body. */
+function chooseTheWay<Said>(output: OutputTarget, ways: SayingWays<Said>): Promise<Said> {
+  if (output.kind === 'mac') {
+    return ways.onTheMac(output.speaker);
+  }
+  return output.speaker === undefined
+    ? ways.throughTheRobotBody(output.body)
+    : ways.throughTheRobotSpeaker(output.body, output.speaker);
+}
+
+/**
+ * How the voice ended, as the outlet that it went to hears it. Beni speaks with a voice from the
+ * moment its first sound goes: on the Mac, as the first samples are handed to the speaker, but
+ * through the robot's speaker, as its first frame is sent, which comes after the first piece is
+ * written, once the robot has handed over its speaker. A voice that fails in between has said
+ * nothing, so the next voice speaks; one that fails after is cut, and its first audio is the
+ * first frame.
+ */
+function endAsHeardOn(outlet: VoiceOutlet, end: StreamEnd): StreamEnd {
+  if (outlet.kind === 'mac' || end.kind !== 'cut') {
+    return end;
+  }
+  const { firstFrameAt } = outlet.audio;
+  return firstFrameAt === null
+    ? { kind: 'failed', error: end.error }
+    : { kind: 'cut', error: end.error, firstAudioAt: firstFrameAt };
+}
 
 /** How a voice of the chain did on the Mac, or through the robot's speaker. */
 interface VoicePlayed {
@@ -477,6 +515,15 @@ interface RobotUtterance {
 interface RobotSaying {
   readonly said: BodySayResult;
   readonly rendered: Spoken | null;
+}
+
+/** How the robot said a phrase that fills the wait, whichever way: the robot's speaker or its body. */
+interface RobotAcknowledgement {
+  readonly said: BodySayResult;
+  /** When its audio began, or null if none did. */
+  readonly startedAt: number | null;
+  /** Why the phrase failed when none did, though the robot said it. */
+  readonly withoutSound: string;
 }
 
 /** Why a turn's work ends once the presenter has quit or stopped the turn: nothing says it. */
@@ -748,7 +795,7 @@ export class Conversation {
     turn.stoppedDuring = this.#phase;
     const { output } = this.#ports;
     if (turn.playing !== null) {
-      const stopping = this.#stopPlayingAndForget(turn.playing);
+      const stopping = this.#stopPlaying(turn.playing);
       // The robot is quiet once its speech has stopped, and the turn's end waits for it, so that
       // the robot gets the LEDs off after it. The Mac's audio is silenced as the stop is asked.
       if (output.kind === 'robot') {
@@ -791,10 +838,11 @@ export class Conversation {
   }
 
   /**
-   * The turn could do nothing with a failure to stop, so it is only logged, and the promise that is
-   * returned, which settles once the audio has stopped, never rejects.
+   * Stops the audio, or the robot's speech, that plays. The turn could do nothing with a failure to
+   * stop, so it is only logged, and the promise that is returned, which settles once the audio has
+   * stopped, never rejects.
    */
-  #stopPlayingAndForget(playing: Silenceable): Promise<void> {
+  #stopPlaying(playing: Silenceable): Promise<void> {
     return playing.stop().catch((error: unknown) => {
       this.#ports.logger.warn('speaker_stop_failed', { message: describeError(error) });
     });
@@ -1624,24 +1672,39 @@ export class Conversation {
    * cut is neither said nor failed, and a quit is no failure of it either.
    */
   async #sayTheCue(wav: Uint8Array, cut: AbortSignal): Promise<void> {
-    const { output } = this.#ports;
     let playing: Silenceable | null = null;
+    // Each way holds what silences it, from the moment it can speak to the moment it is done.
     const hold = (audio: Silenceable | null): void => {
       playing = audio;
     };
     const silence = (): void => {
       if (playing !== null) {
-        void this.#stopPlayingAndForget(playing);
-      } else if (output.kind === 'robot' && output.speaker === undefined) {
-        void this.#cancelTheRobotSpeech(output.body);
+        void this.#stopPlaying(playing);
       }
     };
     cut.addEventListener('abort', silence, { once: true });
     try {
-      const said = await this.#sayWithTheOutput(
-        async (speaker) => (await this.#playOnTheMac(speaker, wav, hold)).playback,
-        (robot) => this.#sayTheCueThroughTheRobot(robot, wav, cut, hold),
-      );
+      const said = await this.#sayWithTheOutput({
+        onTheMac: async (speaker) => (await this.#playOnTheMac(speaker, wav, hold)).playback,
+        throughTheRobotSpeaker: (body, speaker) =>
+          this.#sayTheCueThroughTheRobot(cut, async (cue) => {
+            const whole = await this.#sayWholeThroughTheRobot(cue, wav, speaker, hold);
+            return whole.said;
+          }),
+        throughTheRobotBody: async (body) => {
+          // The talk key cancels the body's speech, and has its answer to the request to speak go
+          // unheeded, from the moment that the cue is asked for, as the LED changes go first.
+          hold({ stop: () => this.#cancelTheRobotSpeech(body) });
+          try {
+            return await this.#sayTheCueThroughTheRobot(
+              cut,
+              async (cue) => (await this.#haveTheRobotSay(cue, body, whenAborted(cut))).said,
+            );
+          } finally {
+            hold(null);
+          }
+        },
+      });
       if (cut.aborted || this.#closed) {
         return;
       }
@@ -1657,30 +1720,20 @@ export class Conversation {
   /**
    * Has the robot say the cue, as it says an answer, but for its LEDs: they stay blue, as Beni
    * listens, where an answer's speech releases them to the robot's own animations. The own-name
-   * window covers the cue as it covers what the robot says, so that its own voice wakes nobody. A
-   * robot with a speaker is written the audio rendered at startup whole, as the Mac's speaker is,
-   * and the talk key cutting the cue stops its speech. Without one, the body gets the audio
-   * through renderSpeech, and the talk key has the body's answer to the request to speak go
-   * unheeded.
+   * window covers the cue as it covers what the robot says, so that its own voice wakes nobody. How
+   * the robot says it is the caller's: a robot with a speaker is written the audio rendered at
+   * startup whole, as the Mac's speaker is, and the body gets it through renderSpeech.
    */
   async #sayTheCueThroughTheRobot(
-    { body, speaker }: RobotOutput,
-    wav: Uint8Array,
     cut: AbortSignal,
-    hold: (speech: Silenceable | null) => void,
+    say: (cue: string) => Promise<BodySayResult>,
   ): Promise<Playback> {
     // The LED changes still in flight go first, so the robot is blue before it speaks.
     await this.#ledChanges;
     if (cut.aborted) {
       return CUT_SHORT;
     }
-    const cue = this.#listeningCueText();
-    if (speaker === undefined) {
-      const { said } = await this.#haveTheRobotSay(cue, body, whenAborted(cut));
-      return makeRobotCuePlayback(said);
-    }
-    const { said } = await this.#sayWholeThroughTheRobot(cue, wav, speaker, hold);
-    return makeRobotCuePlayback(said);
+    return makeRobotCuePlayback(await say(this.#listeningCueText()));
   }
 
   /** There is no turn to tell of a failure, so it is logged here. */
@@ -2055,24 +2108,46 @@ export class Conversation {
   }
 
   async #sayTheAcknowledgement(text: string, wav: Uint8Array): Promise<Acknowledged> {
-    return this.#sayWithTheOutput(
-      (speaker) => this.#acknowledgeOnTheMac(text, wav, speaker),
-      (robot) => this.#acknowledgeThroughTheRobot(text, wav, robot),
-    );
+    return this.#sayWithTheOutput({
+      onTheMac: (speaker) => this.#acknowledgeOnTheMac(text, wav, speaker),
+      throughTheRobotSpeaker: (body, speaker) =>
+        this.#acknowledgeThroughTheRobot(text, body, async () => {
+          const turn = this.#turn;
+          const { said, firstFrameAt } = await this.#sayWholeThroughTheRobot(
+            text,
+            wav,
+            speaker,
+            (speech) => {
+              turn.playing = speech;
+            },
+          );
+          return {
+            said,
+            startedAt: firstFrameAt,
+            withoutSound: "the robot's voice was cut before its first sound",
+          };
+        }),
+      throughTheRobotBody: (body) =>
+        this.#acknowledgeThroughTheRobot(text, body, async () => {
+          const { said, rendered } = await this.#haveTheRobotSay(text, body);
+          return {
+            said,
+            startedAt: rendered?.firstAudioAt ?? null,
+            withoutSound: "the robot spoke without Beni's voices",
+          };
+        }),
+    });
   }
 
   /**
-   * Says a phrase that the startup rendered with the output of the session: on the Mac's speaker,
-   * or through the robot, by its speaker if it has one, by its body if not. A port that throws
-   * breaks its contract: the phrase then fails like any other way.
+   * Says a phrase that the startup rendered with the output of the session, the way that the output
+   * has. A port that throws breaks its contract: the phrase then fails like any other way.
    */
   async #sayWithTheOutput<Said extends { readonly ok: boolean }>(
-    onTheMac: (speaker: Speaker) => Promise<Said>,
-    throughTheRobot: (robot: RobotOutput) => Promise<Said>,
+    ways: SayingWays<Said>,
   ): Promise<Said | { readonly ok: false; readonly error: string }> {
-    const { output } = this.#ports;
     try {
-      return output.kind === 'mac' ? await onTheMac(output.speaker) : await throughTheRobot(output);
+      return await chooseTheWay(this.#ports.output, ways);
     } catch (error: unknown) {
       return { ok: false, error: describeError(error) };
     }
@@ -2116,15 +2191,15 @@ export class Conversation {
   /**
    * Says a WAV that the startup rendered through the robot's speaker, in one piece, as the Mac's
    * speaker is written one, and resolves once the robot has said it, to its end or not, with when
-   * its first frame went. What is told to `hold`, if given, is the speech, for whatever silences
-   * Beni to stop, and then null, once it is over. The own-name window covers it, as it covers what
-   * the robot says, from the speech to the end that the speaker reckons.
+   * its first frame went. What is told to `hold` is the speech, for whatever silences Beni to stop,
+   * and then null, once it is over. The own-name window covers it, as it covers what the robot says,
+   * from the speech to the end that the speaker reckons.
    */
   async #sayWholeThroughTheRobot(
     text: string,
     wav: Uint8Array,
     speaker: RobotSpeaker,
-    hold: (speech: Silenceable | null) => void = () => undefined,
+    hold: (speech: Silenceable | null) => void,
   ): Promise<{ readonly said: BodySayResult; readonly firstFrameAt: number | null }> {
     const speech = speaker.start();
     hold(speech);
@@ -2141,50 +2216,28 @@ export class Conversation {
 
   /**
    * Has the robot say the phrase as it says an answer, then shows on its LEDs that Beni still
-   * thinks. The robot's speaker is written the audio rendered at startup whole, as the Mac's is,
-   * and a stop silences it. The body, when the robot has no speaker, gets it through renderSpeech.
+   * thinks. How the robot says it is the caller's: the robot's speaker is written the audio
+   * rendered at startup whole, as the Mac's is, and a stop silences it; the body gets it through
+   * renderSpeech.
    */
   async #acknowledgeThroughTheRobot(
     text: string,
-    wav: Uint8Array,
-    { body, speaker }: RobotOutput,
+    body: RobotBody,
+    say: () => Promise<RobotAcknowledgement>,
   ): Promise<Acknowledged> {
     const ready = await this.#readyTheRobotToSpeak(body);
     if (!ready.ok) {
       return ready;
     }
     this.#show({ type: 'acknowledgement', text });
-    if (speaker !== undefined) {
-      const turn = this.#turn;
-      const { said, firstFrameAt } = await this.#sayWholeThroughTheRobot(
-        text,
-        wav,
-        speaker,
-        (speech) => {
-          turn.playing = speech;
-        },
-      );
-      if (!this.#isCutShort()) {
-        this.#showOnTheLedsAndForget(body, 'amber');
-      }
-      if (!said.ok) {
-        return { ok: false, error: `the robot did not speak: ${said.error}` };
-      }
-      return firstFrameAt === null
-        ? { ok: false, error: "the robot's voice was cut before its first sound" }
-        : { ok: true, startedAt: firstFrameAt };
-    }
-    const { said, rendered } = await this.#haveTheRobotSay(text, body);
+    const { said, startedAt, withoutSound } = await say();
     if (!this.#isCutShort()) {
       this.#showOnTheLedsAndForget(body, 'amber');
     }
     if (!said.ok) {
       return { ok: false, error: `the robot did not speak: ${said.error}` };
     }
-    const startedAt = rendered?.firstAudioAt ?? null;
-    return startedAt === null
-      ? { ok: false, error: "the robot spoke without Beni's voices" }
-      : { ok: true, startedAt };
+    return startedAt === null ? { ok: false, error: withoutSound } : { ok: true, startedAt };
   }
 
   /**
@@ -2220,17 +2273,17 @@ export class Conversation {
    * rendered the whole of it, if not.
    */
   async #speak(text: string, output: OutputTarget): Promise<Spoken> {
-    if (output.kind === 'mac') {
-      return this.#speakOnTheMac(text, output.speaker);
-    }
-    return output.speaker === undefined
-      ? this.#speakThroughTheRobot(text, output.body)
-      : this.#speakThroughTheRobotSpeaker(text, output.body, output.speaker);
+    return chooseTheWay(output, {
+      onTheMac: (speaker) => this.#speakOnTheMac(text, speaker),
+      throughTheRobotSpeaker: (body, speaker) =>
+        this.#speakThroughTheRobotSpeaker(text, body, speaker),
+      throughTheRobotBody: (body) => this.#speakThroughTheRobot(text, body),
+    });
   }
 
   /** Has each voice of the chain speak the answer in turn, until one is heard, if any is. */
   async #speakOnTheMac(text: string, speaker: Speaker): Promise<Spoken> {
-    return this.#speakWithTheVoices(text, () => ({ kind: 'mac', playing: speaker.start() }));
+    return this.#speakWithTheVoices(text, () => ({ kind: 'mac', audio: speaker.start() }));
   }
 
   /**
@@ -2249,7 +2302,7 @@ export class Conversation {
       this.#reportProblem('robot', `Beni stays silent, as ${ready.error}`);
       return NOTHING_SPOKEN;
     }
-    return this.#speakWithTheVoices(text, () => ({ kind: 'robot', speech: speaker.start() }));
+    return this.#speakWithTheVoices(text, () => ({ kind: 'robot', audio: speaker.start() }));
   }
 
   /**
@@ -2287,7 +2340,7 @@ export class Conversation {
     outlet: VoiceOutlet,
   ): Promise<VoicePlayed> {
     const turn = this.#turn;
-    turn.playing = outlet.kind === 'mac' ? outlet.playing : outlet.speech;
+    turn.playing = outlet.audio;
     try {
       return await this.#playOnTheSpeaker(voice, text, outlet);
     } finally {
@@ -2302,9 +2355,9 @@ export class Conversation {
     outlet: VoiceOutlet,
   ): Promise<VoicePlayed> {
     const { clock } = this.#ports;
-    const playing = outlet.kind === 'mac' ? outlet.playing : outlet.speech;
+    const { audio } = outlet;
     const askedAt = clock.now();
-    const end = this.#endAsHeardOn(outlet, await this.#streamTheVoice(voice, text, playing));
+    const end = endAsHeardOn(outlet, await this.#streamTheVoice(voice, text, audio));
     const endedAt = clock.now();
     const durationMs = computeDurationMs(askedAt, endedAt);
     const makeAttempt = (outcome: SynthesisAttempt['outcome']): SynthesisAttempt => ({
@@ -2314,12 +2367,12 @@ export class Conversation {
     });
     switch (end.kind) {
       case 'failed':
-        await playing.stop();
+        await audio.stop();
         this.#reportProblem('synthesis', `${voice.name}: ${end.error}`);
         return { attempt: makeAttempt('failed'), firstAudioAt: null };
       case 'cut': {
         const { firstAudioAt } = end;
-        await playing.stop();
+        await audio.stop();
         // The presenter quit or stopped the turn, which aborted the voice: Beni stops where it
         // is, and the terminal and the logs report no cut.
         if (this.#isCutShort()) {
@@ -2339,9 +2392,9 @@ export class Conversation {
       }
       case 'whole': {
         if (outlet.kind === 'robot') {
-          return this.#finishTheSpeech(outlet.speech, end.firstAudioAt, makeAttempt('spoke'));
+          return this.#finishTheSpeech(outlet.audio, end.firstAudioAt, makeAttempt('spoke'));
         }
-        const playback = await outlet.playing.finish();
+        const playback = await outlet.audio.finish();
         if (!playback.ok) {
           this.#reportProblem('playback', playback.error);
           return { attempt: makeAttempt('spoke'), firstAudioAt: null };
@@ -2349,24 +2402,6 @@ export class Conversation {
         return { attempt: makeAttempt('spoke'), firstAudioAt: end.firstAudioAt };
       }
     }
-  }
-
-  /**
-   * How the voice ended, as the outlet that it went to hears it. Beni speaks with a voice from the
-   * moment its first sound goes: on the Mac, as the first samples are handed to the speaker, but
-   * through the robot's speaker, as its first frame is sent, which comes after the first piece is
-   * written, once the robot has handed over its speaker. A voice that fails in between has said
-   * nothing, so the next voice speaks; one that fails after is cut, and its first audio is the
-   * first frame.
-   */
-  #endAsHeardOn(outlet: VoiceOutlet, end: StreamEnd): StreamEnd {
-    if (outlet.kind === 'mac' || end.kind !== 'cut') {
-      return end;
-    }
-    const { firstFrameAt } = outlet.speech;
-    return firstFrameAt === null
-      ? { kind: 'failed', error: end.error }
-      : { kind: 'cut', error: end.error, firstAudioAt: firstFrameAt };
   }
 
   /**
