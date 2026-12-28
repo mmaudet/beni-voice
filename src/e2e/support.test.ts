@@ -19,6 +19,7 @@ import {
   hasInOrder,
   hasSaidWord,
   hasWholePhrase,
+  isCommonAnswerWord,
   makePathWithout,
   makeReplayMicrophone,
   makeReplayRecorder,
@@ -700,6 +701,43 @@ describe('the words of a text', () => {
       'generale',
       'r2d',
     ]);
+  });
+});
+
+describe('the words that any answer says, whoever it names', () => {
+  it('are French and English articles, prepositions and pronouns, and quantities', () => {
+    for (const word of ['les', 'dans', 'the', 'and', 'plus', 'tous']) {
+      expect(isCommonAnswerWord(word), word).toBe(true);
+    }
+  });
+
+  it('are numbers in digits', () => {
+    expect(isCommonAnswerWord('100')).toBe(true);
+    expect(isCommonAnswerWord('2026')).toBe(true);
+  });
+
+  it('are not the words of a name, even with digits in them', () => {
+    for (const word of ['cyberdyne', 'produits', 'r2d', 'paul']) {
+      expect(isCommonAnswerWord(word), word).toBe(false);
+    }
+  });
+
+  it('are not the words that tell a kind of sender, which the mail leaves out for itself', () => {
+    for (const word of ['support', 'equipe', 'notifications', 'bot']) {
+      expect(isCommonAnswerWord(word), word).toBe(false);
+    }
+  });
+
+  it('leave a room named "Les Produits 2026" with the word of its name', () => {
+    const roomWords = normalizeWords('Les Produits 2026').filter(
+      (word) => !isCommonAnswerWord(word),
+    );
+
+    expect(roomWords).toEqual(['produits']);
+    expect(hasSaidWord('Vous avez été mentionné dans les salons, trois fois.', roomWords)).toBe(
+      false,
+    );
+    expect(hasSaidWord('La dernière fois, dans le salon Produits.', roomWords)).toBe(true);
   });
 });
 
