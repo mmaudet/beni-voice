@@ -2,10 +2,9 @@ import type { SessionLanguage } from '../conversation/language.ts';
 import type { AnswerOutput } from './answers.ts';
 import { OwnVoice, type OwnVoiceRecord } from './own-voice.ts';
 import { describeOwnVoiceCondition, type OwnVoiceCondition } from './own-voice-condition.ts';
-import { summarizePhrases, totalOwnVoice } from './own-voice-figures.ts';
+import { summarizePhrases, totalEcho, totalOwnVoice } from './own-voice-figures.ts';
 import { formatEchoTotal, formatOwnVoiceTotal, formatPhraseTotal } from './own-voice-lines.ts';
 import { WAKE_PHRASES } from './phrase-end.ts';
-import { maximum, median, minimum } from './statistics.ts';
 import { formatLabel, type TryKey } from './tries.ts';
 import {
   type Hearing,
@@ -152,19 +151,7 @@ export class OwnVoiceSeries implements TriesRun {
         print(formatPhraseTotal(label, condition.distanceM, summarizePhrases(scores, threshold)));
       }
     }
-    const delays = records.flatMap(({ delayMs }) => (delayMs === null ? [] : [delayMs]));
-    const largest = maximum(delays);
-    const smallest = minimum(delays);
-    print(
-      formatEchoTotal(label, {
-        found: delays.length,
-        tries: records.length,
-        delayMedianMs: median(delays),
-        spreadMs: largest === null || smallest === null ? null : largest - smallest,
-        leftMedianDbfs: median(records.map(({ leftDbfs }) => leftDbfs)),
-        silenceMedianDbfs: median(records.map(({ silenceDbfs }) => silenceDbfs)),
-      }),
-    );
+    print(formatEchoTotal(label, totalEcho(records)));
   }
 }
 

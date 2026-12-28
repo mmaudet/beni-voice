@@ -63,6 +63,24 @@ describe('the echo of the audio that is sent to the robot', () => {
     }
   });
 
+  it('reads the level of the whole answer too, from every frame of the microphone since it began', () => {
+    const trace = new EchoTrace();
+    const scenario = makeScenario({ firstSentMs: 1013, frames: 200, echo: true });
+    readScenario(trace, scenario);
+
+    const { answer } = trace.read();
+
+    // The first sent frame went at 1,013 ms, as the 31st frame of the microphone was coming, so
+    // the answer is the 220 frames of 512 samples from it to the 251st, the last. The echo is 4 s of
+    // the 7.04 s that they hold, at 289 of rms, so that the microphone's level over them is
+    // 289 x sqrt(4 / 7.04) = 218 with the room's 18 beside it, and what is left is the room's 18.
+    expect(answer.samples).toBe(220 * 512);
+    expect(answer.micRms).toBeGreaterThan(205);
+    expect(answer.micRms).toBeLessThan(230);
+    expect(answer.leftRms).toBeGreaterThan(16);
+    expect(answer.leftRms).toBeLessThan(20);
+  });
+
   it('is not found when the microphone hears none, and then all of each block is left', () => {
     const trace = new EchoTrace();
     readScenario(trace, makeScenario({ firstSentMs: 1013, frames: 200, echo: false }));
@@ -74,6 +92,7 @@ describe('the echo of the audio that is sent to the robot', () => {
     for (const { micRms, leftRms } of reading.blocks) {
       expect(leftRms).toBe(micRms);
     }
+    expect(reading.answer.leftRms).toBe(reading.answer.micRms);
   });
 
   it('cannot be placed before enough of the sent audio has gone to place it', () => {

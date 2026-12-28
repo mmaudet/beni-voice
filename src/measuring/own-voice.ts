@@ -300,14 +300,7 @@ class OwnVoiceTry implements Try {
       presses: this.#presses,
     });
     const silenceDbfs = this.#silence.take().rmsDbfs;
-    const left = reading.blocks.reduce(
-      (sum, { leftRms, samples }) => ({
-        energy: sum.energy + leftRms * leftRms * samples,
-        samples: sum.samples + samples,
-      }),
-      { energy: 0, samples: 0 },
-    );
-    const leftDbfs = toDbfs(Math.sqrt(left.energy / Math.max(1, left.samples)));
+    const leftDbfs = toDbfs(reading.answer.leftRms);
     const width = String(runner.count).length;
     const prefix = `${label}  try ${String(number).padStart(width)}`;
     for (const second of seconds) {

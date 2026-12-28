@@ -1,7 +1,7 @@
 import { MicrophoneDownsampler } from '../audio/downsample.ts';
 import { type AudioFrame, FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { INTERCOM_FRAME_MS, LEAD_MS } from '../audio/intercom-frames.ts';
-import { type BlockLevels, EchoSums, SentAudio } from './echo-alignment.ts';
+import { type BlockLevels, combineLevels, EchoSums, SentAudio } from './echo-alignment.ts';
 import { median } from './statistics.ts';
 
 /**
@@ -39,10 +39,10 @@ export interface EchoReading {
   readonly delayMs: number | null;
   /** What the delayed audio is multiplied by to match the microphone; null when there is no echo. */
   readonly scale: number | null;
-  /** The share of the microphone's energy that the echo explains, from 0 to 1. */
-  readonly share: number;
   /** The level of each block of the microphone, and of what is left of it, in the order added. */
   readonly blocks: readonly BlockLevels[];
+  /** The same levels over the whole answer: all the blocks together. */
+  readonly answer: BlockLevels;
 }
 
 /**
@@ -61,7 +61,7 @@ export interface EchoReading {
  * where the echo lies from the start, which is what the end-to-end test of the cue's echo reads in
  * ms from the audio that it sent.
  *
- * Only Beni's own audio is held, which he sent: the microphone's frames are summed block by block as
+ * Only Beni's own audio is held, which it sent: the microphone's frames are summed block by block as
  * they are added, and the blocks are the caller's to drop.
  */
 export class EchoTrace {
@@ -71,8 +71,8 @@ export class EchoTrace {
   readonly #offsets: number[] = [];
   /** The sent audio before the stream is placed, in frames of the microphone's rate. */
   #pending: AudioFrame[] = [];
-  /** The stream, placed when the first block comes; null before. */
-  #sentAudio: SentAudioPlacement | null = null;
+  /** The stream, laid out from where it starts on the microphone's axis; null until the first block comes. */
+  #sentAudio: SentAudio | null = null;
   #sentFrames = 0;
 
   /** A frame of the answer goes to the robot, with how many frames of the microphone had come. */
@@ -106,15 +106,16 @@ export class EchoTrace {
     for (const [index, frame] of frames.entries()) {
       samples.set(frame, index * FRAME_SAMPLES);
     }
-    this.#sums.addBlock(this.#sentAudio.audio, first * FRAME_SAMPLES, samples);
+    this.#sums.addBlock(this.#sentAudio, first * FRAME_SAMPLES, samples);
     return true;
   }
 
   read(): EchoReading {
     const echo = this.#sums.find();
     const blocks = this.#sums.levelsLeft(echo);
+    const answer = combineLevels(blocks);
     if (!echo.found || this.#sentAudio === null) {
-      return { delayMs: null, scale: null, share: echo.share, blocks };
+      return { delayMs: null, scale: null, blocks, answer };
     }
     // The stream was placed from the frames that had gone by the first block; now that all have, the
     // placement is read again, and the delay moves with it, by what the placement moved.
@@ -122,8 +123,8 @@ export class EchoTrace {
     return {
       delayMs: (echo.lag + moved) / SAMPLES_PER_MS,
       scale: echo.scale,
-      share: echo.share,
       blocks,
+      answer,
     };
   }
 
@@ -132,26 +133,19 @@ export class EchoTrace {
       if (this.#sentAudio === null) {
         this.#pending.push(frame);
       } else {
-        this.#sentAudio.audio.append(frame);
+        this.#sentAudio.append(frame);
       }
     }
   }
 
-  #place(): SentAudioPlacement {
-    const origin = anchorOf(this.#offsets);
-    const placement = { origin, audio: new SentAudio(origin) };
+  #place(): SentAudio {
+    const sentAudio = new SentAudio(anchorOf(this.#offsets));
     for (const frame of this.#pending) {
-      placement.audio.append(frame);
+      sentAudio.append(frame);
     }
     this.#pending = [];
-    return placement;
+    return sentAudio;
   }
-}
-
-/** Where the stream's first sample lies on the microphone's axis, and the stream laid out from there. */
-interface SentAudioPlacement {
-  readonly origin: number;
-  readonly audio: SentAudio;
 }
 
 /**

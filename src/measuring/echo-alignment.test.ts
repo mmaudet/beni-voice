@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { EchoSums, SentAudio } from './echo-alignment.ts';
+import { type BlockLevels, combineLevels, EchoSums, SentAudio } from './echo-alignment.ts';
 
 // What is left of the audio that Beni sends to the robot, in what the robot's microphone hears of
 // it: the delay at which the sent audio best matches the microphone, the scale it matches at, and
@@ -184,5 +184,32 @@ describe('the echo of the sent audio in the microphone', () => {
 
     expect(echo.found).toBe(false);
     expect(echo.share).toBe(0);
+  });
+});
+
+describe('the levels of the blocks, over all of them', () => {
+  it('are the roots of the mean energies of the blocks, each block counting for its samples', () => {
+    const blocks: BlockLevels[] = [
+      { samples: 4, micRms: 2, leftRms: 1 },
+      { samples: 12, micRms: 4, leftRms: 2 },
+    ];
+
+    const overall = combineLevels(blocks);
+
+    // The microphone's energy is 4 * 2^2 + 12 * 4^2 = 16 + 192 = 208 over 16 samples, which is 13,
+    // and what is left is 4 * 1^2 + 12 * 2^2 = 4 + 48 = 52 over 16, which is 3.25.
+    expect(overall.samples).toBe(16);
+    expect(overall.micRms).toBeCloseTo(Math.sqrt(13), 12);
+    expect(overall.leftRms).toBeCloseTo(Math.sqrt(3.25), 12);
+  });
+
+  it('are those of the one block when there is one', () => {
+    const overall = combineLevels([{ samples: 16_000, micRms: 289, leftRms: 18 }]);
+
+    expect(overall).toEqual({ samples: 16_000, micRms: 289, leftRms: 18 });
+  });
+
+  it('are silence for no block', () => {
+    expect(combineLevels([])).toEqual({ samples: 0, micRms: 0, leftRms: 0 });
   });
 });

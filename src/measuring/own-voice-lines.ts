@@ -1,5 +1,6 @@
 import type {
   AnswerSecond,
+  EchoTotals,
   OwnVoiceTotals,
   PhraseScore,
   PhraseSummary,
@@ -96,19 +97,6 @@ export function formatPhraseTotal(
     `highest ${writeFigure(WAKE, summary.highest)}  ` +
     `at or above ${String(summary.atLeast.level)}: ${String(summary.atLeast.phrases)}`
   );
-}
-
-/** What the tries found of the answers' echo in the microphone, over the whole run. */
-export interface EchoTotals {
-  /** How many tries found an echo, and how many were made. */
-  readonly found: number;
-  readonly tries: number;
-  /** The median and the spread, largest less smallest, of the delays that were found; null for none. */
-  readonly delayMedianMs: number | null;
-  readonly spreadMs: number | null;
-  /** The median, over the tries, of the level left once the echo was taken out, and of the silence. */
-  readonly leftMedianDbfs: number | null;
-  readonly silenceMedianDbfs: number | null;
 }
 
 /**

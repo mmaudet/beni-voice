@@ -107,6 +107,26 @@ export interface BlockLevels {
   readonly leftRms: number;
 }
 
+/**
+ * The levels of the blocks over all of them: each root mean square is the root of the mean of the
+ * blocks' energies, which a block of more samples weighs more in.
+ */
+export function combineLevels(blocks: readonly BlockLevels[]): BlockLevels {
+  const samples = blocks.reduce((sum, block) => sum + block.samples, 0);
+  const rootMeanSquare = (pick: (block: BlockLevels) => number): number =>
+    samples === 0
+      ? 0
+      : Math.sqrt(
+          blocks.reduce((sum, block) => sum + pick(block) * pick(block) * block.samples, 0) /
+            samples,
+        );
+  return {
+    samples,
+    micRms: rootMeanSquare((block) => block.micRms),
+    leftRms: rootMeanSquare((block) => block.leftRms),
+  };
+}
+
 /** What a block of the microphone left behind: sums, which hold none of its audio. */
 interface Block {
   readonly samples: number;

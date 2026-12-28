@@ -173,3 +173,41 @@ export function summarizePhrases(scores: readonly number[], threshold: number): 
     },
   };
 }
+
+/** What the tries found of the answers' echo in the microphone, over the whole run. */
+export interface EchoTotals {
+  /** How many tries found an echo, and how many were made. */
+  readonly found: number;
+  readonly tries: number;
+  /** The median and the spread, largest less smallest, of the delays that were found; null for none. */
+  readonly delayMedianMs: number | null;
+  readonly spreadMs: number | null;
+  /** The median, over the tries, of the level left once the echo was taken out, and of the silence. */
+  readonly leftMedianDbfs: number | null;
+  readonly silenceMedianDbfs: number | null;
+}
+
+/** What a try found of its answer's echo, as the totals of the run take it. */
+export interface EchoFinding {
+  /** The echo's delay, in ms; null when the try found no echo. */
+  readonly delayMs: number | null;
+  /** The level of the microphone over the whole answer once the echo is taken out, in dBFS. */
+  readonly leftDbfs: number;
+  /** The level of the microphone in the silence before the answer, in dBFS. */
+  readonly silenceDbfs: number;
+}
+
+/** What the tries of a run found of the echo, over all of them. */
+export function totalEcho(tries: readonly EchoFinding[]): EchoTotals {
+  const delays = tries.flatMap(({ delayMs }) => (delayMs === null ? [] : [delayMs]));
+  const largest = maximum(delays);
+  const smallest = minimum(delays);
+  return {
+    found: delays.length,
+    tries: tries.length,
+    delayMedianMs: median(delays),
+    spreadMs: largest === null || smallest === null ? null : largest - smallest,
+    leftMedianDbfs: median(tries.map(({ leftDbfs }) => leftDbfs)),
+    silenceMedianDbfs: median(tries.map(({ silenceDbfs }) => silenceDbfs)),
+  };
+}

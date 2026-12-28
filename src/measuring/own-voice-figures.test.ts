@@ -6,6 +6,7 @@ import {
   scoreLevels,
   secondOfFrame,
   summarizePhrases,
+  totalEcho,
   totalOwnVoice,
 } from './own-voice-figures.ts';
 
@@ -228,6 +229,49 @@ describe('the scores of the phrase at a distance', () => {
     expect(summarizePhrases([0.9, 0.5, 0.7, 0.1], 0.8).atLeast).toEqual({
       level: 0.8,
       phrases: 1,
+    });
+  });
+});
+
+describe('the echo, over all the tries of a run', () => {
+  it('counts the tries that found one, with the median and the spread of the delays and the median levels', () => {
+    // Three of the four tries found an echo, at 354, 354 and 370 ms: the median is 354 and the
+    // spread 370 - 354 = 16. The levels left of the four, in dBFS, are -60, -25.6, -25.5 and -25.4,
+    // whose median is the mean of the two in the middle, -25.55; the silences' is -61.9.
+    const totals = totalEcho([
+      { delayMs: 354, leftDbfs: -25.5, silenceDbfs: -61.9 },
+      { delayMs: 354, leftDbfs: -25.4, silenceDbfs: -62 },
+      { delayMs: null, leftDbfs: -60, silenceDbfs: -61.8 },
+      { delayMs: 370, leftDbfs: -25.6, silenceDbfs: -61.9 },
+    ]);
+
+    expect(totals.found).toBe(3);
+    expect(totals.tries).toBe(4);
+    expect(totals.delayMedianMs).toBe(354);
+    expect(totals.spreadMs).toBe(16);
+    expect(totals.leftMedianDbfs).toBeCloseTo(-25.55, 9);
+    expect(totals.silenceMedianDbfs).toBeCloseTo(-61.9, 9);
+  });
+
+  it('has no delay when no try found an echo, and its levels all the same', () => {
+    expect(totalEcho([{ delayMs: null, leftDbfs: -42.7, silenceDbfs: -61.9 }])).toEqual({
+      found: 0,
+      tries: 1,
+      delayMedianMs: null,
+      spreadMs: null,
+      leftMedianDbfs: -42.7,
+      silenceMedianDbfs: -61.9,
+    });
+  });
+
+  it('has nothing for no try', () => {
+    expect(totalEcho([])).toEqual({
+      found: 0,
+      tries: 0,
+      delayMedianMs: null,
+      spreadMs: null,
+      leftMedianDbfs: null,
+      silenceMedianDbfs: null,
     });
   });
 });
