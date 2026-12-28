@@ -11,6 +11,7 @@ import {
 } from './adapters/livekit-wake-word.ts';
 import { makeNebiBody, SETUP_WIFI_HINT } from './adapters/nebi-body.ts';
 import { type IntercomSession, makeNebiIntercom } from './adapters/nebi-intercom.ts';
+import { makeNebiSpeaker } from './adapters/nebi-speaker.ts';
 import { makeOpenAiChatModel } from './adapters/openai-chat-model.ts';
 import { makeRobotRecorder } from './adapters/robot-recorder.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
@@ -331,7 +332,11 @@ function makeOutputTarget(
     clock: SYSTEM_CLOCK,
     intercom,
   });
-  return { kind: 'robot', body };
+  // With the robot's streaming on, the robot says Beni's voice as it renders, through a speaker of
+  // its own over the intercom, in place of its body, which speaks once the whole audio is rendered.
+  return settings.streaming
+    ? { kind: 'robot', body, speaker: makeNebiSpeaker({ intercom }) }
+    : { kind: 'robot', body };
 }
 
 /**
@@ -389,7 +394,8 @@ function describeOutput(settings: OutputSettings): string {
   if (settings.kind === 'mac') {
     return "Beni speaks on the Mac's speaker.";
   }
-  return `Beni speaks through the robot, driven by nebi-cockpit at ${settings.cockpitUrl}.`;
+  const how = settings.streaming ? ' as its voice renders' : '';
+  return `Beni speaks through the robot${how}, driven by nebi-cockpit at ${settings.cockpitUrl}.`;
 }
 
 /**

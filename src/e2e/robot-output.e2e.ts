@@ -4,16 +4,30 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { makeNebiBody } from '../adapters/nebi-body.ts';
 import { makeNebiIntercom } from '../adapters/nebi-intercom.ts';
+import { makeNebiSpeaker } from '../adapters/nebi-speaker.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SYSTEM_CLOCK } from '../adapters/system-clock.ts';
 import { makeTranscriptionClient } from '../adapters/transcription-client.ts';
 import { waitUntil } from '../adapters/wait-until.ts';
 import { INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { joinBytes } from '../audio/join-bytes.ts';
+import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation, type ConversationPorts } from '../conversation/conversation.ts';
+import type { SessionLanguage } from '../conversation/language.ts';
 import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import { NAME_MARGIN_MS } from '../conversation/own-name.ts';
-import type { Brain, Phase, Stage, TurnEvent, VoiceProvider } from '../conversation/ports.ts';
+import type {
+  Brain,
+  OutputTarget,
+  Phase,
+  RobotSpeaker,
+  RobotSpeech,
+  SpeechPiece,
+  Stage,
+  TurnEvent,
+  VoiceProvider,
+} from '../conversation/ports.ts';
 import { type Cockpit, countIntercomFrames, startCockpit } from './cockpit.ts';
 import {
   type RecordedRequest,
@@ -26,6 +40,7 @@ import {
   BeniVoiceProcess,
   CALENDAR_READING_BRAIN,
   type CapturedLogs,
+  computeMedian,
   describeLoad,
   ECHO_BRAIN,
   fetchSaidQuestion,
@@ -39,6 +54,7 @@ import {
   makeReplayRecorder,
   makeSilentWav,
   makeTestTempDir,
+  makeTextConversation,
   MARGIN_OF_SILENCE_MS,
   occurrences,
   parseLogRecords,
@@ -48,6 +64,7 @@ import {
   PRIMER_WORD,
   type ReplayMicrophone,
   SILENCE_THAT_ENDS_THE_WINDOW_MS,
+  SILENT_SPEAKER,
   startHandsFreeDetectors,
   textsOf,
 } from './support.ts';
@@ -309,10 +326,57 @@ const MOST_MARGIN_MS = 900;
  */
 const LEAST_SPEECH_MS = FOLLOW_UP_MARGIN_MS;
 
-/** What Beni's voices rendered for the body to send to the robot. */
+/**
+ * The scripted voices of the tests of the robot's speaker say a tone, at the rate that Phonon
+ * speaks at, in two pieces: the first after FIRST_PIECE_AFTER_MS, which holds FIRST_PIECE_AUDIO_MS
+ * of audio, more than the 250 ms that the speaker waits for before it sends a frame, and the rest,
+ * which holds REST_AUDIO_MS.
+ */
+const SCRIPTED_SAMPLE_RATE = 24_000;
+const SCRIPTED_TONE_HZ = 330;
+const SCRIPTED_TONE_PEAK = 9_000;
+const FIRST_PIECE_AFTER_MS = 300;
+const FIRST_PIECE_AUDIO_MS = 600;
+const REST_AUDIO_MS = 400;
+
+/** How long after its first piece a voice that is not behind gives the rest of its audio. */
+const REST_AFTER_MS = 100;
+
+/** The audio of the question that is text: a tenth of a second of silence, as the microphone records it. */
+const QUESTION_AUDIO_MS = 100;
+
+/**
+ * How long the test leaves a voice that is behind with the robot, once the robot was sent its first
+ * frames, before the rest of its audio comes: the first piece lasts 600 ms, so 400 ms of silence
+ * make up the wait, which the robot is sent at the pace of the audio.
+ */
+const VOICE_IS_BEHIND_MS = 1_000;
+
+/**
+ * How many frames of silence, at least, the robot is sent in that wait: 0.2 s of them, half of what
+ * it is owed, so that a machine that is late to send them still passes.
+ */
+const LEAST_SILENCE_FRAMES = 10;
+
+/**
+ * How much sooner than the frames' time the answer may end, as measured: the test sees the first
+ * frames by a poll, which sees them up to a tick late and takes a moment to answer.
+ */
+const PACE_SLACK_MS = 150;
+
+/** How far from the Mac's the robot's first audio may be, for the same voice (#150). */
+const FIRST_AUDIO_TOLERANCE_MS = 100;
+
+/** How many turns each of the Mac and the robot make, for the medians that are compared. */
+const FIRST_AUDIO_TURNS = 3;
+
+/**
+ * What Beni's voices rendered for the robot: for the body, which says it once it is rendered whole,
+ * or, when the robot has a speaker, what the speaker was written, which is sent as it comes.
+ */
 interface RenderedSpeech {
   readonly text: string;
-  /** How many frames of the intercom the audio makes, which the body sends one by one. */
+  /** How many frames of the intercom the audio makes, which are sent one by one. */
   readonly frameCount: number;
 }
 
@@ -341,9 +405,10 @@ let cockpitProxy: RecordingProxy;
 
 describe("the robot output, against nebi-cockpit's simulator", () => {
   beforeAll(async () => {
-    config = await fetchTestConfig();
     cockpit = await startCockpit();
     cockpitProxy = await startRecordingProxy(cockpit.url);
+    // The config of a run on the robot's output, as the command that these tests start has it.
+    config = await fetchTestConfig(makeRobotOutputEnv(cockpitProxy.url));
   }, 120_000);
 
   afterAll(async () => {
@@ -480,8 +545,10 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       quit(beniVoice);
 
       expect(await beniVoice.exited, `its output:\n${beniVoice.output}`).toBe(0);
+      // The process has the run's setting of the switch, which also says how it speaks.
+      const asItRenders = isStreaming(config) ? ' as its voice renders' : '';
       expect(beniVoice.stdout).toContain(
-        `Beni speaks through the robot, driven by nebi-cockpit at ${cockpitProxy.url}/.`,
+        `Beni speaks through the robot${asItRenders}, driven by nebi-cockpit at ${cockpitProxy.url}/.`,
       );
       expect(atStartup).toEqual(STARTUP_REQUESTS);
       expect(toExpectedRequests(cockpitProxy.requests)).toEqual([
@@ -1054,6 +1121,242 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
       }
     });
   });
+
+  // The robot's speaker, which is sent the voice's audio as it renders (#150), always, whatever the
+  // switch says. The voices are scripted, and the question is text, with no transcription, so that
+  // what a voice gives, and when, is the test's. The simulator takes the frames with no jitter
+  // buffer, no playback clock and no underrun of its own, so these tests read what Beni sends it.
+  describe("with the robot's speaker, as the voice renders", () => {
+    it('sends the robot frames while the voice still renders, and silence at the pace of the audio while the voice is behind', async ({
+      annotate,
+    }) => {
+      const tone = makeTone();
+      const restComes = makeGate();
+      const voice = makeScriptedVoice('scripted', [
+        { after: FIRST_PIECE_AFTER_MS, piece: { ok: true, bytes: tone.first } },
+        { after: restComes.opened, piece: { ok: true, bytes: tone.rest } },
+      ]);
+      let firstFramesSeenAt = 0;
+      let framesWhileBehind = 0;
+
+      const { shown, logs, framesSent } = await runATurnOnTheRobot([voice], async (session) => {
+        // The voice has given the first of its audio, and nothing more, as its rest waits for the
+        // test: the robot is sent frames already, which a body that says the whole audio once it
+        // is rendered does not do.
+        expect(
+          await waitUntil(async () => (await session.fetchFramesSent()) > 0, TALK_STARTED_MS),
+          'the robot was sent frames of the audio that came',
+        ).toBe(true);
+        firstFramesSeenAt = Date.now();
+        await sleep(VOICE_IS_BEHIND_MS);
+        framesWhileBehind = await session.fetchFramesSent();
+        restComes.open();
+      });
+      const endedAt = Date.now();
+
+      expect(problemsOf(shown)).toEqual([]);
+      // The audio that came makes 30 frames, and the robot was sent more than that while the voice
+      // was behind: frames of silence, at the pace of the audio, so that the talk goes on, and its
+      // end is reckoned from all the frames that were sent.
+      const firstFrames = FIRST_PIECE_AUDIO_MS / INTERCOM_FRAME_MS;
+      expect(
+        framesWhileBehind,
+        'the frames sent while the voice was behind',
+      ).toBeGreaterThanOrEqual(firstFrames + LEAST_SILENCE_FRAMES);
+      // The rest of the audio then went after the silence, in all of its frames.
+      const audioFrames = (FIRST_PIECE_AUDIO_MS + REST_AUDIO_MS) / INTERCOM_FRAME_MS;
+      expect(framesSent, 'the frames sent in all').toBeGreaterThanOrEqual(
+        framesWhileBehind + REST_AUDIO_MS / INTERCOM_FRAME_MS,
+      );
+      expect(framesSent, 'the frames sent in all').toBeGreaterThan(audioFrames);
+      // The answer was said once the last frame had played, which the talk's frames count.
+      expect(endedAt - firstFramesSeenAt, 'how long the answer took').toBeGreaterThanOrEqual(
+        framesSent * INTERCOM_FRAME_MS - PACE_SLACK_MS,
+      );
+      expect(await cockpit.fetchIsTalking()).toBe(false);
+      const timings = shown.find((event) => event.type === 'timings');
+      expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
+        { voice: 'scripted', durationMs: expect.any(Number) as number, outcome: 'spoke' },
+      ]);
+      expect(logs).not.toContain('voice_cut');
+      expect(logs).not.toContain('speech_cancel_failed');
+      await annotate(
+        `the robot was sent ${String(framesWhileBehind)} frames of ${String(firstFrames)} frames ` +
+          `of audio while the voice was behind, and ${String(framesSent)} of ${String(audioFrames)} ` +
+          `frames of audio in all; ${describeLoad()}`,
+      );
+    });
+
+    it('cuts the answer when the voice fails once the robot was sent its first frame, and asks no other voice', async () => {
+      const tone = makeTone();
+      const failureComes = makeGate();
+      const askedOfTheFailing: string[] = [];
+      const askedOfTheOther: string[] = [];
+      const failing = makeScriptedVoice(
+        'failing',
+        [
+          { after: FIRST_PIECE_AFTER_MS, piece: { ok: true, bytes: tone.first } },
+          { after: failureComes.opened, piece: { ok: false, error: 'the voice lost its server' } },
+        ],
+        askedOfTheFailing,
+      );
+      const other = makeScriptedVoice(
+        'other',
+        [{ after: 0, piece: { ok: true, bytes: tone.whole } }],
+        askedOfTheOther,
+      );
+
+      const { shown, logs, framesSent } = await runATurnOnTheRobot(
+        [failing, other],
+        async (session) => {
+          // The voice fails once the robot has had its first frames, not before.
+          expect(
+            await waitUntil(async () => (await session.fetchFramesSent()) > 0, TALK_STARTED_MS),
+            'the robot was sent frames of the audio that came',
+          ).toBe(true);
+          failureComes.open();
+        },
+      );
+
+      // Beni's voice was cut where it was, and no other voice took over.
+      expect(askedOfTheFailing).toHaveLength(1);
+      expect(askedOfTheOther).toEqual([]);
+      expect(problemsOf(shown)).toEqual([
+        {
+          stage: 'synthesis',
+          message: "Beni's voice was cut, as failing failed: the voice lost its server",
+        },
+      ]);
+      expect(parseLogRecords(logs)).toContainEqual(
+        expect.objectContaining({
+          level: 'warn',
+          event: 'voice_cut',
+          voice: 'failing',
+          reason: 'the voice lost its server',
+        }),
+      );
+      const timings = shown.find((event) => event.type === 'timings');
+      expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
+        { voice: 'failing', durationMs: expect.any(Number) as number, outcome: 'cut' },
+      ]);
+      // The talk ended with the answer, and the robot was sent only the start of what came.
+      expect(await cockpit.fetchIsTalking()).toBe(false);
+      expect(framesSent).toBeGreaterThan(0);
+      expect(framesSent).toBeLessThan(FIRST_PIECE_AUDIO_MS / INTERCOM_FRAME_MS);
+    });
+
+    it('has the next voice speak when the first fails before the robot was sent a frame', async () => {
+      const tone = makeTone();
+      const askedOfTheFailing: string[] = [];
+      const askedOfTheNext: string[] = [];
+      const failing = makeScriptedVoice(
+        'failing',
+        [{ after: 0, piece: { ok: false, error: 'the voice is down' } }],
+        askedOfTheFailing,
+      );
+      const next = makeScriptedVoice(
+        'next',
+        [{ after: 0, piece: { ok: true, bytes: tone.whole } }],
+        askedOfTheNext,
+      );
+
+      const { shown, logs, framesSent } = await runATurnOnTheRobot([failing, next]);
+
+      expect(askedOfTheFailing).toHaveLength(1);
+      expect(askedOfTheNext).toHaveLength(1);
+      expect(problemsOf(shown)).toEqual([
+        { stage: 'synthesis', message: 'failing: the voice is down' },
+      ]);
+      const timings = shown.find((event) => event.type === 'timings');
+      expect(timings?.type === 'timings' && timings.timings.synthesis).toEqual([
+        { voice: 'failing', durationMs: expect.any(Number) as number, outcome: 'failed' },
+        { voice: 'next', durationMs: expect.any(Number) as number, outcome: 'spoke' },
+      ]);
+      // The next voice's audio went whole: the failed voice had said nothing to the robot.
+      expect(framesSent).toBe(countIntercomFrames(tone.whole));
+      expect(logs).not.toContain('voice_cut');
+    });
+
+    it('stops the talk at once when the presenter stops the turn while the voice is behind', async () => {
+      const tone = makeTone();
+      const restComes = makeGate();
+      const voice = makeScriptedVoice('scripted', [
+        { after: FIRST_PIECE_AFTER_MS, piece: { ok: true, bytes: tone.first } },
+        { after: restComes.opened, piece: { ok: true, bytes: tone.rest } },
+      ]);
+      let isTalkStopped: boolean | null = null;
+      let framesWhenStopped = 0;
+
+      try {
+        const { shown, logs, framesSent } = await runATurnOnTheRobot(
+          [voice],
+          async (session, conversation) => {
+            expect(
+              await waitUntil(async () => (await session.fetchFramesSent()) > 0, TALK_STARTED_MS),
+              'the robot was sent frames of the audio that came',
+            ).toBe(true);
+            // The audio that came has played out, and the robot is sent silence, at the pace of the
+            // audio, when the presenter stops the turn.
+            await sleep(FIRST_PIECE_AUDIO_MS + SPEAKING_BEFORE_THE_STOP_MS);
+            await conversation.pushToTalk();
+            isTalkStopped = await waitUntil(
+              async () => !(await cockpit.fetchIsTalking()),
+              TALK_STOPPED_MS,
+            );
+            framesWhenStopped = await session.fetchFramesSent();
+          },
+        );
+
+        expect(isTalkStopped).toBe(true);
+        expect(shown.filter((event) => event.type === 'stopped')).toHaveLength(1);
+        expect(problemsOf(shown)).toEqual([]);
+        expect(logs).toContain('"event":"turn_stopped","during":"speaking"');
+        // The audio that came was 30 frames, and the robot was sent more when the presenter
+        // stopped the turn: silence was going to it, as the voice was behind. Nothing went to it
+        // after the stop, and the rest of the voice's audio, which the test holds back, never came.
+        expect(framesWhenStopped, 'the frames sent once the talk had stopped').toBeGreaterThan(
+          FIRST_PIECE_AUDIO_MS / INTERCOM_FRAME_MS,
+        );
+        expect(framesSent, 'the frames sent in all').toBe(framesWhenStopped);
+      } finally {
+        restComes.open();
+      }
+    });
+
+    it("counts the first audio to the first frame that the robot is handed, within 0.1 s of the Mac's for the same voice", async ({
+      annotate,
+    }) => {
+      const tone = makeTone();
+      const makeVoice = (): VoiceProvider =>
+        makeScriptedVoice('scripted', [
+          { after: FIRST_PIECE_AFTER_MS, piece: { ok: true, bytes: tone.first } },
+          { after: REST_AFTER_MS, piece: { ok: true, bytes: tone.rest } },
+        ]);
+
+      // One turn each is at the mercy of the machine's load, so they alternate, and the medians are
+      // compared.
+      const onTheMac: number[] = [];
+      const onTheRobot: number[] = [];
+      for (let turn = 0; turn < FIRST_AUDIO_TURNS; turn += 1) {
+        onTheMac.push(findFirstAudioMs((await runATurnOnTheMac([makeVoice()])).shown));
+        onTheRobot.push(findFirstAudioMs((await runATurnOnTheRobot([makeVoice()])).shown));
+      }
+
+      const macMs = findMedian(onTheMac);
+      const robotMs = findMedian(onTheRobot);
+      await annotate(
+        `the first audio came at ${onTheMac.map(Math.round).join(', ')} ms on the Mac and at ` +
+          `${onTheRobot.map(Math.round).join(', ')} ms on the robot; ${describeLoad()}`,
+      );
+      // The voice gives its first audio after its time, which the first audio waits for on both.
+      expect(macMs, "the Mac's first audio").toBeGreaterThanOrEqual(FIRST_PIECE_AFTER_MS);
+      expect(robotMs, "the robot's first audio").toBeGreaterThanOrEqual(FIRST_PIECE_AFTER_MS);
+      expect(
+        Math.abs(robotMs - macMs),
+        "how far the robot's first audio is from the Mac's",
+      ).toBeLessThanOrEqual(FIRST_AUDIO_TOLERANCE_MS);
+    });
+  });
 });
 
 describe('the Mac output', () => {
@@ -1152,17 +1455,24 @@ interface RobotSession {
    * config that the test gives the session, as the tests of follow-ups do.
    */
   readonly config: Config;
-  /** What the robot's body was given to say so far, in order, as the body asked to render it. */
+  /**
+   * What the robot was given to say so far, in order: as the body asked to render it, or, when
+   * the robot has a speaker, as each speech that the speaker was written ended.
+   */
   readonly rendered: RenderedSpeech[];
   /** How many frames of audio nebi-cockpit has sent to the robot since the session began. */
   fetchFramesSent(): Promise<number>;
 }
 
-/** What a session sets up for the conversation: the microphone, the detectors, the brain and the voices. */
+/**
+ * What a session sets up for the conversation: the microphone, the detectors, the brain and the
+ * voices, and the transcriber, unless the test has the real service transcribe.
+ */
 type RobotConversationPorts = Pick<
   ConversationPorts,
   'recorder' | 'voiceDetector' | 'wakeWord' | 'brain' | 'voices'
->;
+> &
+  Partial<Pick<ConversationPorts, 'transcriber'>>;
 
 /**
  * Runs the work in a session, through every real adapter but the microphone, and ends the session
@@ -1193,31 +1503,58 @@ async function runInARobotSession<T>(
   }
 }
 
+/** What a test may choose of the robot's conversation besides its ports. */
+interface RobotConversationOptions {
+  /**
+   * Whether the robot has a speaker, which the voices render to as they go, or only its body, which
+   * is handed the whole audio once the voices have rendered it. By default, as the session's config
+   * says, which the switch BENI_ROBOT_STREAMING sets for the test run.
+   */
+  readonly streaming?: boolean;
+}
+
 /**
- * A conversation that speaks through the robot's body, whose requests go through the recording
- * proxy to nebi-cockpit. The body renders what it says through the conversation, as main.ts has it
- * do, and the session keeps what it rendered.
+ * A conversation that speaks through the robot, whose requests go through the recording proxy to
+ * nebi-cockpit, and the session keeps what the robot was sent, as the speeches that it was said.
+ * With the robot's speaker, as main.ts gives it when the switch is on, the speaker shares the
+ * body's intercom, and the audio goes to the robot as the voices render it; without, the body
+ * renders what it says through the conversation, as main.ts has it do.
  */
-function makeRobotConversation(session: RobotSession, ports: RobotConversationPorts): Conversation {
+function makeRobotConversation(
+  session: RobotSession,
+  ports: RobotConversationPorts,
+  { streaming = isStreaming(session.config) }: RobotConversationOptions = {},
+): Conversation {
   const { signal, shown, logs, rendered } = session;
+  const intercom = makeNebiIntercom({ url: cockpitProxy.url, signal, clock: SYSTEM_CLOCK });
   const body = makeNebiBody({
     url: cockpitProxy.url,
     signal,
     logger: logs.logger,
     clock: SYSTEM_CLOCK,
-    intercom: makeNebiIntercom({ url: cockpitProxy.url, signal, clock: SYSTEM_CLOCK }),
+    intercom,
     renderSpeech: async (text) => {
       const speech = await conversation.renderSpeech(text);
       rendered.push({ text, frameCount: speech.ok ? countIntercomFrames(speech.wav) : 0 });
       return speech;
     },
   });
+  const renders: RenderedAudio[] = [];
+  const output: OutputTarget = streaming
+    ? {
+        kind: 'robot',
+        body,
+        speaker: recordTheSpeeches(makeNebiSpeaker({ intercom }), renders, rendered),
+      }
+    : { kind: 'robot', body };
   const conversation = new Conversation(
     {
       clock: SYSTEM_CLOCK,
       ...ports,
-      transcriber: makeTranscriptionClient({ url: config.transcriptionUrl, signal }),
-      output: { kind: 'robot', body },
+      voices: streaming ? recordTheRenders(ports.voices, renders) : ports.voices,
+      transcriber:
+        ports.transcriber ?? makeTranscriptionClient({ url: config.transcriptionUrl, signal }),
+      output,
       display: {
         show: (event) => {
           shown.push(event);
@@ -1228,6 +1565,96 @@ function makeRobotConversation(session: RobotSession, ports: RobotConversationPo
     makeConversationSettings(session.config, 'fr'),
   );
   return conversation;
+}
+
+/**
+ * What a voice rendered for a text, as it gave it, which fills as its pieces come. The robot's
+ * speaker is written the audio as the voices render it, not a text, so a speech is told to the text
+ * that its audio was rendered for by the audio.
+ */
+interface RenderedAudio {
+  readonly text: string;
+  readonly pieces: Uint8Array[];
+}
+
+/** The voices, which also keep the audio that each renders, and for which text. */
+function recordTheRenders(
+  voices: readonly VoiceProvider[],
+  renders: RenderedAudio[],
+): VoiceProvider[] {
+  return voices.map((voice): VoiceProvider => ({
+    ...voice,
+    synthesize: async function* (text: string, language: SessionLanguage, signal?: AbortSignal) {
+      const render: RenderedAudio = { text, pieces: [] };
+      renders.push(render);
+      for await (const piece of voice.synthesize(text, language, signal)) {
+        if (piece.ok) {
+          render.pieces.push(piece.bytes);
+        }
+        yield piece;
+      }
+    },
+  }));
+}
+
+/**
+ * The robot's speaker, which also keeps each speech that it was written, once the speech is over,
+ * whether it was said to its end or stopped: the text that the voices rendered its audio for, and
+ * how many frames of the intercom the audio makes, as the body's renders are kept. The voices'
+ * silence at the end is cut before it is written, so what was written begins what was rendered.
+ */
+function recordTheSpeeches(
+  speaker: RobotSpeaker,
+  renders: readonly RenderedAudio[],
+  rendered: RenderedSpeech[],
+): RobotSpeaker {
+  return {
+    start: (): RobotSpeech => {
+      const speech = speaker.start();
+      const written: Uint8Array[] = [];
+      let isKept = false;
+      const keep = (): void => {
+        if (isKept || written.length === 0) {
+          return;
+        }
+        isKept = true;
+        const audio = joinBytes(written);
+        const render = renders.find(({ pieces }) => isBeginningOf(audio, joinBytes(pieces)));
+        rendered.push({ text: render?.text ?? '', frameCount: countIntercomFrames(audio) });
+      };
+      return {
+        write: (piece) => {
+          written.push(piece);
+          speech.write(piece);
+        },
+        finish: async () => {
+          try {
+            return await speech.finish();
+          } finally {
+            keep();
+          }
+        },
+        stop: async () => {
+          try {
+            await speech.stop();
+          } finally {
+            keep();
+          }
+        },
+        get firstFrameAt() {
+          return speech.firstFrameAt;
+        },
+      };
+    },
+  };
+}
+
+/** Whether the bytes are the first of the whole, or the whole. */
+function isBeginningOf(bytes: Uint8Array, whole: Uint8Array): boolean {
+  return (
+    bytes.length <= whole.length &&
+    Buffer.from(whole.buffer, whole.byteOffset, bytes.length).equals(bytes)
+  );
 }
 
 /** How many frames of the intercom all that was rendered makes. */
@@ -1413,6 +1840,171 @@ function makeBrainThatNamesBeniOnce(): Brain {
   };
 }
 
+/**
+ * A tone as a voice gives it: its WAV, whole, and cut where its first piece ends, which holds the
+ * header and the first FIRST_PIECE_AUDIO_MS of the samples, from the rest of them.
+ */
+interface Tone {
+  readonly whole: Uint8Array;
+  readonly first: Uint8Array;
+  readonly rest: Uint8Array;
+}
+
+function makeTone(): Tone {
+  const toSampleCount = (ms: number): number => Math.round((SCRIPTED_SAMPLE_RATE * ms) / 1000);
+  const sampleCount = toSampleCount(FIRST_PIECE_AUDIO_MS + REST_AUDIO_MS);
+  const pcm = new Uint8Array(2 * sampleCount);
+  const samples = new DataView(pcm.buffer);
+  for (let sample = 0; sample < sampleCount; sample += 1) {
+    const seconds = sample / SCRIPTED_SAMPLE_RATE;
+    const value = SCRIPTED_TONE_PEAK * Math.sin(2 * Math.PI * SCRIPTED_TONE_HZ * seconds);
+    samples.setInt16(2 * sample, Math.round(value), true);
+  }
+  const whole = encodeWav(pcm, SCRIPTED_SAMPLE_RATE);
+  const firstEnd = WAV_HEADER_BYTES + 2 * toSampleCount(FIRST_PIECE_AUDIO_MS);
+  return { whole, first: whole.subarray(0, firstEnd), rest: whole.subarray(firstEnd) };
+}
+
+/** A wait that a test ends when it chooses, for the step of a scripted voice that waits for it. */
+interface Gate {
+  readonly opened: Promise<undefined>;
+  open(): void;
+}
+
+function makeGate(): Gate {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  return {
+    opened: promise,
+    open: () => {
+      resolve(undefined);
+    },
+  };
+}
+
+/** What a scripted voice does next: waits for the time to go by, or for the gate, then gives the piece. */
+interface ScriptedStep {
+  readonly after: number | Promise<undefined>;
+  readonly piece: SpeechPiece;
+}
+
+/** A voice that gives its pieces as its script says, and notes the text of each request it is made. */
+function makeScriptedVoice(
+  name: string,
+  steps: readonly ScriptedStep[],
+  asked: string[] = [],
+): VoiceProvider {
+  return {
+    name,
+    synthesize: (text, _language, signal) => {
+      asked.push(text);
+      return giveScriptedPieces(steps, signal);
+    },
+  };
+}
+
+/** Gives the pieces, each once its step is over, and none once the request is aborted. */
+async function* giveScriptedPieces(
+  steps: readonly ScriptedStep[],
+  signal: AbortSignal | undefined,
+): AsyncGenerator<SpeechPiece> {
+  for (const { after, piece } of steps) {
+    const isAborted = new Promise<boolean>((resolve) => {
+      signal?.addEventListener(
+        'abort',
+        () => {
+          resolve(true);
+        },
+        { once: true },
+      );
+    });
+    const isOver: Promise<unknown> = typeof after === 'number' ? sleep(after) : after;
+    if (signal?.aborted === true || (await Promise.race([isOver.then(() => false), isAborted]))) {
+      return;
+    }
+    yield piece;
+  }
+}
+
+/**
+ * One turn on the robot, whose question is text, with no transcription, and whose answer the voices
+ * say through the robot's speaker, whatever the switch says. The test acts as the voices go, if it
+ * has anything to do then, and the turn ends once the answer was said, or cut.
+ */
+function runATurnOnTheRobot(
+  voices: readonly VoiceProvider[],
+  whileAnswering: (session: RobotSession, conversation: Conversation) => Promise<void> = () =>
+    Promise.resolve(),
+): Promise<RobotSessionOutcome> {
+  return runInARobotSession(async (session) => {
+    const conversation = makeRobotConversation(
+      session,
+      {
+        recorder: makeReplayRecorder([makeSilentWav(QUESTION_AUDIO_MS)]),
+        voiceDetector: ALWAYS_SPEAKING,
+        brain: ECHO_BRAIN,
+        voices,
+        transcriber: {
+          keepWarm: () => Promise.resolve({ ok: true, opened: false }),
+          transcribe: () => Promise.resolve({ ok: true, text: QUESTION }),
+        },
+      },
+      { streaming: true },
+    );
+    await conversation.pushToTalk();
+    const answering = conversation.pushToTalk();
+    await whileAnswering(session, conversation);
+    await answering;
+    // Exits as beni-voice does, which waits for the LED changes still in flight.
+    await conversation.shutdown();
+    return {
+      shown: session.shown,
+      logs: session.logs.text,
+      rendered: session.rendered,
+      framesSent: await session.fetchFramesSent(),
+    };
+  });
+}
+
+/**
+ * One turn on the Mac, whose question is text as well, and whose answer the voices say on a speaker
+ * that plays nothing.
+ */
+async function runATurnOnTheMac(
+  voices: readonly VoiceProvider[],
+): Promise<{ readonly shown: readonly TurnEvent[] }> {
+  const { conversation, shown } = makeTextConversation({
+    text: QUESTION,
+    brain: ECHO_BRAIN,
+    voices,
+    speaker: SILENT_SPEAKER,
+    settings: makeConversationSettings(config, 'fr'),
+  });
+  await conversation.pushToTalk();
+  await conversation.pushToTalk();
+  return { shown };
+}
+
+/** How long it took, from the end of the recording, to hand the first audio of the answer on. */
+function findFirstAudioMs(shown: readonly TurnEvent[]): number {
+  const timings = shown.find((event) => event.type === 'timings');
+  const firstAudioMs = timings?.type === 'timings' ? timings.timings.firstAudioMs : null;
+  if (firstAudioMs === null) {
+    throw new Error(
+      `the turn handed no audio on; Beni went through: ${phasesOf(shown).join(', ')}`,
+    );
+  }
+  return firstAudioMs;
+}
+
+/** The median of the numbers, of which there is at least one. */
+function findMedian(numbers: readonly number[]): number {
+  const median = computeMedian(numbers);
+  if (median === null) {
+    throw new Error('there is no number to take the median of');
+  }
+  return median;
+}
+
 /** When the proxy had the request; the test fails when nebi-cockpit was not sent it. */
 function getReceivedAt(request: RecordedRequest | undefined): number {
   if (request === undefined) {
@@ -1430,12 +2022,23 @@ function startBeniVoiceOnTheRobot(
   url: string,
   settings: Readonly<Record<string, string>> = {},
 ): BeniVoiceProcess {
-  return new BeniVoiceProcess({
-    BENI_OUTPUT: 'robot',
-    BENI_COCKPIT_URL: url,
-    BENI_INPUT: 'mac',
-    ...settings,
-  });
+  return new BeniVoiceProcess({ ...makeRobotOutputEnv(url), ...settings });
+}
+
+/**
+ * What makes a run speak through the robot that the nebi-cockpit at the URL drives, and listen
+ * through the Mac's microphone, as these tests are about the robot's output.
+ */
+function makeRobotOutputEnv(url: string): Record<string, string> {
+  return { BENI_OUTPUT: 'robot', BENI_COCKPIT_URL: url, BENI_INPUT: 'mac' };
+}
+
+/**
+ * Whether the run has the robot say Beni's voice as it renders, with a speaker of its own, which
+ * the switch BENI_ROBOT_STREAMING sets for the test run, over the config file's.
+ */
+function isStreaming({ output }: Config): boolean {
+  return output.kind === 'robot' && output.streaming;
 }
 
 /** Empties the proxy's records, which cannot fail, so there is nothing to return. */

@@ -32,6 +32,7 @@ const BASE_FILE = {
   handsFree: 'on',
   followUps: 'on',
   listeningCue: 'on',
+  robotStreaming: 'off',
   logLevel: 'warn',
 };
 
@@ -739,6 +740,142 @@ describe('the listening cue setting', () => {
   });
 });
 
+/** What the config says of the robot output's streaming: null for the Mac's, which has none. */
+async function fetchStreaming(
+  path: string,
+  env: Record<string, string> = {},
+): Promise<boolean | null> {
+  const loaded = await fetchConfig(path, env);
+  if (!loaded.ok) {
+    throw new Error(loaded.errors.join('\n'));
+  }
+  return loaded.config.output.kind === 'robot' ? loaded.config.output.streaming : null;
+}
+
+/** The environment that has the shipped config's robot output, which its file already describes. */
+const ROBOT_OUTPUT_ENV = { BENI_OUTPUT: 'robot' };
+
+describe('the robot streaming setting', () => {
+  it("is off in the shipped config, for the robot's output", async () => {
+    expect(await fetchStreaming(SHIPPED_CONFIG, ROBOT_OUTPUT_ENV)).toBe(false);
+  });
+
+  it('is on when the config file says "on"', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
+      robotStreaming: 'on',
+    });
+
+    expect(await fetchStreaming(path)).toBe(true);
+  });
+
+  it('is overridden by the environment, whichever way', async () => {
+    const robot = { output: 'robot', robot: { cockpitUrl: 'http://127.0.0.1:8000' } };
+    const on = writeConfigFile({ ...BASE_FILE, ...robot, robotStreaming: 'on' });
+    const off = writeConfigFile({ ...BASE_FILE, ...robot, robotStreaming: 'off' });
+
+    expect(await fetchStreaming(on, { BENI_ROBOT_STREAMING: 'off' })).toBe(false);
+    expect(await fetchStreaming(off, { BENI_ROBOT_STREAMING: 'on' })).toBe(true);
+  });
+
+  it.each([[true], ['yes'], [1], [null]])('rejects %j in the config file', async (value) => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', robotStreaming: value });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        `"robotStreaming" in beni-voice.config.json must be "on" or "off", not ${JSON.stringify(value)}`,
+      ],
+    });
+  });
+
+  it('rejects an override that is neither "on" nor "off", whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_ROBOT_STREAMING: 'true' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['BENI_ROBOT_STREAMING must be "on" or "off", not "true"'],
+    });
+  });
+
+  it('is required in the config file, as every setting is', async () => {
+    const withoutIt = Object.entries(BASE_FILE).filter(([key]) => key !== 'robotStreaming');
+    const path = writeConfigFile({ ...Object.fromEntries(withoutIt), output: 'mac' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['"robotStreaming" in beni-voice.config.json must be "on" or "off", not undefined'],
+    });
+  });
+
+  it("is checked whatever the output is, and carried by the robot's output only", async () => {
+    const mac = writeConfigFile({ ...BASE_FILE, output: 'mac', robotStreaming: 'on' });
+    const robot = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
+      robotStreaming: 'on',
+    });
+
+    const withTheMac = await fetchConfig(mac, {});
+    const withTheRobot = await fetchConfig(robot, {});
+
+    expect(withTheMac.ok && withTheMac.config.output).toEqual({ kind: 'mac' });
+    expect(withTheRobot.ok && withTheRobot.config.output).toEqual({
+      kind: 'robot',
+      cockpitUrl: 'http://127.0.0.1:8000/',
+      input: 'robot',
+      streaming: true,
+    });
+  });
+
+  it("is told with the output's errors, so that one run says all that is wrong", async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { cockpitUrl: 'ftp://127.0.0.1' },
+      robotStreaming: 'maybe',
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"robotStreaming" in beni-voice.config.json must be "on" or "off", not "maybe"',
+        '"robot.cockpitUrl" in beni-voice.config.json must be an http(s) URL, not "ftp://127.0.0.1"',
+      ],
+    });
+  });
+
+  it('is told with the other errors, so that one run says all that is wrong', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      handsFree: 'maybe',
+      robotStreaming: 'maybe',
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"handsFree" in beni-voice.config.json must be "on" or "off", not "maybe"',
+        '"robotStreaming" in beni-voice.config.json must be "on" or "off", not "maybe"',
+      ],
+    });
+  });
+});
+
 describe("the conversation's settings", () => {
   it('are the language, the history, the active sources, the question limits, the follow-ups and the listening cue of the config', async () => {
     const path = writeConfigFile({
@@ -856,6 +993,7 @@ describe('the output target setting', () => {
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:8000/',
       input: 'robot',
+      streaming: false,
     });
   });
 
@@ -873,11 +1011,13 @@ describe('the output target setting', () => {
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:8000/',
       input: 'robot',
+      streaming: false,
     });
     expect(onTheMac.ok && onTheMac.config.output).toEqual({
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:8000/',
       input: 'mac',
+      streaming: false,
     });
   });
 
@@ -901,12 +1041,22 @@ describe('the output target setting', () => {
     { what: "the Mac's output", output: { kind: 'mac' }, listens: false },
     {
       what: "the robot's output and the Mac's microphone",
-      output: { kind: 'robot', cockpitUrl: 'http://127.0.0.1:8000/', input: 'mac' },
+      output: {
+        kind: 'robot',
+        cockpitUrl: 'http://127.0.0.1:8000/',
+        input: 'mac',
+        streaming: false,
+      },
       listens: false,
     },
     {
       what: "the robot's output and its own microphone",
-      output: { kind: 'robot', cockpitUrl: 'http://127.0.0.1:8000/', input: 'robot' },
+      output: {
+        kind: 'robot',
+        cockpitUrl: 'http://127.0.0.1:8000/',
+        input: 'robot',
+        streaming: false,
+      },
       listens: true,
     },
   ])('says whether Beni listens through the robot with $what', ({ output, listens }) => {
@@ -929,6 +1079,7 @@ describe('the output target setting', () => {
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:9000/',
       input: 'robot',
+      streaming: false,
     });
   });
 
@@ -945,6 +1096,7 @@ describe('the output target setting', () => {
       kind: 'robot',
       cockpitUrl: 'http://127.0.0.1:8000/',
       input: 'robot',
+      streaming: false,
     });
   });
 

@@ -69,6 +69,7 @@ const ROBOT_WITH_THE_MACS_MICROPHONE: OutputSettings = {
   kind: 'robot',
   cockpitUrl: 'http://127.0.0.1:8000/',
   input: 'mac',
+  streaming: false,
 };
 
 /** The robot's output, with its own microphone, which is its default. */
@@ -76,6 +77,7 @@ const ROBOT_WITH_ITS_MICROPHONE: OutputSettings = {
   kind: 'robot',
   cockpitUrl: 'http://127.0.0.1:8000/',
   input: 'robot',
+  streaming: false,
 };
 
 describe('the audio tools that the startup requires', () => {

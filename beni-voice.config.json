@@ -40,6 +40,7 @@
   "handsFree": "on",
   "followUps": "on",
   "listeningCue": "off",
+  "robotStreaming": "off",
   "output": "mac",
   "robot": {
     "cockpitUrl": "http://127.0.0.1:8000"
