@@ -1,6 +1,7 @@
 import { makeRobotCuePlayback } from '../conversation/cue-saying.ts';
-import type { BodyCommandResult, PlayingAudio, Speaker } from '../conversation/ports.ts';
+import type { PlayingAudio, Speaker } from '../conversation/ports.ts';
 import type { SpeechMeter } from './meters.ts';
+import { makeSpeechCut, type SpeechCancel } from './robot-saying.ts';
 
 // What the measurement of Beni's listening cue says the cue through: the output of the session, which
 // the conversation says it through too, and the few things that the measurement reads of it beside
@@ -82,7 +83,7 @@ export interface RobotCueOptions {
   /** The robot's speech, which says the text as the body does and reads the take beside it. */
   readonly speech: SpeechMeter;
   /** The robot's body, whose speech is cancelled to cut the cue. */
-  readonly body: { cancelSpeech(): Promise<BodyCommandResult> };
+  readonly body: SpeechCancel;
   /** The text of the cue, which the voice chain rendered, and the body's speech asks it for. */
   readonly text: string;
 }
@@ -94,15 +95,6 @@ export interface RobotCueOptions {
  * that Beni is talking.
  */
 export function makeRobotCueOutput(options: RobotCueOptions): CueOutput {
-  // As the conversation does, a failure to cancel is no matter, even from a body that throws: the
-  // try is over anyway.
-  const cancelSpeech = async (): Promise<void> => {
-    try {
-      await options.body.cancelSpeech();
-    } catch {
-      // Nothing to tell the operator.
-    }
-  };
   return {
     noTakeBecause: null,
     say: async (onSounding): Promise<CueSaid> => {
@@ -110,8 +102,6 @@ export function makeRobotCueOutput(options: RobotCueOptions): CueOutput {
       const playback = makeRobotCuePlayback(said);
       return playback.ok ? { ok: true, takeMs } : playback;
     },
-    cut: (): void => {
-      void cancelSpeech();
-    },
+    cut: makeSpeechCut(options.body),
   };
 }

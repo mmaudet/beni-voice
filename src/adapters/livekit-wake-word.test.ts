@@ -347,6 +347,22 @@ describeOrSkip('the wake word detector, on phrases said by say', () => {
       expect(frames).toBeLessThanOrEqual(debounceFrames + 8);
     });
 
+    it('says the threshold that its verdicts go by: the first frame that scores it wakes Beni, and none under it does', async () => {
+      const figures = await readAll(meter.start(), [
+        ...silence(SECOND_FRAMES),
+        ...getSpoken(spoken, 'Hé Beni'),
+        ...silence(SECOND_FRAMES),
+      ]);
+
+      const [wakeUp] = findWakeUpsIn(figures);
+      const firstOver = figures.findIndex((figure) => figure.score >= meter.threshold);
+      expect(firstOver).toBeGreaterThanOrEqual(0);
+      expect(wakeUp).toBe(firstOver);
+      expect(figures.slice(0, firstOver).every((figure) => figure.score < meter.threshold)).toBe(
+        true,
+      );
+    });
+
     it('refuses the frames of a metering that another one has replaced, as it does a detection', async () => {
       const first = meter.start();
       meter.start();

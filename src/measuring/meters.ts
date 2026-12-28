@@ -63,6 +63,12 @@ export interface WakeWordMeter {
    */
   readonly debounceMs: number;
   /**
+   * The score from which the detector hears its phrase, from 0 to 1: a frame whose score reaches it
+   * wakes Beni, unless a wake-up came less than the debounce before. The measuring counts the
+   * seconds and the phrases that "could wake Beni" by it, so that it is the detector's own.
+   */
+  readonly threshold: number;
+  /**
    * Starts the reading of a new stretch of audio, which knows nothing of the audio before it. As a
    * wake word detector runs one detection at a time, starting a metering ends the detection or the
    * metering before it.

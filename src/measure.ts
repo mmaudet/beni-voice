@@ -7,18 +7,24 @@ import {
   WAKE_WORD_MODEL_PATH,
 } from './adapters/livekit-wake-word.ts';
 import { makeNebiBodyWithMeter, SETUP_WIFI_HINT } from './adapters/nebi-body.ts';
+import { connectWebSocket } from './adapters/intercom-socket.ts';
 import { makeNebiIntercom } from './adapters/nebi-intercom.ts';
+import { makeNebiSpeaker } from './adapters/nebi-speaker.ts';
 import { makeRobotRecorder } from './adapters/robot-recorder.ts';
+import { makeSentFrameTap } from './adapters/sent-frame-tap.ts';
 import { SILERO_MODEL_PATH } from './adapters/silero-model.ts';
 import { startSileroVoiceDetector } from './adapters/silero-vad.ts';
 import { SYSTEM_CLOCK } from './adapters/system-clock.ts';
 import { readTryKeys } from './adapters/terminal-keys.ts';
 import { type Config, fetchConfig, listensThroughTheRobot, type OutputSettings } from './config.ts';
 import type { Logger, Recorder } from './conversation/ports.ts';
+import { makeRobotAnswerOutput } from './measuring/answer-output.ts';
 import { MEASURE_USAGE, parseMeasureArguments } from './measuring/arguments.ts';
 import { makeMacCueOutput, makeRobotCueOutput } from './measuring/cue.ts';
-import { findMicrophoneRefusal } from './measuring/measurements.ts';
-import { type CueRendering, renderListeningCue, type RenderedCue } from './measuring/render-cue.ts';
+import { findMicrophoneRefusal, type MeasurementName } from './measuring/measurements.ts';
+import { renderAnswers, type RenderedAnswers } from './measuring/render-answers.ts';
+import { renderListeningCue, type RenderedCue } from './measuring/render-cue.ts';
+import type { RenderOptions } from './measuring/render-options.ts';
 import { type MeasuringPorts, runMeasuringSession } from './measuring/session.ts';
 import { startVoices } from './voices.ts';
 
@@ -32,13 +38,17 @@ import { startVoices } from './voices.ts';
 // once for each try, with the voice chain's audio that it renders before anything starts. The range
 // of the wake phrase, `range`, is run at the conditions that are named after it, as `range
 // 1m-seated 3m-standing`, one after the other, and listens through the robot's microphone only: it
-// refuses the Mac's before it loads a detector or starts anything else. Numbers only: nothing that
-// the microphone hears is written or kept, and nothing is logged. What the command holds beside is
-// Beni's own cue, which `cue-echo` renders at the start: the `say` voice writes it to a file in a
-// private folder and deletes the file as soon as it has read it, and the command keeps the audio in
-// memory for the run and removes the folder as it ends. The figures go to stdout; what is not a
-// figure, such as what is measured, what a try waits for, and why a measuring could not start, goes
-// to stderr.
+// refuses the Mac's before it loads a detector or starts anything else. The wake word over Beni's
+// own voice, `own-voice`, is run at conditions too, as `own-voice nobody 1m`, and has Beni say a
+// fixed set of long answers through the robot, rendered at the start like the cue and said the way
+// the session's output says them, with the audio that goes out told of from the frames that go to
+// the intercom; it listens through the robot's microphone only too. Numbers only: nothing that the
+// microphone hears is written or kept, and nothing is logged. What the command holds beside is
+// Beni's own audio, which `cue-echo` and `own-voice` render at the start: the `say` voice writes it
+// to a file in a private folder and deletes the file as soon as it has read it, and the command
+// keeps the audio in memory for the run and removes the folder as it ends. The figures go to
+// stdout; what is not a figure, such as what is measured, what a try waits for, and why a measuring
+// could not start, goes to stderr.
 
 const CONFIG_PATH = fileURLToPath(new URL('../beni-voice.config.json', import.meta.url));
 /** As beni-voice's, how long a microphone has to start. */
@@ -99,19 +109,16 @@ async function main(args: readonly string[]): Promise<number> {
   for (const stream of [process.stdout, process.stderr]) {
     stream.on('error', stop);
   }
-  // The echo of the cue says the cue, so its audio is rendered first, before anything starts or
-  // connects: with no voice that can render it, the command refuses, with their reasons, and has
-  // touched nothing.
-  const rendering =
-    parsed.tries?.measurement === 'cue-echo'
-      ? await renderTheCue(loaded.config, stopping.signal)
-      : null;
-  if (rendering !== null && !rendering.ok) {
+  // What the measurement has Beni say, the cue of the echo of the cue or the answers of own-voice,
+  // is rendered first, before anything starts or connects: with no voice that can render it, the
+  // command refuses, with their reasons, and has touched nothing.
+  const rendering = await renderWhatIsSaid(
+    parsed.tries?.measurement,
+    loaded.config,
+    stopping.signal,
+  );
+  if (!rendering.ok) {
     return stopping.signal.aborted ? 0 : refuse(rendering.error);
-  }
-  const cue = rendering === null ? null : rendering.cue;
-  if (cue !== null) {
-    process.stderr.write(`The listening cue is rendered with the ${cue.voice} voice.\n`);
   }
   const voice = await startSileroVoiceDetector({ modelPath: SILERO_MODEL_PATH });
   if (!voice.ok) {
@@ -127,7 +134,7 @@ async function main(args: readonly string[]): Promise<number> {
   try {
     const result = await runMeasuringSession(
       {
-        ...connect(output, closing.signal, cue),
+        ...connect(output, closing.signal, rendering.rendered),
         voice: voice.meter,
         wakeWord: wakeWord.meter,
         print: (line) => {
@@ -166,31 +173,98 @@ function refuse(reason: string): number {
   return 1;
 }
 
+/** What a rendering that failed says, and what any rendering gives when it did not. */
+interface RenderingFailed {
+  readonly ok: false;
+  readonly error: string;
+}
+
 /**
- * Renders the listening cue with the voice chain as beni-voice starts it, which voices.ts does for
- * both: the voices that are off are told on stderr as beni-voice tells them. A stop during the
- * start renders nothing, and the command ends as it stops.
+ * Renders what the measurement says with the voice chain as beni-voice starts it, which voices.ts
+ * does for all of it: the voices that are off are told on stderr as beni-voice tells them. A stop
+ * during the start renders nothing, and the command ends as it stops, saying `stopped`.
  */
-async function renderTheCue(config: Config, signal: AbortSignal): Promise<CueRendering> {
+async function renderThroughTheVoices<Rendering extends { readonly ok: true }>(
+  config: Config,
+  signal: AbortSignal,
+  stopped: string,
+  render: (options: RenderOptions) => Promise<Rendering | RenderingFailed>,
+): Promise<Rendering | RenderingFailed> {
   const started = await startVoices(config, signal);
   if (started === null) {
-    return { ok: false, error: 'Measuring was stopped before the listening cue was rendered.' };
+    return { ok: false, error: stopped };
   }
-  return renderListeningCue({ ...started, language: config.language });
+  return render({ ...started, language: config.language });
+}
+
+/** What the measuring says through the output: the audio rendered before it began, by its text. */
+interface RenderedAudio {
+  readonly cue: RenderedCue | null;
+  readonly answers: RenderedAnswers | null;
+}
+
+/**
+ * Renders what the measurement has Beni say, if it has it say anything, and tells on stderr which
+ * voices rendered it: the listening cue for the echo of the cue, and the set of long answers for
+ * `own-voice`. The other measurements say nothing, and render nothing.
+ */
+async function renderWhatIsSaid(
+  measurement: MeasurementName | undefined,
+  config: Config,
+  signal: AbortSignal,
+): Promise<{ readonly ok: true; readonly rendered: RenderedAudio } | RenderingFailed> {
+  if (measurement === 'cue-echo') {
+    const rendering = await renderThroughTheVoices(
+      config,
+      signal,
+      'Measuring was stopped before the listening cue was rendered.',
+      renderListeningCue,
+    );
+    if (!rendering.ok) {
+      return rendering;
+    }
+    process.stderr.write(`The listening cue is rendered with the ${rendering.cue.voice} voice.\n`);
+    return { ok: true, rendered: { cue: rendering.cue, answers: null } };
+  }
+  if (measurement === 'own-voice') {
+    const rendering = await renderThroughTheVoices(
+      config,
+      signal,
+      'Measuring was stopped before the answers were rendered.',
+      renderAnswers,
+    );
+    if (!rendering.ok) {
+      return rendering;
+    }
+    const { answers, voices } = rendering.rendered;
+    process.stderr.write(
+      `The ${String(answers.length)} answers are rendered with the ${describeVoices(voices)}.\n`,
+    );
+    return { ok: true, rendered: { cue: null, answers: rendering.rendered } };
+  }
+  return { ok: true, rendered: { cue: null, answers: null } };
+}
+
+/** The voices that rendered the answers, as a phrase: `say voice`, or `phonon and say voices`. */
+function describeVoices(voices: RenderedAnswers['voices']): string {
+  return `${voices.join(' and ')} ${voices.length === 1 ? 'voice' : 'voices'}`;
 }
 
 /**
  * What the measuring listens through, and what it drives: the microphone that Beni's service
  * listens through, and, with the robot's output, the robot, for its own voice wake-up. The
- * measurement of the cue's echo also has Beni say the cue through the output, whose audio was
- * rendered before: the Mac's speaker plays it, and the robot's body has the robot say it. Nothing
- * connects before the session asks for it: the intercom opens when the microphone starts.
+ * measurement of the cue's echo also has Beni say the cue through the output, and that of the wake
+ * word over its own voice its answers, whose audio was rendered before: the Mac's speaker plays the
+ * cue, and the robot says them as the session's output says them, the body saying the text, or,
+ * with the robot's streaming on, its speaker saying the audio. The frames that go to the robot are
+ * told of from the connection that carries them. Nothing connects before the session asks for it:
+ * the intercom opens when the microphone starts.
  */
 function connect(
   output: OutputSettings,
   signal: AbortSignal,
-  cue: RenderedCue | null,
-): Pick<MeasuringPorts, 'recorder' | 'robot' | 'cue'> {
+  { cue, answers }: RenderedAudio,
+): Pick<MeasuringPorts, 'recorder' | 'robot' | 'cue' | 'answers'> {
   if (output.kind === 'mac') {
     return {
       recorder: makeMacRecorder(signal),
@@ -199,23 +273,42 @@ function connect(
         cue === null
           ? null
           : makeMacCueOutput({ speaker: makeFfplaySpeaker({ signal }), wav: cue.wav }),
+      // The answers are measured through the robot's microphone only, which the Mac's output has not.
+      answers: null,
     };
   }
-  const intercom = makeNebiIntercom({ url: output.cockpitUrl, signal, clock: SYSTEM_CLOCK });
+  // A tap on the frames that go to the robot, only for the measurement that reads them: it passes
+  // everything on as it is, and keeps nothing.
+  const tap = answers === null ? null : makeSentFrameTap(connectWebSocket);
+  const intercom = makeNebiIntercom({
+    url: output.cockpitUrl,
+    signal,
+    clock: SYSTEM_CLOCK,
+    connect: tap?.connect,
+  });
+  const spoken = new Map<string, Uint8Array>([
+    ...(cue === null ? [] : [[cue.text, cue.wav] as const]),
+    ...(answers?.answers ?? []).map(({ text, wav }) => [text, wav] as const),
+  ]);
   const { body: robot, speech } = makeNebiBodyWithMeter({
     url: output.cockpitUrl,
     signal,
     logger: NO_LOGGER,
-    // The session only pauses and resumes the robot's own wake-up, and says the cue, rendered
-    // before it began: it says nothing else.
-    renderSpeech: (text) =>
-      Promise.resolve(
-        cue === null
-          ? { ok: false, error: 'the measuring command does not speak' }
-          : text === cue.text
-            ? { ok: true, wav: cue.wav }
-            : { ok: false, error: 'the measuring command says only the listening cue' },
-      ),
+    // The session only pauses and resumes the robot's own wake-up, and says what was rendered
+    // before it began, the cue or the answers: it says nothing else.
+    renderSpeech: (text) => {
+      const wav = spoken.get(text);
+      if (wav !== undefined) {
+        return Promise.resolve({ ok: true, wav });
+      }
+      return Promise.resolve({
+        ok: false,
+        error:
+          spoken.size === 0
+            ? 'the measuring command does not speak'
+            : 'the measuring command says only what it rendered before it began',
+      });
+    },
     clock: SYSTEM_CLOCK,
     intercom,
   });
@@ -230,6 +323,18 @@ function connect(
       : makeMacRecorder(signal),
     robot,
     cue: cue === null ? null : makeRobotCueOutput({ speech, body: robot, text: cue.text }),
+    answers:
+      answers === null || tap === null
+        ? null
+        : makeRobotAnswerOutput({
+            answers: answers.answers,
+            // The way that the session's output says an answer: the robot's speaker with the
+            // streaming on, and the robot's body without it.
+            way: output.streaming
+              ? { kind: 'speaker', speaker: makeNebiSpeaker({ intercom }) }
+              : { kind: 'body', speech, body: robot },
+            tap,
+          }),
   };
 }
 

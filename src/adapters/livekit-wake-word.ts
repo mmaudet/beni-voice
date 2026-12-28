@@ -89,6 +89,8 @@ export async function startLivekitWakeWordDetector(
 class LivekitWakeWordDetector implements WakeWordDetector, WakeWordMeter {
   /** The debounce that the gate of each detection applies, which the measuring counts its waits by. */
   readonly debounceMs = DEBOUNCE_SECONDS * 1000;
+  /** The score that the gate of each detection applies, which the measuring counts by. */
+  readonly threshold = SCORE_THRESHOLD;
   readonly #model: WakeWordModel;
   /**
    * How many detections have started. The model remembers the audio that it heard, which makes it

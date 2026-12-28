@@ -1,7 +1,16 @@
 import { isGainDb, MAX_GAIN_DB } from '../audio/gain.ts';
-import { MEASUREMENTS, type MeasurementName, takesConditions } from './measurements.ts';
 import {
-  nameRangeCondition,
+  type ConditionKind,
+  findConditionKind,
+  MEASUREMENTS,
+  type MeasurementName,
+} from './measurements.ts';
+import {
+  OWN_VOICE_CONDITION_NAMES,
+  type OwnVoiceCondition,
+  parseOwnVoiceCondition,
+} from './own-voice-condition.ts';
+import {
   parseRangeCondition,
   RANGE_CONDITION_NAMES,
   type RangeCondition,
@@ -22,6 +31,12 @@ const DESCRIPTIONS: Readonly<Record<MeasurementName, readonly string[]>> = {
     'how well "Hé Beni, quelle heure est-il ?" is heard from a distance, through the robot\'s',
     'microphone only: the noise, the level of the voice, the wake score and the gap before the',
     'rest of the sentence, and the largest gain that keeps the 1 m voice under full scale',
+  ],
+  'own-voice': [
+    "how well the wake word hears Beni's own voice, through the robot's microphone only: Beni",
+    'says its long answers through the robot, and for each second the highest wake score, the',
+    'echo\'s delay and the level left once the echo is taken out; with "Hé Beni" said over the',
+    'answer, you press Enter as each phrase ends, for the score of the phrase',
   ],
 };
 
@@ -44,11 +59,14 @@ export const MEASURE_USAGE =
   '  <measurement>  a measurement to run in tries, which Enter starts a try of and Space cuts:\n' +
   describeMeasurements() +
   '                 With none, it prints a line of figures for each half second, until Ctrl-C.\n' +
-  '  <condition>    where the range is run, one or more, in the order to measure them: how far the\n' +
-  "                 presenter stands from the robot and the robot's posture, which the command\n" +
-  `                 neither sets nor reads: ${RANGE_CONDITION_NAMES.join(', ')}\n` +
-  '  --tries <n>    how many tries the measurement is run in, and at each condition for the range:\n' +
-  `                 a whole number from 1 to ${String(MAX_TRIES)} (${String(DEFAULT_TRIES)} by default)\n` +
+  '  <condition>    where the range and own-voice are run, one or more, in the order to measure them.\n' +
+  "                 The range's: how far the presenter stands from the robot and the robot's\n" +
+  `                 posture, which the command neither sets nor reads: ${RANGE_CONDITION_NAMES.join(', ')}\n` +
+  '                 Own-voice\'s: nobody speaks while Beni answers, or you say "Hé Beni" over\n' +
+  `                 its answer 1 m or 3 m from the robot: ${OWN_VOICE_CONDITION_NAMES.join(', ')}\n` +
+  '  --tries <n>    how many tries the measurement is run in, and at each condition for the range\n' +
+  '                 and own-voice: a whole number from 1 to ' +
+  `${String(MAX_TRIES)} (${String(DEFAULT_TRIES)} by default)\n` +
   "  --gain <dB>    a trial gain for the microphone's frames, applied before the detectors read\n" +
   `                 them: a whole number of dB from 0 to ${String(MAX_GAIN_DB)} (0 by default)\n` +
   'In tries, Enter starts a try and the figure of each is printed as it ends. Space cuts the try\n' +
@@ -57,13 +75,17 @@ export const MEASURE_USAGE =
 /** The measurement that the command runs in tries, and how many tries it is run in. */
 export interface TriesRequest {
   readonly measurement: MeasurementName;
-  /** How many tries it is run in: for the range, at each of its conditions. */
+  /** How many tries it is run in: for the range and own-voice, at each of its conditions. */
   readonly count: number;
   /**
-   * For a measurement that takes conditions, as the range does, the conditions that it is run at,
-   * in the order named; the others have none.
+   * For the range, the conditions that it is run at, in the order named; the others have none.
    */
   readonly conditions?: readonly RangeCondition[];
+  /**
+   * For the wake word over Beni's own voice, the conditions that it is run at, in the order named;
+   * the others have none.
+   */
+  readonly ownVoiceConditions?: readonly OwnVoiceCondition[];
 }
 
 /** What the arguments of the command ask for, or why they cannot be done. */
@@ -179,21 +201,16 @@ function readTriesRequest(
         `${MEASUREMENTS.join(', ')}.`,
     };
   }
-  const takes = takesConditions(measurement);
-  const conditions = takes ? readConditions(others) : readNoConditions(name, others);
+  const kind = findConditionKind(measurement);
+  const conditions =
+    kind === null ? readNoConditions(name, others) : VOCABULARIES[kind].read(others);
+  const count = readCount(triesText);
   if (!conditions.ok) {
     return conditions;
   }
-  const count = readCount(triesText);
-  if (!count.ok) {
-    return count;
-  }
-  return {
-    ok: true,
-    value: takes
-      ? { measurement, count: count.value, conditions: conditions.value }
-      : { measurement, count: count.value },
-  };
+  return count.ok
+    ? { ok: true, value: { measurement, count: count.value, ...conditions.value } }
+    : count;
 }
 
 /** The number of tries that --tries gave, 10 when it is not given. */
@@ -212,16 +229,114 @@ function readCount(text: string | undefined): Parsed<number> {
       };
 }
 
+/** The fields of a request that hold the conditions that its measurement is run at. */
+type RequestedConditions = Pick<TriesRequest, 'conditions' | 'ownVoiceConditions'>;
+
+/**
+ * What the arguments need to read one kind of the conditions that follow a measurement, and to say
+ * what is wrong with them: the range's, and those of the wake word over Beni's own voice. It is a
+ * kind of conditions as the command takes their names, which `ConditionKind` (measurements.ts)
+ * tells the measurements by.
+ */
+interface ConditionVocabulary {
+  /** How a sentence begins with the measurement, as `The range`. */
+  readonly subject: string;
+  /** How a sentence refers to the measurement after its first words, as `the range`. */
+  readonly object: string;
+  /** Every condition, by the name that the command takes it by. */
+  readonly names: readonly string[];
+  /** Whether a name is one of the conditions. */
+  readonly knows: (name: string) => boolean;
+  /**
+   * The conditions that follow a measurement that is run at them, in order, as the field of the
+   * request that holds them: one at least, and each once.
+   */
+  readonly read: (names: readonly string[]) => Parsed<RequestedConditions>;
+}
+
+interface ConditionVocabularyOptions<Condition> {
+  readonly subject: string;
+  readonly object: string;
+  readonly names: readonly string[];
+  /** The condition that a name stands for; null for a name that is none. */
+  readonly parse: (name: string) => Condition | null;
+  /** Puts the conditions that were read in the field of the request that holds them. */
+  readonly place: (conditions: readonly Condition[]) => RequestedConditions;
+}
+
+function makeVocabulary<Condition>({
+  subject,
+  object,
+  names: known,
+  parse,
+  place,
+}: ConditionVocabularyOptions<Condition>): ConditionVocabulary {
+  return {
+    subject,
+    object,
+    names: known,
+    knows: (name) => parse(name) !== null,
+    read: (names) => {
+      if (names.length === 0) {
+        return {
+          ok: false,
+          error:
+            `${subject} is run at the conditions that you name after it, in the order to measure ` +
+            `them: ${known.join(', ')}.`,
+        };
+      }
+      const conditions: Condition[] = [];
+      const given = new Set<string>();
+      for (const name of names) {
+        const condition = parse(name);
+        if (condition === null) {
+          return {
+            ok: false,
+            error: `"${name}" is no condition of ${object}: its conditions are ${known.join(', ')}.`,
+          };
+        }
+        if (given.has(name)) {
+          return {
+            ok: false,
+            error: `${subject} is run once at each condition, and "${name}" is given twice.`,
+          };
+        }
+        given.add(name);
+        conditions.push(condition);
+      }
+      return { ok: true, value: place(conditions) };
+    },
+  };
+}
+
+const VOCABULARIES: Readonly<Record<ConditionKind, ConditionVocabulary>> = {
+  range: makeVocabulary<RangeCondition>({
+    subject: 'The range',
+    object: 'the range',
+    names: RANGE_CONDITION_NAMES,
+    parse: parseRangeCondition,
+    place: (conditions) => ({ conditions }),
+  }),
+  'own-voice': makeVocabulary<OwnVoiceCondition>({
+    subject: 'The own-voice measurement',
+    object: 'own-voice',
+    names: OWN_VOICE_CONDITION_NAMES,
+    parse: parseOwnVoiceCondition,
+    place: (ownVoiceConditions) => ({ ownVoiceConditions }),
+  }),
+};
+
 /** What follows a measurement that is run at no condition: nothing, as only one runs at a time. */
-function readNoConditions(name: string, others: readonly string[]): Parsed<readonly never[]> {
+function readNoConditions(name: string, others: readonly string[]): Parsed<RequestedConditions> {
   const [second] = others;
   if (second === undefined) {
-    return { ok: true, value: [] };
+    return { ok: true, value: {} };
   }
-  if (parseRangeCondition(second) !== null) {
+  const vocabulary = Object.values(VOCABULARIES).find(({ knows }) => knows(second));
+  if (vocabulary !== undefined) {
     return {
       ok: false,
-      error: `"${second}" is a condition of the range, and "${name}" is run at none.`,
+      error: `"${second}" is a condition of ${vocabulary.object}, and "${name}" is run at none.`,
     };
   }
   return {
@@ -231,38 +346,6 @@ function readNoConditions(name: string, others: readonly string[]): Parsed<reado
         ? `Only one measurement runs at a time, and "${name}" is given twice.`
         : `Only one measurement runs at a time, not "${name}" and "${second}".`,
   };
-}
-
-/** The conditions that follow the range, in order: one at least, and each once. */
-function readConditions(names: readonly string[]): Parsed<readonly RangeCondition[]> {
-  if (names.length === 0) {
-    return {
-      ok: false,
-      error:
-        'The range is run at the conditions that you name after it, in the order to measure ' +
-        `them: ${RANGE_CONDITION_NAMES.join(', ')}.`,
-    };
-  }
-  const conditions: RangeCondition[] = [];
-  for (const name of names) {
-    const condition = parseRangeCondition(name);
-    if (condition === null) {
-      return {
-        ok: false,
-        error:
-          `"${name}" is no condition of the range: its conditions are ` +
-          `${RANGE_CONDITION_NAMES.join(', ')}.`,
-      };
-    }
-    if (conditions.some((known) => nameRangeCondition(known) === name)) {
-      return {
-        ok: false,
-        error: `The range is run once at each condition, and "${name}" is given twice.`,
-      };
-    }
-    conditions.push(condition);
-  }
-  return { ok: true, value: conditions };
 }
 
 function invalid(error: string): MeasureArguments {

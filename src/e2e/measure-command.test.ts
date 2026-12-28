@@ -1,11 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
 import { formatMeasurement } from '../measuring/line.ts';
+import {
+  DELAY,
+  FILTERED,
+  formatEchoTotal,
+  formatOwnVoiceTotal,
+  formatPhraseLine,
+  formatPhraseTotal,
+  formatSecondLine,
+  LEFT,
+  SCALE,
+  SILENCE,
+  WAKE,
+} from '../measuring/own-voice-lines.ts';
 import { formatSummary, formatTry, type Listing, type TryOutcome } from '../measuring/tries.ts';
 import {
   parseCueSummaryLine,
   parseCueTryLine,
   parseMeasuredLine,
+  parseOwnVoiceLine,
   parseRangeSummaryLine,
   parseRangeTryLine,
   parseSummaryLine,
@@ -413,5 +427,318 @@ describe('the figures that a test reads back from the lines of the tries of the 
   ])('are none for the line "%s", which is no line of them', (line) => {
     expect(parseRangeTryLine(line)).toBeNull();
     expect(parseRangeSummaryLine(line)).toBeNull();
+  });
+});
+
+describe("the figures that a test reads back from the lines of the wake word over Beni's own voice", () => {
+  const label = {
+    measurement: 'own voice, "Hé Beni" at 1 m',
+    output: 'robot',
+    microphone: 'robot',
+    gainDb: 0,
+  } as const;
+  const listing: Listing = {
+    label,
+    figures: [DELAY, SCALE, LEFT, FILTERED, SILENCE, WAKE],
+    words: { counted: 'echoes', missed: 'no echo' },
+    total: 20,
+  };
+  const prefix = `${label.measurement}  output robot  microphone robot  gain 0 dB  try  3`;
+  const series = {
+    measurement: "wake word over Beni's own voice",
+    output: 'robot',
+    microphone: 'robot',
+    gainDb: 0,
+  } as const;
+  const seriesLabel = `${series.measurement}  output robot  microphone robot  gain 0 dB`;
+
+  it.each<{ outcome: TryOutcome; read: object }>([
+    {
+      outcome: { kind: 'measured', figures: [360.4, 0.5, -25.54, -40.26, -65.08, 0.1234] },
+      read: {
+        outcome: 'echo',
+        delayMs: 360,
+        scale: 0.5,
+        leftDbfs: -25.5,
+        filteredDbfs: -40.3,
+        silenceDbfs: -65.1,
+        wake: 0.12,
+      },
+    },
+    {
+      // A try that heard none of the answer's echo: its levels and its score are all the same.
+      outcome: { kind: 'missed', figures: [null, null, -50.26, -50.26, -56.3, 0.499] },
+      read: {
+        outcome: 'no echo',
+        delayMs: null,
+        scale: null,
+        leftDbfs: -50.3,
+        filteredDbfs: -50.3,
+        silenceDbfs: -56.3,
+        wake: 0.49,
+      },
+    },
+    {
+      outcome: { kind: 'measured', figures: [1_024, 0.62, -Infinity, -Infinity, -62.5, null] },
+      read: {
+        outcome: 'echo',
+        delayMs: 1_024,
+        scale: 0.62,
+        leftDbfs: -Infinity,
+        filteredDbfs: -Infinity,
+        silenceDbfs: -62.5,
+        wake: null,
+      },
+    },
+    {
+      outcome: { kind: 'cut' },
+      read: {
+        outcome: 'cut',
+        delayMs: null,
+        scale: null,
+        leftDbfs: null,
+        filteredDbfs: null,
+        silenceDbfs: null,
+        wake: null,
+      },
+    },
+  ])('are those of the line of a try that $outcome.kind', ({ outcome, read }) => {
+    expect(parseOwnVoiceLine(formatTry(listing, 3, outcome))).toEqual({
+      kind: 'try',
+      ...label,
+      number: 3,
+      ...read,
+    });
+  });
+
+  it('are those of the line of a second, with the phrases that overlap it, if any', () => {
+    expect(
+      parseOwnVoiceLine(
+        formatSecondLine(
+          prefix,
+          { second: 12, wake: 0.45, phrases: [] },
+          { heardDbfs: -21.24, leftDbfs: -50.26, filteredDbfs: -52.04, silenceDbfs: -56.3 },
+        ),
+      ),
+    ).toEqual({
+      kind: 'second',
+      ...label,
+      try: 3,
+      second: 12,
+      wake: 0.45,
+      heardDbfs: -21.2,
+      leftDbfs: -50.3,
+      filteredDbfs: -52,
+      silenceDbfs: -56.3,
+      phrases: [],
+    });
+    expect(
+      parseOwnVoiceLine(
+        formatSecondLine(
+          prefix,
+          { second: 4, wake: 0.8, phrases: [1, 2] },
+          {
+            heardDbfs: -30,
+            leftDbfs: Number.NEGATIVE_INFINITY,
+            filteredDbfs: Number.NEGATIVE_INFINITY,
+            silenceDbfs: -56.3,
+          },
+        ),
+      ),
+    ).toMatchObject({
+      kind: 'second',
+      second: 4,
+      heardDbfs: -30,
+      leftDbfs: -Infinity,
+      filteredDbfs: -Infinity,
+      phrases: [1, 2],
+    });
+  });
+
+  it('are those of the line of a phrase, and none for the second of one that ended before the answer', () => {
+    expect(
+      parseOwnVoiceLine(formatPhraseLine(prefix, { phrase: 2, wake: 0.8123, second: 5 })),
+    ).toEqual({ kind: 'phrase', ...label, try: 3, phrase: 2, second: 5, wake: 0.81 });
+    expect(
+      parseOwnVoiceLine(formatPhraseLine(prefix, { phrase: 1, wake: 0, second: null })),
+    ).toMatchObject({ kind: 'phrase', phrase: 1, second: null, wake: 0 });
+  });
+
+  it('are those of the line that sums the echoes of a condition up, the median and the maximum of each figure', () => {
+    const line = formatSummary(listing, {
+      tries: 20,
+      withFigures: 19,
+      figures: [
+        { median: 361, maximum: 392 },
+        { median: 0.5, maximum: 0.61 },
+        { median: -63.04, maximum: -40.2 },
+        { median: -64.26, maximum: -41.3 },
+        { median: -63.5, maximum: -26.7 },
+        { median: 0.12, maximum: 0.45 },
+      ],
+    });
+
+    expect(parseOwnVoiceLine(line)).toEqual({
+      kind: 'summary',
+      ...label,
+      echoes: 19,
+      tries: 20,
+      delay: { median: 361, maximum: 392 },
+      scale: { median: 0.5, maximum: 0.61 },
+      left: { median: -63, maximum: -40.2 },
+      filtered: { median: -64.3, maximum: -41.3 },
+      silence: { median: -63.5, maximum: -26.7 },
+      wake: { median: 0.12, maximum: 0.45 },
+    });
+  });
+
+  it('are none for the medians and the maxima of tries that found no echo', () => {
+    const none = { median: null, maximum: null };
+    const line = formatSummary(listing, {
+      tries: 2,
+      withFigures: 0,
+      figures: [none, none, none, none, none, none],
+    });
+
+    expect(parseOwnVoiceLine(line)).toMatchObject({
+      kind: 'summary',
+      echoes: 0,
+      tries: 2,
+      delay: none,
+      scale: none,
+      left: none,
+      filtered: none,
+      silence: none,
+      wake: none,
+    });
+  });
+
+  it("are those of the lines that sum the whole run up: Beni's own voice, the phrases of a distance, and the echo", () => {
+    expect(
+      parseOwnVoiceLine(
+        formatOwnVoiceTotal(seriesLabel, {
+          seconds: 86,
+          answerSeconds: 90,
+          highest: 0.4567,
+          atLeast: [
+            { level: 0.5, seconds: 0 },
+            { level: 0.4, seconds: 1 },
+            { level: 0.3, seconds: 3 },
+          ],
+        }),
+      ),
+    ).toEqual({
+      kind: 'own voice',
+      ...series,
+      seconds: 86,
+      answerSeconds: 90,
+      highest: 0.45,
+      atLeast: [
+        { level: 0.5, seconds: 0 },
+        { level: 0.4, seconds: 1 },
+        { level: 0.3, seconds: 3 },
+      ],
+    });
+    expect(
+      parseOwnVoiceLine(
+        formatPhraseTotal(seriesLabel, 3, {
+          count: 10,
+          median: 0.62,
+          lowest: 0.1,
+          highest: 0.97,
+          atLeast: { level: 0.5, phrases: 7 },
+        }),
+      ),
+    ).toEqual({
+      kind: 'phrases',
+      ...series,
+      distanceM: 3,
+      phrases: 10,
+      median: 0.62,
+      lowest: 0.1,
+      highest: 0.97,
+      atLeast: 7,
+    });
+    expect(
+      parseOwnVoiceLine(
+        formatEchoTotal(seriesLabel, {
+          found: 19,
+          tries: 20,
+          delayMedianMs: 361.4,
+          spreadMs: 14.2,
+          leftMedianDbfs: -63.04,
+          filteredMedianDbfs: -64.26,
+          silenceMedianDbfs: -63.5,
+        }),
+      ),
+    ).toEqual({
+      kind: 'echo',
+      ...series,
+      found: 19,
+      tries: 20,
+      delayMedianMs: 361,
+      spreadMs: 14,
+      leftMedianDbfs: -63,
+      filteredMedianDbfs: -64.3,
+      silenceMedianDbfs: -63.5,
+    });
+  });
+
+  it('are none for the figures of lines that have none to give', () => {
+    expect(
+      parseOwnVoiceLine(
+        formatOwnVoiceTotal(seriesLabel, {
+          seconds: 0,
+          answerSeconds: 4,
+          highest: null,
+          atLeast: [{ level: 0.5, seconds: 0 }],
+        }),
+      ),
+    ).toMatchObject({ kind: 'own voice', seconds: 0, answerSeconds: 4, highest: null });
+    expect(
+      parseOwnVoiceLine(
+        formatPhraseTotal(seriesLabel, 1, {
+          count: 0,
+          median: null,
+          lowest: null,
+          highest: null,
+          atLeast: { level: 0.5, phrases: 0 },
+        }),
+      ),
+    ).toMatchObject({ kind: 'phrases', phrases: 0, median: null, lowest: null, highest: null });
+    expect(
+      parseOwnVoiceLine(
+        formatEchoTotal(seriesLabel, {
+          found: 0,
+          tries: 2,
+          delayMedianMs: null,
+          spreadMs: null,
+          leftMedianDbfs: null,
+          filteredMedianDbfs: null,
+          silenceMedianDbfs: null,
+        }),
+      ),
+    ).toMatchObject({
+      kind: 'echo',
+      found: 0,
+      delayMedianMs: null,
+      spreadMs: null,
+      leftMedianDbfs: null,
+      filteredMedianDbfs: null,
+      silenceMedianDbfs: null,
+    });
+  });
+
+  it.each([
+    '',
+    'Try 1 of 20: Beni says one of its long answers in a second: stay silent.',
+    'Condition 1 of 2: nobody speaks. Press Enter to start its first try.',
+    'echo of the listening cue  output robot  microphone robot  gain 0 dB  try 1  echo 352 ms  take 112 ms',
+    'end of "Hé Beni"  output robot  microphone robot  gain 0 dB  try 1  tail 288 ms',
+    'own voice, nobody speaking  output robot  microphone robot  gain 0 dB  try 1  delay ms',
+    'own voice, nobody speaking  output robot  microphone robot  gain 0 dB  try 1  second 1  wake 0.12',
+    "wake word over Beni's own voice  output robot  microphone robot  gain 0 dB  echo  found in 2 tries",
+  ])('are none for the line "%s", which is no line of them', (line) => {
+    expect(parseOwnVoiceLine(line)).toBeNull();
   });
 });
