@@ -447,6 +447,51 @@ function chooseTheWay<Said>(output: OutputTarget, ways: SayingWays<Said>): Promi
 }
 
 /**
+ * The robot's speech with its pieces held back until the robot is ready to speak, which is once the
+ * LED changes that go first have gone through, so that the voice is asked meanwhile and its first
+ * sound is not kept waiting for them, and yet none goes to the robot before. The pieces that come
+ * before are kept and written, in order, once it is; if it never is, as the turn was cut short, they
+ * are dropped, and the speech says why it was not said.
+ */
+function holdBackUntilReady(speech: RobotSpeech, ready: Promise<BodyCommandResult>): RobotSpeech {
+  let state: 'waiting' | 'open' | 'shut' = 'waiting';
+  const kept: Uint8Array[] = [];
+  // Registered first, so that the pieces are written before anything that waits for it goes on.
+  const whenReady = ready.then((readied) => {
+    if (state === 'waiting') {
+      state = readied.ok ? 'open' : 'shut';
+      for (const piece of kept.splice(0)) {
+        if (readied.ok) {
+          speech.write(piece);
+        }
+      }
+    }
+    return readied;
+  });
+  return {
+    write: (piece) => {
+      if (state === 'open') {
+        speech.write(piece);
+      } else if (state === 'waiting') {
+        kept.push(piece);
+      }
+    },
+    finish: async () => {
+      const readied = await whenReady;
+      return readied.ok ? speech.finish() : { ok: false, error: readied.error };
+    },
+    stop: () => {
+      state = 'shut';
+      kept.length = 0;
+      return speech.stop();
+    },
+    get firstFrameAt() {
+      return speech.firstFrameAt;
+    },
+  };
+}
+
+/**
  * How the voice ended, as the outlet that it went to hears it. Beni speaks with a voice from the
  * moment its first sound goes: on the Mac, as the first samples are handed to the speaker, but
  * through the robot's speaker, as its first frame is sent, which comes after the first piece is
@@ -2290,19 +2335,27 @@ export class Conversation {
    * Has the robot say the answer as the voice renders it, as the Mac says it: through the robot's
    * speaker, which sends the robot frames of the audio as they come, so the voices have no budget
    * to render the whole in, as they have for the body. The LEDs are released first, as they are
-   * before the body speaks, and the speaker tells whether the robot refused the speech, or cut it.
+   * before the body speaks, but not before the voice is asked: the LED changes go to the robot over
+   * its Wi-Fi, one after the other, and the voice renders meanwhile, so that its first sound waits
+   * for the slower of the two and not for both. The speaker tells whether the robot refused the
+   * speech, or cut it.
    */
   async #speakThroughTheRobotSpeaker(
     text: string,
     body: RobotBody,
     speaker: RobotSpeaker,
   ): Promise<Spoken> {
-    const ready = await this.#readyTheRobotToSpeak(body);
-    if (!ready.ok) {
-      this.#reportProblem('robot', `Beni stays silent, as ${ready.error}`);
+    const ready = this.#readyTheRobotToSpeak(body);
+    const spoken = await this.#speakWithTheVoices(text, () => ({
+      kind: 'robot',
+      audio: holdBackUntilReady(speaker.start(), ready),
+    }));
+    const readied = await ready;
+    if (!readied.ok) {
+      this.#reportProblem('robot', `Beni stays silent, as ${readied.error}`);
       return NOTHING_SPOKEN;
     }
-    return this.#speakWithTheVoices(text, () => ({ kind: 'robot', audio: speaker.start() }));
+    return spoken;
   }
 
   /**

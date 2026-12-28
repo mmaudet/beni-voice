@@ -545,8 +545,11 @@ interface RobotScript {
   /** Gives the robot output a speaker, which the voice is said through, as it renders. */
   readonly speaker?: RobotSpeakerScript;
   readonly ledError?: string;
-  /** Each LED command waits for the promise this returns, and throws when it rejects. */
-  readonly ledsGate?: () => Promise<void>;
+  /**
+   * Each LED command waits for the promise this returns, and throws when it rejects. It is told
+   * which command it is, as the timeline names it, such as "releaseLeds".
+   */
+  readonly ledsGate?: (command: string) => Promise<void>;
   readonly sayError?: string;
   /** The body answers a request to speak once this promise settles, as the robot plays the audio. */
   readonly sayGate?: Promise<unknown>;
@@ -773,7 +776,7 @@ function setUp(script: Script = {}): Beni {
   };
   const ledCommand = async (name: string): Promise<BodyCommandResult> => {
     beni.timeline.push(name);
-    await robot.ledsGate?.();
+    await robot.ledsGate?.(name);
     return robot.ledError === undefined ? { ok: true } : { ok: false, error: robot.ledError };
   };
   const body = {
@@ -851,13 +854,17 @@ function setUp(script: Script = {}): Beni {
       ? undefined
       : {
           start: (): RobotSpeech => {
-            beni.timeline.push('speech');
             const playing = speaker.start();
             const received: Uint8Array[] = [];
             let firstFrameAt: number | null = null;
             let stopping: Promise<void> | null = null;
             return {
               write: (piece: Uint8Array): void => {
+                // The speech is said from its first piece, which the robot's LEDs come before, and
+                // not from the moment it is started, which the voice's request overlaps.
+                if (received.length === 0) {
+                  beni.timeline.push('speech');
+                }
                 playing.write(piece);
                 received.push(piece);
                 firstFrameAt ??= clock.now() + (robotSpeakerScript.takeMs ?? 0);
@@ -3503,6 +3510,14 @@ function isSpeakerStart(event: SpeakerEvent): boolean {
   return typeof event === 'object' && 'startedAtMs' in event;
 }
 
+/** How much audio has been written to the speaker, or to the robot's speech, in ms. */
+function audioWrittenTo(beni: Beni): number {
+  return beni.speaker.reduce(
+    (total, event) => total + (typeof event === 'object' && 'audioMs' in event ? event.audioMs : 0),
+    0,
+  );
+}
+
 describe('a chat model that fails', () => {
   it('has Beni apologize and shows why, and the question stays out of the session', async () => {
     const beni = setUp({
@@ -5209,7 +5224,7 @@ describe("the robot output target, with a speaker of its own: Beni's voice as it
     });
   });
 
-  it('gives the robot the turn in order: the LED changes in flight go before the speech', async () => {
+  it('gives the robot the turn in order: the LED changes in flight go before the first of the voice, which is asked meanwhile', async () => {
     let openLeds = (): void => undefined;
     const leds = new Promise<void>((resolve) => {
       openLeds = resolve;
@@ -5222,11 +5237,17 @@ describe("the robot output target, with a speaker of its own: Beni's voice as it
     const whileTheLedsHang = {
       transcribed: beni.transcribed.length,
       voicesAsked: [...beni.voicesAsked],
+      audioWritten: audioWrittenTo(beni),
     };
     openLeds();
     await answering;
 
-    expect(whileTheLedsHang).toEqual({ transcribed: 1, voicesAsked: [] });
+    expect(whileTheLedsHang).toEqual({
+      transcribed: 1,
+      voicesAsked: ['fake voice'],
+      audioWritten: 0,
+    });
+    expect(beni.played).toEqual(['Bonjour Beni']);
     expect(beni.timeline).toEqual([
       'phase opening',
       'phase listening',
@@ -5240,6 +5261,74 @@ describe("the robot output target, with a speaker of its own: Beni's voice as it
       'phase idle',
       'turnLedsOff',
     ]);
+  });
+
+  it('asks the voice as soon as the answer is known, and keeps its first sound from the robot until the LEDs are released', async () => {
+    const release = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      output: 'robot',
+      robot: {
+        speaker: {},
+        ledsGate: (command) => (command === 'releaseLeds' ? release.promise : Promise.resolve()),
+      },
+    });
+
+    await beni.conversation.pushToTalk();
+    const answering = beni.conversation.pushToTalk();
+    await settle();
+    const whileTheReleaseHangs = {
+      voicesAsked: [...beni.voicesAsked],
+      audioWritten: audioWrittenTo(beni),
+      timeline: beni.timeline.slice(beni.timeline.indexOf('phase speaking')),
+    };
+    release.resolve(undefined);
+    await answering;
+
+    expect(whileTheReleaseHangs).toEqual({
+      voicesAsked: ['fake voice'],
+      audioWritten: 0,
+      timeline: ['phase speaking', 'releaseLeds'],
+    });
+    expect(audioWrittenTo(beni)).toBeGreaterThan(0);
+    expect(beni.played).toEqual(['Bonjour Beni']);
+    expect(problemsOf(beni)).toEqual([]);
+  });
+
+  it('writes the pieces that came while the LEDs were released to the speech once they are, all of them, and the speech is said to its end', async () => {
+    const release = Promise.withResolvers<undefined>();
+    const beni = setUp({
+      output: 'robot',
+      robot: {
+        speaker: { takeMs: 40 },
+        ledsGate: (command) => (command === 'releaseLeds' ? release.promise : Promise.resolve()),
+      },
+      voices: [
+        {
+          name: 'gradium',
+          steps: [
+            { atMs: 100, audioMs: 300 },
+            { atMs: 200, audioMs: 300 },
+            { atMs: 300, audioMs: 300 },
+          ],
+        },
+      ],
+    });
+
+    await beni.conversation.pushToTalk();
+    const answering = beni.conversation.pushToTalk();
+    await settle();
+    const writtenWhileTheReleaseHangs = audioWrittenTo(beni);
+    release.resolve(undefined);
+    await answering;
+
+    expect(writtenWhileTheReleaseHangs).toBe(0);
+    // The voice rendered its three pieces by 300 ms, and the speech got them together as the LEDs
+    // were released, in the order they came.
+    expect(beni.speaker).toEqual([{ startedAtMs: 0 }, { audioMs: 900, atMs: 300 }, 'finished']);
+    expect(timingsOf(beni)).toMatchObject({
+      synthesis: [{ voice: 'gradium', outcome: 'spoke' }],
+    });
+    expect(problemsOf(beni)).toEqual([]);
   });
 });
 
@@ -5360,7 +5449,7 @@ describe("the robot's speaker: stopping the turn", () => {
     expect(beni.timeline).not.toContain('cancelSpeech');
   });
 
-  it('starts no speech when the presenter stops the turn while the LED changes are still in flight', async () => {
+  it('sends the speech no audio when the presenter stops the turn while the LED changes are still in flight, though the voice was asked', async () => {
     let openLeds = (): void => undefined;
     const leds = new Promise<void>((resolve) => {
       openLeds = resolve;
@@ -5374,9 +5463,11 @@ describe("the robot's speaker: stopping the turn", () => {
     openLeds();
     await answering;
 
-    expect(beni.voicesAsked).toEqual([]);
-    expect(beni.speaker).toEqual([]);
-    expect(beni.timeline).not.toContain('speech');
+    expect(beni.voicesAsked).toEqual(['fake voice']);
+    expect(audioWrittenTo(beni)).toBe(0);
+    expect(beni.speaker.at(-1)).toEqual({ stoppedAtMs: 0 });
+    expect(beni.speaker).not.toContain('finished');
+    expect(beni.played).toEqual([]);
     expect(problemsOf(beni)).toEqual([]);
     expect(linesOf(beni).at(-1)).toEqual({ type: 'stopped' });
   });
