@@ -239,12 +239,21 @@ describe('Beni with the Twake services and the real language model', () => {
   // the test cannot list what Beni read. It lists every mention that get_mentions can give, those
   // of the last 30 days, 100 at most, before the answer and after it, as mentions arrive meanwhile,
   // and takes any of their senders and any of their rooms, as whole words. Its failure messages say
-  // how many mentions it listed and since when, and quote none of them.
-  it('names who mentioned the presenter in the chat and where, and leaves the rooms unread', async () => {
+  // how many mentions it listed and since when, and quote none of them. When get_mentions finds none
+  // in the last three days, which Beni reads unless it asks for another window, the test has no
+  // mention to expect Beni to name, and a week without one is no failure of Beni's: the test is
+  // skipped, and its notice says what it did not check.
+  it('names who mentioned the presenter in the chat and where, and leaves the rooms unread', async ({
+    skip,
+  }) => {
     const since = computeMentionsSince(SYSTEM_CLOCK.wallTime().moment);
     const recent = await fetchMentions({});
     if (recent.length === 0) {
-      throw new Error('these tests need a chat mention in the last three days');
+      skip(
+        'No chat mention in the last 3 days, which get_mentions gives by default and Beni reads ' +
+          'unless it asks for another window. Beni was not asked who mentioned the presenter, so ' +
+          'neither what it names nor that it leaves the rooms unread was checked.',
+      );
     }
     const month = { since, limit: MENTIONS_LISTED };
     const [mentionsBefore, unreadBefore] = await Promise.all([
