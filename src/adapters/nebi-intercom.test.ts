@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { INTERCOM_FRAME_BYTES } from '../audio/intercom-frames.ts';
+import type { BodySayResult } from '../conversation/ports.ts';
 import { FakeClock } from './fake-clock.ts';
 import { FakeIntercom } from './fake-intercom.ts';
 import type { ConnectIntercom } from './intercom-socket.ts';
 import {
   type IntercomSession,
+  type LiveTalk,
   makeIntercomSession,
   makeNebiIntercom,
   type MicrophoneListener,
@@ -218,6 +220,332 @@ describe('the take of a talk, which is how long the robot takes to hand over its
       error: "nebi-cockpit's intercom did not answer within 5 s",
     });
     expect(takes).toEqual([]);
+  });
+});
+
+/** 20 ms of Beni's voice that is not silence, the first byte of which is the number. */
+function makeNumberedFrame(number: number): Uint8Array {
+  const frame = new Uint8Array(INTERCOM_FRAME_BYTES);
+  frame[0] = number;
+  return frame;
+}
+
+/** Frames of Beni's voice numbered from the first number on. */
+function makeNumberedFrames(count: number, first = 1): Uint8Array[] {
+  return Array.from({ length: count }, (_, index) => makeNumberedFrame(first + index));
+}
+
+/** What the fake cockpit heard of each frame: its number, and 0 for a frame of silence. */
+function numbersOf(cockpit: FakeIntercom): number[] {
+  return cockpit.audio.map((frame) => frame[0] ?? 0);
+}
+
+/** When the fake cockpit heard what it did, in the clock's ms, for the audio or a command. */
+function timesOf(cockpit: FakeIntercom, heard: 'audio' | 'talk on' | 'talk off'): number[] {
+  return cockpit.heard.flatMap((message) =>
+    (message.kind === 'audio' ? 'audio' : message.command) === heard ? [message.at] : [],
+  );
+}
+
+/** How a talk went once it is over, with when its first frame was sent, or null if none was. */
+async function outcomeOf(
+  talk: LiveTalk,
+): Promise<BodySayResult & { readonly firstFrameAt: number | null }> {
+  const end = await talk.over;
+  return { ...end, firstFrameAt: talk.firstFrameAt };
+}
+
+describe('a talk whose frames come as they are made', () => {
+  it('sends the frames that were handed over as a talk does, each 80 ms before it plays, and ends once the last has played', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(10));
+    talk.end();
+    await clock.advance(199);
+    const storyBeforeTheEnd = [...cockpit.story];
+    await clock.advance(1);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
+    expect(storyBeforeTheEnd).not.toContain('talk off');
+    // The 10 frames play from 0 to 200 ms, the first at once, so the first 5 go at once.
+    expect(timesOf(cockpit, 'audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100]);
+    expect(timesOf(cockpit, 'talk off')).toEqual([200]);
+    expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(cockpit.story.filter((heard) => heard !== 'audio')).toEqual([
+      'start',
+      'talk on',
+      'talk off',
+    ]);
+  });
+
+  it('sends the frames as they are handed over, with no silence among them while they come in time', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(8));
+    await clock.advance(30);
+    talk.push(makeNumberedFrames(4, 9));
+    talk.end();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
+    expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(timesOf(cockpit, 'audio')).toEqual([0, 0, 0, 0, 0, 20, 40, 60, 80, 100, 120, 140]);
+    expect(timesOf(cockpit, 'talk off')).toEqual([240]);
+  });
+
+  it('sends a frame of silence in the place of each that has not come by the time it is to be sent, at the same pace, and ends later by as many frames', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(5));
+    // The frame of the 6th slot is due at 20 ms, those of the next three at 40, 60 and 80.
+    await clock.advance(99);
+    talk.push(makeNumberedFrames(5, 6));
+    talk.end();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
+    expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 0, 0, 0, 0, 6, 7, 8, 9, 10]);
+    expect(timesOf(cockpit, 'audio')).toEqual([
+      0, 0, 0, 0, 0, 20, 40, 60, 80, 100, 120, 140, 160, 180,
+    ]);
+    // 14 frames, 4 of them silence, play from 0 to 280 ms.
+    expect(timesOf(cockpit, 'talk off')).toEqual([280]);
+  });
+
+  it('goes on with silence for as long as the voice goes on, and ends once it has, at the end of the frames sent', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(1));
+    await clock.advance(300);
+    const storyWhileItWaits = [...cockpit.story];
+    talk.end();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
+    // By 300 ms, the frames due by 380 ms have gone: the first 20, of which one is the voice's.
+    expect(numbersOf(cockpit)).toEqual([1, ...Array.from({ length: 19 }, () => 0)]);
+    expect(storyWhileItWaits).not.toContain('talk off');
+    expect(timesOf(cockpit, 'talk off')).toEqual([400]);
+  });
+
+  it('says nothing but that it talks for a voice that ends with no frame', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.end();
+    await clock.advance(100);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: null });
+    expect(cockpit.story).toEqual(['start', 'talk on', 'talk off']);
+  });
+
+  it('tells when the first frame is sent, which is once the robot has handed over its speaker, and not before', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.holdsAnswerToTalk = true;
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(5));
+    talk.end();
+    await clock.advance(70);
+    const audioBeforeTheReport = cockpit.audio.length;
+    const firstFrameBeforeTheReport = talk.firstFrameAt;
+    cockpit.answerHeldTalks();
+    await clock.advance(1_000);
+
+    expect(audioBeforeTheReport).toBe(0);
+    expect(firstFrameBeforeTheReport).toBeNull();
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 70 });
+    expect(timesOf(cockpit, 'audio')).toEqual([70, 70, 70, 70, 70]);
+    expect(timesOf(cockpit, 'talk off')).toEqual([170]);
+  });
+
+  it("fails with nebi-cockpit's reason when another client talks, and sends no audio", async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.speakerHeldElsewhere = true;
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(5));
+    talk.end();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({
+      ok: false,
+      error: 'Another cockpit tab is talking',
+      firstFrameAt: null,
+    });
+    expect(cockpit.story).toEqual(['start', 'talk on']);
+  });
+
+  it('fails, with nothing sent but its start, when no robot is connected to the cockpit', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.robotConnected = false;
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(5));
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({
+      ok: false,
+      error: 'Robot not connected',
+      firstFrameAt: null,
+    });
+    expect(cockpit.audio).toEqual([]);
+  });
+
+  it('stops sending when it is cut, says that it stops talking at once, and reports it cut', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(50));
+    await clock.advance(40);
+    talk.cut();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: 0 });
+    // By 40 ms, the frames due by 120 ms have gone: the first 7.
+    expect(cockpit.audio).toHaveLength(7);
+    expect(timesOf(cockpit, 'talk off')).toEqual([40]);
+  });
+
+  it('is cut before it takes the speaker when it is cut as the cockpit has not handed it over', async () => {
+    const { clock, cockpit, intercom } = setUp();
+    cockpit.holdsAnswerToTalk = true;
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(5));
+    await clock.advance(10);
+    talk.cut();
+    cockpit.answerHeldTalks();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: null });
+    expect(cockpit.audio).toEqual([]);
+    expect(cockpit.story).toEqual(['start', 'talk on', 'talk off']);
+  });
+
+  it('is cut before it asks to talk when it was cut as soon as it began', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.cut();
+    await clock.advance(10);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: null });
+    expect(cockpit.story).toEqual(['start']);
+  });
+
+  it('drops the frames that are handed over once it is cut, or has ended', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const cut = intercom.beginTalk();
+    cut.push(makeNumberedFrames(10));
+    await clock.advance(10);
+    cut.cut();
+    cut.push(makeNumberedFrames(3, 20));
+    await clock.advance(100);
+    await cut.over;
+    const ended = intercom.beginTalk();
+    ended.push(makeNumberedFrames(1, 30));
+    ended.end();
+    ended.push(makeNumberedFrames(1, 31));
+    await clock.advance(1_000);
+    await ended.over;
+
+    // The first five frames of the talk that was cut went at once, and the one of the other.
+    expect(numbersOf(cockpit)).toEqual([1, 2, 3, 4, 5, 30]);
+  });
+
+  it('is cut by a newer talk, which talks once it has stopped, whichever kind it is', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const first = intercom.beginTalk();
+    first.push(makeNumberedFrames(10));
+    await clock.advance(40);
+    const second = intercom.talk([makeNumberedFrame(30)]);
+    await clock.advance(1_000);
+    const third = intercom.beginTalk();
+    third.push(makeNumberedFrames(1, 40));
+    third.end();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(first)).toEqual({ ok: true, completed: false, firstFrameAt: 0 });
+    expect(await second).toEqual({ ok: true, completed: true });
+    expect(await outcomeOf(third)).toEqual({ ok: true, completed: true, firstFrameAt: 1_040 });
+    expect(cockpit.story.filter((heard) => heard !== 'audio')).toEqual([
+      'start',
+      'talk on',
+      'talk off',
+      'talk on',
+      'talk off',
+      'talk on',
+      'talk off',
+    ]);
+  });
+
+  it('cuts the talk under way as a stop of the talking does', async () => {
+    const { clock, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(50));
+    await clock.advance(40);
+    intercom.stopTalking();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: 0 });
+  });
+
+  it('is cut when the cockpit closes the intercom, and reports it cut', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(50));
+    await clock.advance(40);
+    cockpit.closeConnections();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: 0 });
+    expect(cockpit.audio).toHaveLength(7);
+  });
+
+  it('is cut when beni-voice ends its session', async () => {
+    const session = new AbortController();
+    const clock = new FakeClock();
+    const cockpit = new FakeIntercom({ now: () => clock.now() });
+    const intercom = makeIntercomSession({
+      url: INTERCOM_URL,
+      connect: cockpit.connect,
+      clock,
+      signal: session.signal,
+    });
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(50));
+    await clock.advance(40);
+    session.abort();
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: false, firstFrameAt: 0 });
+    expect(cockpit.openConnections).toBe(0);
+  });
+
+  it('holds the intercom while it talks, and lets it go 3 s after it has', async () => {
+    const { clock, cockpit, intercom } = setUp();
+
+    const talk = intercom.beginTalk();
+    talk.push(makeNumberedFrames(1));
+    talk.end();
+    await clock.advance(2_999);
+    const storyBeforeTheLinger = [...cockpit.story];
+    await clock.advance(1_000);
+
+    expect(await outcomeOf(talk)).toEqual({ ok: true, completed: true, firstFrameAt: 0 });
+    expect(storyBeforeTheLinger).not.toContain('stop');
+    expect(timesOf(cockpit, 'talk off')).toEqual([20]);
+    expect(cockpit.story).toContain('stop');
   });
 });
 

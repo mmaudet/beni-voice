@@ -1,4 +1,4 @@
-import { INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { INTERCOM_FRAME_BYTES, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
 import type { BodyCommandResult, BodySayResult, Clock } from '../conversation/ports.ts';
 import { makeServiceUrl } from '../http.ts';
 import { isRecord } from '../json.ts';
@@ -24,6 +24,14 @@ export interface IntercomSession {
    * Beni is talking, before any audio is sent. It is not told when the cockpit does not report it.
    */
   talk(frames: readonly Uint8Array[], onTake?: (takeMs: number) => void): Promise<BodySayResult>;
+  /**
+   * Begins a talk whose frames are handed over as they are made, which the robot plays as `talk`
+   * has it play them. It asks the robot for its speaker at once, so it is begun once its first
+   * frames are at hand, as the first of them goes as soon as the robot hands the speaker over. A
+   * newer talk, or a stop, cuts it as it cuts any talk, and it waits for the one before it to have
+   * stopped, as a talk does.
+   */
+  beginTalk(): LiveTalk;
   /** Cuts the talk under way, if any: it sends no more audio, and reports that it was cut. */
   stopTalking(): void;
   /**
@@ -38,6 +46,39 @@ export interface IntercomSession {
    */
   listen(listener: MicrophoneListener): Promise<Listening>;
 }
+
+/**
+ * A talk whose frames come as they are made. Each frame is sent LEAD_MS before its slot, a slot
+ * lasting a frame from the moment the robot handed over its speaker, so a voice that renders as fast
+ * as it plays is sent in time. A voice that falls behind has a frame of silence sent in the place
+ * of each frame that is not at hand when it is due, at the same pace, so that the robot pauses, and
+ * the end of the talk, which is the end of the frames sent, stays where the robot plays it.
+ */
+export interface LiveTalk {
+  /** Hands over frames, 20 ms each, to play after those handed over before; dropped once the talk is over. */
+  push(frames: readonly Uint8Array[]): void;
+  /**
+   * Says that no frame comes after those handed over: the talk goes on, with silence in the place of
+   * what has not come, until it is said, and ends once the frames sent have played.
+   */
+  end(): void;
+  /** Cuts the talk where it is: it sends no more audio, says that it stops talking, and reports it cut. */
+  cut(): void;
+  /**
+   * Settles once the talk is over, which is when the robot has played its last frame, or the talk was
+   * cut: it then says that it did not complete. Never rejects: a talk that the robot does not take
+   * says why.
+   */
+  readonly over: Promise<BodySayResult>;
+  /**
+   * When the first frame was sent, or null while none has been: not before the robot has handed
+   * over its speaker. It stays after the talk is over.
+   */
+  readonly firstFrameAt: number | null;
+}
+
+/** A frame of silence, which is never changed, so every frame that stands in for a late one is it. */
+const SILENCE_FRAME = new Uint8Array(INTERCOM_FRAME_BYTES);
 
 /** Told whether the robot is connected to nebi-cockpit, as the cockpit's state says. */
 export type RobotLinkListener = (connected: boolean) => void;
@@ -234,6 +275,92 @@ export function makeIntercomSession(options: IntercomSessionOptions): IntercomSe
         talked.resolve(undefined);
         release();
       }
+    },
+    beginTalk: () => {
+      // As talk does it, in the same order: a newer speech cuts the one under way, which stops
+      // talking before this one talks. The two are alike until the speaker is handed over, and
+      // after the last frame; talk, whose frames are all at hand, stays as it was.
+      speaking?.abort();
+      const speech = new AbortController();
+      speaking = speech;
+      const cut = speech.signal;
+      const queued: Uint8Array[] = [];
+      let hasEnded = false;
+      let isOver = false;
+      let firstFrameAt: number | null = null;
+      const talked = Promise.withResolvers<undefined>();
+      const before = lastTalk;
+      lastTalk = talked.promise;
+      const talk = async (): Promise<BodySayResult> => {
+        const joined = await hold();
+        try {
+          await before;
+          if (!joined.ok) {
+            return joined;
+          }
+          if (cut.aborted) {
+            return { ok: true, completed: false };
+          }
+          const { connection } = joined;
+          connection.send({ type: 'talk', on: true });
+          const talking = await connection.awaitState((state) => state.talking);
+          if (!talking.ok) {
+            return talking;
+          }
+          // The talk stops when it is cut, or when the cockpit closes the intercom.
+          const stopped = AbortSignal.any([cut, connection.closed]);
+          const startedAt = options.clock.now();
+          let sent = 0;
+          for (;;) {
+            await waitUntil(options.clock, startedAt + sent * INTERCOM_FRAME_MS - LEAD_MS, stopped);
+            if (stopped.aborted) {
+              break;
+            }
+            const frame = queued.shift();
+            if (frame === undefined && hasEnded) {
+              break;
+            }
+            // A frame that has not come is a frame of silence, so that each slot is filled.
+            connection.sendAudio(frame ?? SILENCE_FRAME);
+            firstFrameAt ??= options.clock.now();
+            sent += 1;
+          }
+          // The robot plays the last frames from its buffer: Beni has spoken once they have played.
+          await waitUntil(options.clock, startedAt + sent * INTERCOM_FRAME_MS, stopped);
+          connection.send({ type: 'talk', on: false });
+          return { ok: true, completed: !stopped.aborted };
+        } finally {
+          isOver = true;
+          queued.length = 0;
+          if (speaking === speech) {
+            speaking = null;
+          }
+          talked.resolve(undefined);
+          release();
+        }
+      };
+      const over = talk();
+      return {
+        push: (frames) => {
+          if (!hasEnded && !isOver && !cut.aborted) {
+            // A loop: spreading the frames of a very long audio would pass a call more arguments
+            // than it takes.
+            for (const frame of frames) {
+              queued.push(frame);
+            }
+          }
+        },
+        end: () => {
+          hasEnded = true;
+        },
+        cut: () => {
+          speech.abort();
+        },
+        over,
+        get firstFrameAt() {
+          return firstFrameAt;
+        },
+      };
     },
     stopTalking: () => {
       speaking?.abort();
