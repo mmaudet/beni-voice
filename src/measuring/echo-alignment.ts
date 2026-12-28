@@ -97,6 +97,8 @@ export type Echo =
 
 /** The level of a block of the microphone, and the level of what is left of it, as amplitudes. */
 export interface BlockLevels {
+  /** How many samples the block holds. */
+  readonly samples: number;
   /** The root mean square of the block's samples. */
   readonly micRms: number;
   /** The root mean square of what is left of the block once the echo is taken out. */
@@ -188,12 +190,16 @@ export class EchoSums {
     return this.#blocks.map((block) => {
       const micRms = Math.sqrt(block.energy / block.samples);
       if (!echo.found) {
-        return { micRms, leftRms: micRms };
+        return { samples: block.samples, micRms, leftRms: micRms };
       }
       const cross = block.cross[echo.lag] ?? 0;
       const sentEnergy = block.sentEnergy[echo.lag] ?? 0;
       const left = block.energy - 2 * echo.scale * cross + echo.scale * echo.scale * sentEnergy;
-      return { micRms, leftRms: Math.sqrt(Math.max(0, left) / block.samples) };
+      return {
+        samples: block.samples,
+        micRms,
+        leftRms: Math.sqrt(Math.max(0, left) / block.samples),
+      };
     });
   }
 
