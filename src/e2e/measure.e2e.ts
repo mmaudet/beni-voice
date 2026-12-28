@@ -254,11 +254,11 @@ const LEAST_ECHO_TAKEN_OUT_DB = 3;
  * that the filter leaves of the simulator's echo, in dB. The filter takes out what the sent audio
  * explains around the delay, and not the coding noise of the two Opus passes that the simulator's
  * echo went through, which is about 19 dB under the echo and adds to the room and the chirps: the
- * runs gave 5.1 dB over the level without the echo (-37.7 dBFS against -42.8, in three runs on this
- * machine), where the single scale left 17 dB over (-25.5). In a probe on a sentence of say's, a
- * filter of 65 taps explained 0.989 of the microphone's energy and one of 193 taps 0.990, so that
- * what is left is no lack of taps. 8 dB is 3 more than the runs gave, for the coding noise of
- * another voice than say's, and 9 under what the single scale leaves.
+ * runs gave 5.0 to 5.2 dB over the level without the echo (-37.6 to -37.7 dBFS against -42.7 to
+ * -42.8 on this machine), where the single scale left 17 dB over (-25.5). In a probe on a sentence
+ * of say's, a filter of 65 taps explained 0.989 of the microphone's energy and one of 193 taps
+ * 0.990, so that what is left is no lack of taps. 8 dB is 3 more than the runs gave, for the
+ * coding noise of another voice than say's, and 9 under what the single scale leaves.
  */
 const FILTER_ABOVE_NO_ECHO_DB = 8;
 
