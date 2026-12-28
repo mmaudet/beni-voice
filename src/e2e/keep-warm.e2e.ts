@@ -18,6 +18,7 @@ import {
   computeMedian,
   ECHO_BRAIN,
   fetchTestConfig,
+  makeKeepWarmObserver,
   makeReplayRecorder,
   makeTestTempDir,
   SILENT_SPEAKER,
@@ -28,6 +29,12 @@ import {
 // compared with the same audio transcribed again at once, as the warm period is there to make a
 // question asked after a pause as fast as one asked right after another. The test judges the
 // median of the turns' slowdowns, as the load may slow one turn and not its audio again.
+//
+// The conversation asks the service for a warm period as each question begins, and logs it when
+// that fails, or when the service has none. The test keeps those lines, so that its notice and its
+// failure message say, turn by turn, whether the warm period opened and, if not, why: a failure
+// then tells a service that was not kept warm from a slow machine. A request that failed does not
+// fail the test by itself, only the median does.
 
 const IDLE_MS = 15_000;
 /**
@@ -104,8 +111,12 @@ describe('questions asked after a pause', () => {
         await transcriber.transcribe(greeting, 'fr');
         // The requests that the conversation sends, so that each can be sent again as it was.
         const sent: TranscriptionRequest[] = [];
+        // The lines that the conversation logs of each turn's request for a warm period, and
+        // whether that request was answered: it logs nothing when a warm period opens, so a
+        // warm period that opened is a request that was answered with no line.
+        const keepWarmObserver = makeKeepWarmObserver();
         const observedTranscriber: Transcriber = {
-          keepWarm: () => transcriber.keepWarm(),
+          keepWarm: keepWarmObserver.observe(() => transcriber.keepWarm()),
           transcribe: (wav, language) => {
             sent.push({ wav, language });
             return transcriber.transcribe(wav, language);
@@ -126,17 +137,25 @@ describe('questions asked after a pause', () => {
                 shown.push(event);
               },
             },
-            logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+            logger: keepWarmObserver.logger,
           },
           makeConversationSettings(config, 'fr'),
         );
 
         const turns: TurnTimes[] = [];
+        // What each turn says of itself, with its warm period, for the notice and the failures
+        // alike. It is read once the turns are over, not as each ends: the conversation may log
+        // the outcome of a request after its turn's transcription (see makeKeepWarmObserver).
+        let told: string[];
         try {
           for (const question of QUESTIONS) {
             const shownBefore = shown.length;
             const sentBefore = sent.length;
             await sleep(IDLE_MS);
+            // The conversation sends its request for a warm period as the question begins, so the
+            // turn begins here, after the pause: a line that comes during the pause is still the
+            // line of the turn before.
+            keepWarmObserver.beginTurn();
             await conversation.pushToTalk();
             await sleep(question.speakingMs);
             // The turn has ended once this resolves, its transcription included.
@@ -151,10 +170,14 @@ describe('questions asked after a pause', () => {
           }
         } finally {
           // Other work on the Mac slows the GPU down, so the load tells a slow turn apart from a
-          // bug. Written even when a turn throws, with the turns measured until then.
+          // bug, and whether the warm period opened tells a service that was not kept warm from a
+          // slow machine. Written even when a turn throws, with the turns measured until then.
+          told = turns.map((turn, index) =>
+            describeTurn(index, turn, keepWarmObserver.describeTurn(index)),
+          );
           await annotate(
             `transcription after each pause, then of the same audio again at once: ` +
-              `${turns.map(describeTurn).join(', ') || 'no turn'}, ` +
+              `${told.join('; ') || 'no turn'}; ` +
               `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`,
           );
         }
@@ -167,7 +190,7 @@ describe('questions asked after a pause', () => {
           }
         });
         turns.forEach((turn, index) => {
-          const name = `turn ${String(index + 1)}: ${describeTurn(turn)}`;
+          const name = told[index];
           expect(turn.afterPauseMs, name).not.toBeNull();
           expect(turn.again.ok, name).toBe(true);
         });
@@ -177,8 +200,7 @@ describe('questions asked after a pause', () => {
         });
         expect(
           computeMedian(slowdownsMs),
-          `median of the slowdowns ${slowdownsMs.join(', ')} ms, ` +
-            `from turns of ${turns.map(describeTurn).join(', ')}`,
+          `median of the slowdowns ${slowdownsMs.join(', ')} ms, from ${told.join('; ')}`,
         ).toBeLessThanOrEqual(AFTER_PAUSE_MARGIN_MS);
       } finally {
         session.abort();
@@ -243,9 +265,13 @@ function computeSlowdownMs(turn: TurnTimes): number | null {
   return turn.afterPauseMs !== null && turn.again.ok ? turn.afterPauseMs - turn.again.ms : null;
 }
 
-/** A turn's time after the pause, then that of the same audio again, as "120 ms then 95 ms". */
-function describeTurn(turn: TurnTimes): string {
+/**
+ * A turn as the notice and the failures tell it: its number, its time after the pause, then that
+ * of the same audio again, and whether its warm period opened, as
+ * "turn 2: 120 ms then 95 ms (warm period opened)".
+ */
+function describeTurn(index: number, turn: TurnTimes, warmPeriod: string): string {
   const afterPause = turn.afterPauseMs === null ? 'no time' : `${String(turn.afterPauseMs)} ms`;
   const again = turn.again.ok ? `${String(turn.again.ms)} ms` : `failed (${turn.again.error})`;
-  return `${afterPause} then ${again}`;
+  return `turn ${String(index + 1)}: ${afterPause} then ${again} (${warmPeriod})`;
 }
