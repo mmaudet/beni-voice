@@ -114,21 +114,38 @@ interface WavData {
   readonly format: WavFormat | null;
 }
 
+/** The bytes that open a WAV: RIFF, the size of the file, and WAVE. The chunks come after. */
+const RIFF_HEADER_BYTES = 12;
+
+/** The four characters at the offset, which name a chunk, or tell that the bytes are a WAV. */
+function readId(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(...bytes.subarray(offset, offset + 4));
+}
+
+/**
+ * Whether the bytes can already be told to be no WAV, which the first 12 of a WAV show: fewer than
+ * that may still become one, so they are not told so.
+ */
+export function isNoWav(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= RIFF_HEADER_BYTES &&
+    (readId(bytes, 0) !== 'RIFF' || readId(bytes, 8) !== 'WAVE')
+  );
+}
+
 /**
  * Finds where the data chunk's samples begin among a WAV's first bytes, or null before its header
  * is whole, and for bytes that are no WAV. Whatever chunks come before the samples, it walks them.
  */
 export function findWavLayout(bytes: Uint8Array): WavLayout | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const readId = (offset: number): string =>
-    String.fromCharCode(...bytes.subarray(offset, offset + 4));
-  if (bytes.length < 12 || readId(0) !== 'RIFF' || readId(8) !== 'WAVE') {
+  if (bytes.length < RIFF_HEADER_BYTES || isNoWav(bytes)) {
     return null;
   }
   let format: WavFormat | null = null;
-  let offset = 12;
+  let offset = RIFF_HEADER_BYTES;
   while (offset + 8 <= bytes.length) {
-    const id = readId(offset);
+    const id = readId(bytes, offset);
     const size = view.getUint32(offset + 4, true);
     const body = offset + 8;
     if (id === 'data') {
