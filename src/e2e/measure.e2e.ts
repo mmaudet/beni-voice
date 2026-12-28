@@ -164,9 +164,11 @@ const RANGE_GAP_TOLERANCE_MS = 350;
 
 /**
  * What nebi's simulated intercom does to the audio that it is played, from its code (README,
- * Checks): it replays it 360 ms later, which is 18 frames of 20 ms, at 0.6 of its level.
+ * Checks): it replays it 18 frames of the intercom later (`echo_delay_frames` in the uplink loop of
+ * nebi-lib's nebi/sim/intercom.py, at the revision that robot/uv.lock pins), at 0.6 of its level.
  */
-const SIMULATOR_ECHO_DELAY_MS = 360;
+const SIMULATOR_ECHO_DELAY_FRAMES = 18;
+const SIMULATOR_ECHO_DELAY_MS = SIMULATOR_ECHO_DELAY_FRAMES * INTERCOM_FRAME_MS;
 const SIMULATOR_ECHO_LEVEL = 0.6;
 
 /** How many tries the wake word over Beni's own voice is measured in, at each of its conditions. */
@@ -194,9 +196,20 @@ const OWN_VOICE_TEST_LIMIT_MS =
   2 * (TRY_OPENS_LIMIT_MS + OWN_VOICE_TRY_LIMIT_MS) +
   EXIT_LIMIT_MS;
 
+/**
+ * The lines of the test of two conditions that are no second of an answer: the line of the one
+ * phrase that the presenter marked, the line of the one try of each condition and the summary of
+ * each, and the three that sum the run up (Beni's own voice, the phrases at the one distance, and
+ * the echo).
+ */
+const TWO_CONDITIONS_LINES = { phrases: 1, tries: 2, summaries: 2, sumUp: 3 };
+
 /** What the test of one condition may take. */
 const OWN_VOICE_ONE_TRY_TEST_LIMIT_MS =
   STARTUP_LIMIT_MS + OWN_VOICE_RENDER_LIMIT_MS + OWN_VOICE_TRY_LIMIT_MS + EXIT_LIMIT_MS;
+
+/** What the test may take that runs the one condition twice: with the simulator's echo, and without it. */
+const OWN_VOICE_TWO_RUNS_TEST_LIMIT_MS = 2 * OWN_VOICE_ONE_TRY_TEST_LIMIT_MS;
 
 /**
  * How long after a try says that it begins the presenter presses Enter, which marks the end of a
@@ -206,14 +219,18 @@ const OWN_VOICE_ONE_TRY_TEST_LIMIT_MS =
 const PHRASE_ENDS_AFTER_MS = 3_500;
 
 /**
- * How far the delay that a try measures may be from the simulator's, which is the echo's own, one
- * frame of the microphone's: the sent audio is placed among the frames in the order that they came
- * (README, "The wake word over Beni's own voice"), which is known to a frame, and the median over
- * all the frames that were sent puts it a few ms from where the audio went. The delay is of the
- * audio that went out, so the 80 ms by which each frame is sent ahead of its slot (LEAD_MS) are not
- * in it, as they are in the echo of the cue, which is counted from the moment that the cue is said.
+ * How far the delay that a try measures may be from the simulator's SIMULATOR_ECHO_DELAY_MS: one
+ * frame of the intercom, 20 ms, which is the unit that the simulator counts its delay in. The sent
+ * audio is placed among the frames of the microphone in the order that they came (README, "The wake
+ * word over Beni's own voice"), to a few ms, and the runs gave delays of 354 to 358 ms, and 370 ms
+ * with the robot's streaming on: -6 to -2 ms and +10 ms from the 360.
+ *
+ * The delay is counted from the frame that goes out, which is what an echo canceller on Beni's side
+ * holds as it sends it, so that the expected delay is the simulator's 18 frames whole. The test of
+ * the cue's echo counts from the moment that the cue is said, as each frame goes LEAD_MS before it
+ * plays: its expected delay is SIMULATOR_ECHO_AFTER_SAID_MS, which is the simulator's less LEAD_MS.
  */
-const OWN_VOICE_DELAY_TOLERANCE_MS = FRAME_MS;
+const OWN_VOICE_DELAY_TOLERANCE_MS = INTERCOM_FRAME_MS;
 
 /**
  * The size that the scale of the simulator's echo may be found at. The simulator mixes its echo in
@@ -230,6 +247,27 @@ const SIMULATOR_SCALE_SIZE = { lowest: 0.3, highest: 0.8 };
  * Checks), so that the level left stays far over the room's, and only what is taken out is held.
  */
 const LEAST_ECHO_TAKEN_OUT_DB = 3;
+
+/**
+ * How far above the level that the microphone has over the same answer without any echo (the
+ * simulator started with --no-intercom-echo: its room, its noise and its chirps) the level may be
+ * that the filter leaves of the simulator's echo, in dB. The filter takes out what the sent audio
+ * explains around the delay, and not the coding noise of the two Opus passes that the simulator's
+ * echo went through, which is about 19 dB under the echo and adds to the room and the chirps: the
+ * runs gave 5.1 dB over the level without the echo (-37.7 dBFS against -42.8, in three runs on this
+ * machine), where the single scale left 17 dB over (-25.5). In a probe on a sentence of say's, a
+ * filter of 65 taps explained 0.989 of the microphone's energy and one of 193 taps 0.990, so that
+ * what is left is no lack of taps. 8 dB is 3 more than the runs gave, for the coding noise of
+ * another voice than say's, and 9 under what the single scale leaves.
+ */
+const FILTER_ABOVE_NO_ECHO_DB = 8;
+
+/**
+ * How far below that level the filter's may be: the simulator's chirps, which are most of what the
+ * microphone hears without the echo, fall at their own phase in each run, so that an answer holds
+ * four or five of them, a dB more or less of the level; 2 dB is twice that.
+ */
+const FILTER_BELOW_NO_ECHO_DB = 2;
 
 /** How loud the room is at most, in dBFS, in a second that holds nothing but the room: its tone is -62. */
 const ROOM_DBFS = -55;
@@ -752,7 +790,8 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
         expect(overlapped.length, message).toBeLessThanOrEqual(2);
 
         // The lines that sum the run up: Beni's own voice, apart from the seconds that the phrase
-        // overlaps, the phrase at its distance, and the echo of both tries.
+        // overlaps, which the line counts out of all those of the answers, the phrase at its
+        // distance, and the echo of both tries.
         const ownSeconds = [
           ...nobodySeconds,
           ...phraseSeconds.filter(({ phrases }) => phrases.length === 0),
@@ -762,6 +801,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
           measurement: SERIES_LABEL,
           ...label,
           seconds: ownSeconds.length,
+          answerSeconds: nobodySeconds.length + phraseSeconds.length,
           highest: Math.max(...ownSeconds.map(({ wake }) => wake)),
           atLeast: [0.5, 0.4, 0.3].map((level) => ({
             level,
@@ -812,14 +852,26 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
         ).toBeLessThanOrEqual(0.2);
         expect(
           Math.abs(
+            (echo.filteredMedianDbfs ?? Number.NaN) -
+              ((nobodyTry.filteredDbfs ?? Number.NaN) + (phraseTry.filteredDbfs ?? Number.NaN)) / 2,
+          ),
+          message,
+        ).toBeLessThanOrEqual(0.2);
+        expect(
+          Math.abs(
             (echo.silenceMedianDbfs ?? Number.NaN) -
               ((nobodyTry.silenceDbfs ?? Number.NaN) + (phraseTry.silenceDbfs ?? Number.NaN)) / 2,
           ),
           message,
         ).toBeLessThanOrEqual(0.2);
-        // Nothing but these lines: the seconds, the phrase, the tries and their summaries, and the three that sum up.
+        // Nothing but these lines: the seconds of both answers, and the lines that are not seconds.
         expect(lines, message).toHaveLength(
-          nobodySeconds.length + phraseSeconds.length + 1 + 2 + 2 + 3,
+          nobodySeconds.length +
+            phraseSeconds.length +
+            TWO_CONDITIONS_LINES.phrases +
+            TWO_CONDITIONS_LINES.tries +
+            TWO_CONDITIONS_LINES.summaries +
+            TWO_CONDITIONS_LINES.sumUp,
         );
 
         // What is not a figure is for the person, on stderr: what is rendered and measured, each
@@ -932,6 +984,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
           // the microphone heard, in each second, and in at least three of them it is the room's.
           for (const second of seconds) {
             expect(second.leftDbfs, message).toBe(second.heardDbfs);
+            expect(second.filteredDbfs, message).toBe(second.heardDbfs);
           }
           expect(
             seconds.filter(({ heardDbfs }) => heardDbfs <= ROOM_DBFS).length,
@@ -944,6 +997,38 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
             WAKE_UP_ROUTE,
             WAKE_UP_ROUTE,
           ]);
+          expectNothingKept(commandTempDir);
+        });
+      } finally {
+        try {
+          quietCockpit.stop();
+        } finally {
+          await quietProxy.close();
+        }
+      }
+    },
+  );
+
+  it(
+    "leaves, with its filter, what the microphone hears of the same answer without the simulator's echo, " +
+      'where the single delay and scale leave far more',
+    { timeout: OWN_VOICE_TWO_RUNS_TEST_LIMIT_MS },
+    async ({ skip }) => {
+      if (skipReason !== null) {
+        skip(skipReason);
+      }
+      const quietCockpit = await startCockpit({ intercomEcho: false });
+      const quietProxy = await startRecordingProxy(quietCockpit.url);
+      try {
+        await inTemporaryFolders(async ({ commandTempDir }) => {
+          // The same answer, the first of the set, which a run says first: once through the
+          // simulator that gives its echo back, once through one that does not.
+          const echoed = await runOwnVoiceWhereNobodySpeaks(cockpitProxy, commandTempDir, {});
+          const quiet = await runOwnVoiceWhereNobodySpeaks(quietProxy, commandTempDir, {});
+
+          const echoedTry = pickOne(echoed.lines, 'try', `its output:\n${echoed.measure.stdout}`);
+          const quietTry = pickOne(quiet.lines, 'try', `its output:\n${quiet.measure.stdout}`);
+          expectTheFilterToLeaveTheLevelWithoutTheEcho(echoedTry, quietTry);
           expectNothingKept(commandTempDir);
         });
       } finally {
@@ -1499,6 +1584,7 @@ function expectTheSummaryToBeThatOfOneTry(
       delay: alone(attempt.delayMs),
       scale: alone(attempt.scale),
       left: alone(attempt.leftDbfs),
+      filtered: alone(attempt.filteredDbfs),
       silence: alone(attempt.silenceDbfs),
       wake: alone(attempt.wake),
     },
@@ -1514,7 +1600,8 @@ function meanLevelDbfs(levels: readonly number[]): number {
 /**
  * Tells on stderr what a try of the wake word over Beni's own voice measured against the simulator,
  * for whoever reads the run: the delay and the scale of the echo that it found, the level that the
- * microphone heard over the answer, what was left of it, and the room's level before the answer.
+ * microphone heard over the answer, what was left of it by the single scale and by the filter, and
+ * the room's level before the answer.
  */
 function reportTheOwnVoiceFigures(
   what: string,
@@ -1527,15 +1614,17 @@ function reportTheOwnVoiceFigures(
   process.stderr.write(
     `Own voice, ${what}: delay ${delay}, scale ${write(attempt.scale)}, ` +
       `heard ${heard.toFixed(1)} dBFS, left ${write(attempt.leftDbfs)} dBFS, ` +
-      `silence ${write(attempt.silenceDbfs)} dBFS.\n`,
+      `filtered ${write(attempt.filteredDbfs)} dBFS, silence ${write(attempt.silenceDbfs)} dBFS.\n`,
   );
 }
 
 /**
- * The echo that a try found is the simulator's. Its delay is the 360 ms that the simulator replays
- * what it is sent after, within one frame of 32 ms. Its scale has the size of the simulator's
- * (SIMULATOR_SCALE_SIZE). And taking it out lowers the level of what the microphone heard, over the
- * answer, by at least LEAST_ECHO_TAKEN_OUT_DB.
+ * The echo that a try found is the simulator's. Its delay is the simulator's (SIMULATOR_ECHO_DELAY_MS),
+ * within one frame of the intercom (OWN_VOICE_DELAY_TOLERANCE_MS). Its scale has the size of the
+ * simulator's (SIMULATOR_SCALE_SIZE). Taking the delayed, scaled audio out lowers the level of what
+ * the microphone heard, over the answer, by at least LEAST_ECHO_TAKEN_OUT_DB, and the filter, which
+ * has that delay among its taps, leaves no more than it does (to the tenth of a dB that the lines
+ * give).
  */
 function expectTheOwnVoiceEchoToBeTheSimulators(
   attempt: OwnVoiceLineOf<'try'>,
@@ -1554,11 +1643,45 @@ function expectTheOwnVoiceEchoToBeTheSimulators(
   expect(attempt.leftDbfs ?? Number.NaN, message).toBeLessThanOrEqual(
     heard - LEAST_ECHO_TAKEN_OUT_DB,
   );
+  expect(attempt.filteredDbfs ?? Number.NaN, message).toBeLessThanOrEqual(
+    (attempt.leftDbfs ?? Number.NaN) + 0.1,
+  );
   // The echo is loud in the seconds of speech, which is what there is to take out.
   expect(
     seconds.filter(({ heardDbfs }) => heardDbfs >= ECHO_AT_LEAST_DBFS).length,
     message,
   ).toBeGreaterThanOrEqual(5);
+}
+
+/**
+ * What the filter leaves of the echo that the simulator gives back is about the level that the
+ * microphone has of the same answer from a simulator that gives none back: not more than
+ * FILTER_ABOVE_NO_ECHO_DB above it, and not more than FILTER_BELOW_NO_ECHO_DB below. What the single
+ * delay and scale leave is outside that margin (17 dB over in the runs), which is what the filter
+ * is there to tell apart.
+ */
+function expectTheFilterToLeaveTheLevelWithoutTheEcho(
+  echoed: OwnVoiceLineOf<'try'>,
+  quiet: OwnVoiceLineOf<'try'>,
+): void {
+  const message = `with the echo: ${JSON.stringify(echoed)}\nwithout it: ${JSON.stringify(quiet)}`;
+  expect(echoed.outcome, message).toBe('echo');
+  expect(quiet.outcome, message).toBe('no echo');
+  // With no echo, nothing is taken out of what the microphone hears: it is the level of the room
+  // and the chirps over the whole answer.
+  const withoutEcho = quiet.filteredDbfs ?? Number.NaN;
+  expect(withoutEcho, message).toBe(quiet.leftDbfs);
+  const filtered = echoed.filteredDbfs ?? Number.NaN;
+  const left = echoed.leftDbfs ?? Number.NaN;
+  process.stderr.write(
+    `Own voice, the filter against the room: the microphone hears ${String(withoutEcho)} dBFS of the ` +
+      `answer without the echo; with it, the single scale leaves ${String(left)} dBFS ` +
+      `(${(left - withoutEcho).toFixed(1)} dB over) and the filter ${String(filtered)} dBFS ` +
+      `(${(filtered - withoutEcho).toFixed(1)} dB over).\n`,
+  );
+  expect(filtered - withoutEcho, message).toBeLessThanOrEqual(FILTER_ABOVE_NO_ECHO_DB);
+  expect(filtered - withoutEcho, message).toBeGreaterThanOrEqual(-FILTER_BELOW_NO_ECHO_DB);
+  expect(left - withoutEcho, message).toBeGreaterThan(FILTER_ABOVE_NO_ECHO_DB);
 }
 
 /** When the proxy had the request; the test fails when nebi-cockpit was not sent it. */
