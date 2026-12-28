@@ -62,13 +62,14 @@ export interface TurnTimings {
   readonly synthesis: readonly SynthesisAttempt[];
   /**
    * From the end of the recording to the moment the audio of the phrase that Beni says as the
-   * brain starts to read Twake is handed to the speaker or to the robot's body; null when Beni
-   * said none.
+   * brain starts to read Twake is handed to the speaker, or the first frame of it to the robot's
+   * speaker, or its audio to the robot's body; null when Beni said none.
    */
   readonly acknowledgementMs: number | null;
   /**
    * From the end of the recording to the moment the answer's first samples are handed to the
-   * speaker, or its whole audio to the robot's body; null when nothing was played.
+   * Mac's speaker, or its first frame is sent to the robot, when the robot has a speaker, or its
+   * whole audio is handed to the robot's body, when it has none; null when nothing was played.
    */
   readonly firstAudioMs: number | null;
 }
@@ -430,6 +431,49 @@ export type BodySayResult =
     }
   | { readonly ok: false; readonly error: string };
 
+/**
+ * The robot's speaker, as the Mac's is Beni's voice's way out: it turns the pieces of a WAV that
+ * come into the frames that the robot plays, and sends them to the robot as they come. It is not the
+ * Mac's Speaker, as the robot's speaker is taken from nebi-cockpit, which may refuse it, and as it
+ * is the speech's own end, and not the speaker's, that says whether the robot said it all.
+ */
+export interface RobotSpeaker {
+  /** Begins a speech, which sends nothing and asks nothing of the robot before it has its first frames. */
+  start(): RobotSpeech;
+}
+
+/**
+ * A speech that the robot says as its pieces come, the first of which holds the WAV's header. The
+ * robot is asked for its speaker once the first frames are whole, and the frames go from the moment
+ * that it hands it over: the first one sent is the point of no return, before which a speech has
+ * said nothing and may fail without a trace. The robot then plays to the end of the frames sent,
+ * which is the end that the speaker reckons; and when the voice falls behind, the speaker fills in
+ * with frames of silence, at the same pace, so that this end stays right.
+ */
+export interface RobotSpeech {
+  /**
+   * Hands on the next piece, which the speaker keeps until it sends its frames, so there is nothing
+   * to wait for: the robot refusing its speaker shows in the result of finish.
+   */
+  write(piece: Uint8Array): void;
+  /**
+   * Says that the WAV is whole, and resolves once the robot has said all of it, which is the end
+   * that the speaker reckons, or why it could not: as when nebi-cockpit does not hand over the
+   * robot's speaker, or when the audio is not one that the robot can say. A speech that was cut
+   * before its end, as a stop, a newer speech or the end of the intercom does, is said, but not
+   * completed.
+   */
+  finish(): Promise<BodySayResult>;
+  /** Cuts the speech where it is, and resolves once the robot's talk is over. Never fails. */
+  stop(): Promise<void>;
+  /**
+   * When the speaker sent the robot its first frame, on the clock that it shares with the
+   * conversation, or null while it has sent none: the speech has said nothing until then, and the
+   * time still counts after the speech ends.
+   */
+  readonly firstFrameAt: number | null;
+}
+
 export type LedColor = 'blue' | 'amber' | 'soft-white';
 
 /** What the robot's LEDs show: a color, the robot's own animations, or nothing. */
@@ -489,10 +533,15 @@ export interface RobotBody {
   resumeOwnWakeUp(): Promise<BodyCommandResult>;
 }
 
-/** Where Beni speaks: on the Mac's speaker, or through the robot's body. */
+/**
+ * Where Beni speaks: on the Mac's speaker, or through the robot. The robot's body lights its LEDs
+ * and pauses its wake-up, and says Beni's voice too, once the voice chain has rendered the whole of
+ * each phrase. With a speaker of its own, the robot says the voice as it renders, as the Mac does,
+ * and the body says nothing.
+ */
 export type OutputTarget =
   | { readonly kind: 'mac'; readonly speaker: Speaker }
-  | { readonly kind: 'robot'; readonly body: RobotBody };
+  | { readonly kind: 'robot'; readonly body: RobotBody; readonly speaker?: RobotSpeaker };
 
 export interface Display {
   /** Shows a turn event to the presenter. Showing cannot fail, so there is nothing to return. */
