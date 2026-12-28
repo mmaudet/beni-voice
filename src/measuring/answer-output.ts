@@ -1,9 +1,10 @@
 import { makeRobotCuePlayback } from '../conversation/cue-saying.ts';
-import type { BodyCommandResult, RobotSpeaker, RobotSpeech } from '../conversation/ports.ts';
+import type { RobotSpeaker, RobotSpeech } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
 import type { AnswerOutput, AnswerSaid, SentFrames } from './answers.ts';
 import type { SpeechMeter } from './meters.ts';
 import type { RenderedAnswer } from './render-answers.ts';
+import { makeSpeechCut, type SpeechCancel } from './robot-saying.ts';
 
 /**
  * How Beni's output says an answer to the robot: as the conversation says it, whichever of its two
@@ -20,7 +21,7 @@ export type AnswerWay =
       /** The robot's speech, which says the text as the body does and reads the take beside it. */
       readonly speech: SpeechMeter;
       /** The robot's body, whose speech is cancelled to cut the answer. */
-      readonly body: { cancelSpeech(): Promise<BodyCommandResult> };
+      readonly body: SpeechCancel;
     }
   | { readonly kind: 'speaker'; readonly speaker: RobotSpeaker };
 
@@ -77,34 +78,16 @@ interface Saying {
 function startSaying(way: AnswerWay, answer: RenderedAnswer): Saying {
   if (way.kind === 'body') {
     return {
-      said: way.speech.say(answer.text).then(({ said }) => {
-        const playback = makeRobotCuePlayback(said);
-        return playback.ok ? { ok: true } : playback;
-      }),
-      cut: () => {
-        // As the conversation does, a failure to cancel is no matter, even from a body that throws:
-        // the try is over anyway.
-        void cancel(way.body);
-      },
+      said: way.speech.say(answer.text).then(({ said }) => makeRobotCuePlayback(said)),
+      cut: makeSpeechCut(way.body),
     };
   }
   const speech: RobotSpeech = way.speaker.start();
   speech.write(answer.wav);
   return {
-    said: speech.finish().then((said) => {
-      const playback = makeRobotCuePlayback(said);
-      return playback.ok ? { ok: true } : playback;
-    }),
+    said: speech.finish().then(makeRobotCuePlayback),
     cut: () => {
       void speech.stop();
     },
   };
-}
-
-async function cancel(body: { cancelSpeech(): Promise<BodyCommandResult> }): Promise<void> {
-  try {
-    await body.cancelSpeech();
-  } catch {
-    // Nothing to tell the operator.
-  }
 }
