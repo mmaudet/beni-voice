@@ -7,19 +7,23 @@ import { type AudioFrame, FRAME_SAMPLES } from '../audio/frames.ts';
 import { joinBytes } from '../audio/join-bytes.ts';
 import { encodeWav } from '../audio/wav.ts';
 import { fetchConfig } from '../config.ts';
-import type { Recorder, RecorderStart, RecordingStop } from '../conversation/ports.ts';
+import type { Recorder, RecorderStart, RecordingStop, WarmPeriod } from '../conversation/ports.ts';
 import {
   computeMailSenderWords,
   computeMedian,
   describeCommandOutput,
   describeCommandTurn,
+  describeKeepWarm,
   describeLogsWithoutText,
   fetchSayVoices,
+  findKeepWarmLine,
   findLatePieces,
   hasInOrder,
   hasSaidWord,
   hasWholePhrase,
   isCommonAnswerWord,
+  type KeepWarmObserver,
+  makeKeepWarmObserver,
   makePathWithout,
   makeReplayMicrophone,
   makeReplayRecorder,
@@ -690,6 +694,201 @@ describe('the median of numbers', () => {
 
   it('is null for no number', () => {
     expect(computeMedian([])).toBeNull();
+  });
+});
+
+describe('the lines that the conversation logs of the transcription being kept warm', () => {
+  it('are a request that failed, with its message, and a service that has no warm periods', () => {
+    expect(findKeepWarmLine('keep_warm_failed', { message: 'HTTP 500' })).toEqual({
+      kind: 'failed',
+      message: 'HTTP 500',
+    });
+    expect(findKeepWarmLine('keep_warm_unavailable')).toEqual({ kind: 'unavailable' });
+  });
+
+  it('have no message when a failure logs none, or logs something else than text', () => {
+    expect(findKeepWarmLine('keep_warm_failed')).toEqual({ kind: 'failed', message: null });
+    expect(findKeepWarmLine('keep_warm_failed', { message: 500 })).toEqual({
+      kind: 'failed',
+      message: null,
+    });
+  });
+
+  it("are not the brain's and the voices' lines, which are other events, nor any other line", () => {
+    expect(findKeepWarmLine('brain_keep_warm_failed', { message: 'Connection closed' })).toBeNull();
+    expect(
+      findKeepWarmLine('voice_keep_warm_failed', { voice: 'phonon', message: 'HTTP 503' }),
+    ).toBeNull();
+    expect(findKeepWarmLine('keep_warm')).toBeNull();
+    expect(findKeepWarmLine('keep_warm_failed_again')).toBeNull();
+    expect(findKeepWarmLine('phase', { phase: 'listening' })).toBeNull();
+  });
+});
+
+describe('whether a warm period opened in a turn', () => {
+  it('is told opened when its request was answered and the conversation logged nothing', () => {
+    expect(describeKeepWarm({ requests: 1, answers: 1, lines: [] })).toBe('warm period opened');
+  });
+
+  it('is told not opened, with the message of the failure, when the request failed', () => {
+    const message = 'the transcription service at http://127.0.0.1:1 did not answer: timed out';
+
+    expect(
+      describeKeepWarm({ requests: 1, answers: 1, lines: [{ kind: 'failed', message }] }),
+    ).toBe(`warm period not opened, keep_warm_failed: ${message}`);
+  });
+
+  it('is told not opened, whatever the failure said, when it said nothing', () => {
+    expect(
+      describeKeepWarm({ requests: 1, answers: 1, lines: [{ kind: 'failed', message: null }] }),
+    ).toBe('warm period not opened, keep_warm_failed: no message');
+  });
+
+  it('is told not opened when the service has no warm periods', () => {
+    expect(describeKeepWarm({ requests: 1, answers: 1, lines: [{ kind: 'unavailable' }] })).toBe(
+      'warm period not opened, keep_warm_unavailable: the service has no warm periods',
+    );
+  });
+
+  it('gives each line, in order, when the turn has several', () => {
+    expect(
+      describeKeepWarm({
+        requests: 2,
+        answers: 2,
+        lines: [{ kind: 'failed', message: 'HTTP 500' }, { kind: 'unavailable' }],
+      }),
+    ).toBe(
+      'warm period not opened, keep_warm_failed: HTTP 500; ' +
+        'keep_warm_unavailable: the service has no warm periods',
+    );
+  });
+
+  it('is told unknown, not opened, while the request has no answer, as it logs nothing yet', () => {
+    expect(describeKeepWarm({ requests: 1, answers: 0, lines: [] })).toBe(
+      'warm period unknown, its request had no answer yet',
+    );
+  });
+
+  it('is told unknown, not opened, when no request was seen, or the turn is not there', () => {
+    expect(describeKeepWarm({ requests: 0, answers: 0, lines: [] })).toBe(
+      'warm period unknown, no request for it was seen',
+    );
+    expect(describeKeepWarm(undefined)).toBe('warm period unknown, no request for it was seen');
+  });
+});
+
+/**
+ * Sends a request through the observer, which the service answers when the answer is there, and
+ * has the conversation take the answer as it does (see #keepTranscriptionWarm): it logs a failure,
+ * and a service that has no warm periods, and nothing when a warm period opens.
+ */
+async function askForAWarmPeriod(
+  observer: KeepWarmObserver,
+  answer: WarmPeriod | Promise<WarmPeriod>,
+): Promise<void> {
+  const warmPeriod = await observer.observe(() => Promise.resolve(answer))();
+  if (!warmPeriod.ok) {
+    observer.logger.warn('keep_warm_failed', { message: warmPeriod.error });
+  } else if (!warmPeriod.opened) {
+    observer.logger.info('keep_warm_unavailable');
+  }
+}
+
+describe('the observer of the requests for a warm period', () => {
+  const OPENED: WarmPeriod = { ok: true, opened: true };
+
+  it('gives each request and each line to the turn whose question began last', async () => {
+    const observer = makeKeepWarmObserver();
+
+    observer.beginTurn();
+    await askForAWarmPeriod(observer, OPENED);
+    observer.beginTurn();
+    await askForAWarmPeriod(observer, { ok: false, error: 'HTTP 500' });
+    observer.beginTurn();
+    await askForAWarmPeriod(observer, { ok: true, opened: false });
+
+    expect(observer.describeTurn(0)).toBe('warm period opened');
+    expect(observer.describeTurn(1)).toBe('warm period not opened, keep_warm_failed: HTTP 500');
+    expect(observer.describeTurn(2)).toBe(
+      'warm period not opened, keep_warm_unavailable: the service has no warm periods',
+    );
+  });
+
+  it('tells a request that is answered late unknown until then, and gives its line to its turn', async () => {
+    const observer = makeKeepWarmObserver();
+    const answer = Promise.withResolvers<WarmPeriod>();
+    observer.beginTurn();
+    const asking = askForAWarmPeriod(observer, answer.promise);
+
+    // The turn may be over by now: its question was transcribed, and the request has no answer.
+    expect(observer.describeTurn(0)).toBe('warm period unknown, its request had no answer yet');
+    answer.resolve({ ok: false, error: 'the service did not answer' });
+    await asking;
+
+    expect(observer.describeTurn(0)).toBe(
+      'warm period not opened, keep_warm_failed: the service did not answer',
+    );
+  });
+
+  it('credits an answer to the turn that sent the request, though the next question has begun', async () => {
+    const observer = makeKeepWarmObserver();
+    const answer = Promise.withResolvers<WarmPeriod>();
+    observer.beginTurn();
+    const asking = observer.observe(() => answer.promise)();
+    observer.beginTurn();
+
+    answer.resolve(OPENED);
+    await asking;
+
+    expect(observer.describeTurn(0)).toBe('warm period opened');
+    expect(observer.describeTurn(1)).toBe('warm period unknown, no request for it was seen');
+  });
+
+  it('keeps a line whatever its level, as the event is its name', () => {
+    const observer = makeKeepWarmObserver();
+    observer.beginTurn();
+
+    observer.logger.error('keep_warm_failed', { message: 'HTTP 500' });
+    observer.logger.info('keep_warm_failed', { message: 'HTTP 503' });
+
+    expect(observer.describeTurn(0)).toContain(
+      'keep_warm_failed: HTTP 500; keep_warm_failed: HTTP 503',
+    );
+  });
+
+  it('drops the lines of the brain and of the voices, any other line, and the lines before a question', async () => {
+    const observer = makeKeepWarmObserver();
+    await askForAWarmPeriod(observer, { ok: false, error: 'before any question' });
+    observer.beginTurn();
+
+    observer.logger.warn('brain_keep_warm_failed', { message: 'Connection closed' });
+    observer.logger.warn('voice_keep_warm_failed', { voice: 'phonon', message: 'HTTP 503' });
+    observer.logger.info('phase', { phase: 'listening' });
+    observer.logger.error('turn_failed', { message: 'the brain failed' });
+    await askForAWarmPeriod(observer, OPENED);
+
+    expect(observer.describeTurn(0)).toBe('warm period opened');
+  });
+
+  it('tells a request that has no answer, and a turn that sent none, as unknown', () => {
+    const observer = makeKeepWarmObserver();
+    observer.beginTurn();
+    void observer.observe(() => new Promise<WarmPeriod>(() => undefined))();
+    observer.beginTurn();
+
+    expect(observer.describeTurn(0)).toBe('warm period unknown, its request had no answer yet');
+    expect(observer.describeTurn(1)).toBe('warm period unknown, no request for it was seen');
+    expect(observer.describeTurn(2)).toBe('warm period unknown, no request for it was seen');
+  });
+
+  it('hands the answer of the request back as it is, and its failure too', async () => {
+    const observer = makeKeepWarmObserver();
+    const answer: WarmPeriod = { ok: false, error: 'HTTP 500' };
+    const failure = new Error('the service is gone');
+    observer.beginTurn();
+
+    await expect(observer.observe(() => Promise.resolve(answer))()).resolves.toBe(answer);
+    await expect(observer.observe(() => Promise.reject(failure))()).rejects.toBe(failure);
   });
 });
 
