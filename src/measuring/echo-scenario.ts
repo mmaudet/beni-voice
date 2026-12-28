@@ -1,0 +1,91 @@
+import { MicrophoneDownsampler } from '../audio/downsample.ts';
+import { type AudioFrame, FRAME_MS, FRAME_SAMPLES } from '../audio/frames.ts';
+import { INTERCOM_FRAME_MS, INTERCOM_FRAME_SAMPLES } from '../audio/intercom-frames.ts';
+
+// What the tests of the echo of Beni's own voice share: a try as it goes when Beni sends an answer
+// to the robot, and the robot's microphone hears it back. The scenarios are built from the delay that
+// they give the echo, 360 ms, and the scale, 0.5, and from nothing that the code under test works
+// out: the answer is noise, and each sample of the echo is half a sample of it.
+
+/** The delay that the scenarios give the echo, from where the sent stream starts: 18 frames of 20 ms. */
+export const ECHO_DELAY_MS = 360;
+export const ECHO_SCALE = 0.5;
+
+/** Noise that no delay but its own matches: the same for the same seed, whatever the platform. */
+export function makeNoise(length: number, seed: number): Int16Array {
+  const noise = new Int16Array(length);
+  let state = seed;
+  for (let index = 0; index < length; index += 1) {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    noise[index] = ((state >>> 16) % 4001) - 2000;
+  }
+  return noise;
+}
+
+export function toBytes(samples: Int16Array): Uint8Array {
+  return new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+}
+
+/** A try's audio: the frames that went to the robot, and the frames that the microphone heard. */
+export interface Scenario {
+  /** Each frame that was sent, in order, with how many frames the microphone had heard as it went. */
+  readonly sent: readonly { readonly frame: Uint8Array; readonly heard: number }[];
+  /** The microphone's frames, from the try's first. */
+  readonly microphone: readonly AudioFrame[];
+  /** The number of the try's frame at which the first sent frame went. */
+  readonly answerStart: number;
+}
+
+export interface ScenarioOptions {
+  /** When the first sent frame goes, in ms from the try's start. */
+  readonly firstSentMs: number;
+  /** How many frames of 20 ms are sent. */
+  readonly frames: number;
+  /** Whether the microphone hears the sent audio back, at `ECHO_DELAY_MS` and `ECHO_SCALE`. */
+  readonly echo: boolean;
+}
+
+/**
+ * A try in which `frames` frames are sent from `firstSentMs`, at the speaker's schedule: five at
+ * once, then one every 20 ms, so that each plays 80 ms after it goes. The robot plays them as one
+ * stream, which starts 80 ms before the first frame of the schedule goes, and the microphone hears
+ * the stream `ECHO_DELAY_MS` later, at `ECHO_SCALE` of its level when `echo` is true, with the
+ * noise of a room of its own beside it, 18 of rms.
+ */
+export function makeScenario({ firstSentMs, frames, echo }: ScenarioOptions): Scenario {
+  const sentSamples = makeNoise(frames * INTERCOM_FRAME_SAMPLES, 7);
+  const sent = Array.from({ length: frames }, (_, index) => {
+    const goesAtMs = firstSentMs + Math.max(0, (index - 4) * INTERCOM_FRAME_MS);
+    return {
+      frame: toBytes(
+        sentSamples.slice(index * INTERCOM_FRAME_SAMPLES, (index + 1) * INTERCOM_FRAME_SAMPLES),
+      ),
+      heard: Math.floor(goesAtMs / FRAME_MS),
+    };
+  });
+  const downsampler = new MicrophoneDownsampler();
+  const heardSent = [
+    ...sent.flatMap(({ frame }) => downsampler.push(frame)),
+    ...downsampler.flush(),
+  ];
+  const streamAt = ((firstSentMs - 4 * INTERCOM_FRAME_MS) * 16 + ECHO_DELAY_MS * 16) | 0;
+  const length =
+    Math.ceil((firstSentMs + frames * INTERCOM_FRAME_MS + 3000) / FRAME_MS) * FRAME_SAMPLES;
+  const room = makeNoise(length, 99);
+  const samples = new Int16Array(length);
+  for (let index = 0; index < length; index += 1) {
+    samples[index] = (room[index] ?? 0) >> 6;
+  }
+  if (echo) {
+    for (const [frameIndex, frame] of heardSent.entries()) {
+      for (const [offset, sample] of frame.entries()) {
+        const at = streamAt + frameIndex * FRAME_SAMPLES + offset;
+        samples[at] = (samples[at] ?? 0) + Math.round(ECHO_SCALE * sample);
+      }
+    }
+  }
+  const microphone = Array.from({ length: length / FRAME_SAMPLES }, (_, index) =>
+    samples.slice(index * FRAME_SAMPLES, (index + 1) * FRAME_SAMPLES),
+  );
+  return { sent, microphone, answerStart: sent[0]?.heard ?? 0 };
+}
