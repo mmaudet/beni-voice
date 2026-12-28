@@ -17,6 +17,7 @@ import { renderPhrase } from '../conversation/speech.ts';
 import { type Cockpit, startCockpit, talkOnTheIntercom } from './cockpit.ts';
 import {
   MeasureProcess,
+  type MedianAndMaximum,
   type OwnVoiceLine,
   parseCueSummaryLine,
   parseCueTryLine,
@@ -27,7 +28,6 @@ import {
   parseSummaryLine,
   parseTryLine,
   type RangeFigures,
-  type RangeFigureSummary,
 } from './measure-command.ts';
 import {
   type RecordedRequest,
@@ -632,7 +632,7 @@ describe("the measuring command, through nebi-cockpit's simulator", () => {
           expectTheFiguresToBeInTheirRanges(figure, `its output:\n${measure.stdout}`);
         }
         const heardFigures = figures.flatMap((figure) => (figure === null ? [] : [figure]));
-        const summarize = (values: readonly number[]): RangeFigureSummary =>
+        const summarize = (values: readonly number[]): MedianAndMaximum =>
           values.length === 0
             ? { median: null, maximum: null }
             : { median: middleOf(values), maximum: Math.max(...values) };

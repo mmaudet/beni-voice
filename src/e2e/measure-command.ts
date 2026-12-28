@@ -222,8 +222,11 @@ export interface RangeTryLine extends TriesLabel {
   readonly figures: RangeFigures | null;
 }
 
-/** The median and the maximum of one figure over the tries that gave it, null for none. */
-export interface RangeFigureSummary {
+/**
+ * The median and the maximum of one figure over the tries that gave it, null for none, as the
+ * lines that sum the tries up of the range and of the wake word over Beni's own voice give them.
+ */
+export interface MedianAndMaximum {
   readonly median: number | null;
   readonly maximum: number | null;
 }
@@ -232,12 +235,12 @@ export interface RangeFigureSummary {
 export interface RangeSummaryLine extends TriesLabel {
   readonly wakeUps: number;
   readonly tries: number;
-  readonly noise: RangeFigureSummary;
-  readonly rms: RangeFigureSummary;
-  readonly peak: RangeFigureSummary;
-  readonly voice: RangeFigureSummary;
-  readonly wake: RangeFigureSummary;
-  readonly gap: RangeFigureSummary;
+  readonly noise: MedianAndMaximum;
+  readonly rms: MedianAndMaximum;
+  readonly peak: MedianAndMaximum;
+  readonly voice: MedianAndMaximum;
+  readonly wake: MedianAndMaximum;
+  readonly gap: MedianAndMaximum;
 }
 
 /** A figure as the lines write it: a number, or `-inf` for a level with no sound in it. */
@@ -295,7 +298,7 @@ export function parseRangeSummaryLine(line: string): RangeSummaryLine | null {
   if (groups === undefined) {
     return null;
   }
-  const read = (name: string): RangeFigureSummary => {
+  const read = (name: string): MedianAndMaximum => {
     const median = groups[`${name}Median`];
     const maximum = groups[`${name}Maximum`];
     return {
@@ -368,11 +371,11 @@ export interface OwnVoiceSummaryLine extends OwnVoiceLineBase {
   readonly kind: 'summary';
   readonly echoes: number;
   readonly tries: number;
-  readonly delay: RangeFigureSummary;
-  readonly scale: RangeFigureSummary;
-  readonly left: RangeFigureSummary;
-  readonly silence: RangeFigureSummary;
-  readonly wake: RangeFigureSummary;
+  readonly delay: MedianAndMaximum;
+  readonly scale: MedianAndMaximum;
+  readonly left: MedianAndMaximum;
+  readonly silence: MedianAndMaximum;
+  readonly wake: MedianAndMaximum;
 }
 
 /** The line that sums up Beni's own voice over all the answers of the run. */
@@ -536,7 +539,7 @@ function parseOwnVoiceSummary(line: string): OwnVoiceSummaryLine | null {
   if (groups === undefined) {
     return null;
   }
-  const read = (name: string): RangeFigureSummary => ({
+  const read = (name: string): MedianAndMaximum => ({
     median: readFigure(groups[`${name}Median`]),
     maximum: readFigure(groups[`${name}Maximum`]),
   });
