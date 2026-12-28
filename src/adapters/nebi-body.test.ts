@@ -201,16 +201,17 @@ function findLedRequests(cockpit: FakeHttpServer): RecordedRequest[] {
   return cockpit.requests.filter(({ route }) => route.startsWith('POST /api/eyes/'));
 }
 
-/** Whether the cockpit has been sent this very request, a route and a body. */
-function hasRequest(cockpit: FakeHttpServer, wanted: RecordedRequest): boolean {
-  return cockpit.requests.some(
-    ({ route, body }) =>
-      route === wanted.route && JSON.stringify(body) === JSON.stringify(wanted.body),
-  );
-}
-
 function countStatusReads(cockpit: FakeHttpServer): number {
   return cockpit.requests.filter(({ route }) => route === 'GET /api/status').length;
+}
+
+/**
+ * How many lines of this event the logs hold. The body logs a change once the cockpit's answer is
+ * back, after the cockpit recorded the request, so a test that reads a line waits for the line
+ * itself, not for the request.
+ */
+function countLogged(logs: readonly LogRecord[], event: string): number {
+  return logs.filter((record) => record.event === event).length;
 }
 
 /**
@@ -390,7 +391,9 @@ describe('the robot body, through nebi-cockpit', () => {
 
     cockpit.changeAnswer(cockpitWith(READY));
 
-    expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(true);
+    expect(await waitUntil(() => countLogged(logs, 'leds_restored') > 0, RESUME_SHOWN_MS)).toBe(
+      true,
+    );
     const made = findLedRequests(cockpit);
     expect(made).toEqual([
       { route: 'POST /api/eyes/color', body: { r: 0, g: 0, b: 0, w: 0, hold_sec: null } },
@@ -721,7 +724,7 @@ describe("Beni's eyes, seated and standing", () => {
 
       cockpit.changeAnswer(cockpitWith(inPosture(after)));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(
+      expect(await waitUntil(() => countLogged(logs, 'leds_restored') > 0, RESUME_SHOWN_MS)).toBe(
         true,
       );
       expect(findLedRequests(cockpit)).toEqual([after === 'FOLDED' ? request : RELEASE_REQUEST]);
@@ -819,7 +822,9 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
 
       cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture(posture) }));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+      expect(await waitUntil(() => countLogged(logs, 'leds_handed_back') > 0, STOP_SHOWN_MS)).toBe(
+        true,
+      );
       await sleep(NOTHING_HAPPENS_MS);
 
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
@@ -867,7 +872,7 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
 
       cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, RESUME_SHOWN_MS)).toBe(
+      expect(await waitUntil(() => countLogged(logs, 'leds_restored') > 0, RESUME_SHOWN_MS)).toBe(
         true,
       );
       await sleep(NOTHING_HAPPENS_MS);
@@ -1023,7 +1028,9 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
         true,
       );
       cockpit.changeAnswer(cockpitWith({ ...FAULT, ...inPosture('FOLDED') }));
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 3, STOP_SHOWN_MS)).toBe(true);
+      expect(await waitUntil(() => countLogged(logs, 'leds_handed_back') > 1, STOP_SHOWN_MS)).toBe(
+        true,
+      );
       await sleep(NOTHING_HAPPENS_MS);
 
       expect(findLedRequests(cockpit)).toEqual([
@@ -1077,12 +1084,9 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
       cockpit.changeAnswer(cockpitRefusingTheHandBack({ ...PAUSED, ...inPosture('FOLDED') }));
       expect(await waitUntil(() => findLedRequests(cockpit).length > 3, STOP_SHOWN_MS)).toBe(true);
       cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('FOLDED') }));
-      expect(
-        await waitUntil(
-          () => logs.some(({ event }) => event === 'leds_handed_back'),
-          STOP_SHOWN_MS,
-        ),
-      ).toBe(true);
+      expect(await waitUntil(() => countLogged(logs, 'leds_handed_back') > 0, STOP_SHOWN_MS)).toBe(
+        true,
+      );
       await sleep(NOTHING_HAPPENS_MS);
 
       // The color, then one hand-back for each time that it went wrong, and the one that went well.
@@ -1125,7 +1129,9 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
       expect(await AMBER_CHANGE.run(body)).toEqual({ ok: true });
       cockpit.changeAnswer(cockpitRefusingTheHandBack(inPosture('FOLDED')));
 
-      expect(await waitUntil(() => hasRequest(cockpit, AMBER_REQUEST), RESUME_SHOWN_MS)).toBe(true);
+      expect(await waitUntil(() => countLogged(logs, 'leds_restored') > 0, RESUME_SHOWN_MS)).toBe(
+        true,
+      );
       await sleep(NOTHING_HAPPENS_MS);
 
       // The robot runs, so nothing hands the eyes back any more: the amber is the last request.
@@ -1165,7 +1171,9 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
 
       cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('BALANCING') }));
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, STOP_SHOWN_MS)).toBe(true);
+      expect(await waitUntil(() => countLogged(logs, 'leds_handed_back') > 0, STOP_SHOWN_MS)).toBe(
+        true,
+      );
       await sleep(NOTHING_HAPPENS_MS);
 
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, RELEASE_REQUEST]);
@@ -1192,7 +1200,7 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
       cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('BALANCING') }));
 
       expect(
-        await waitUntil(() => findLedRequests(cockpit).length > 2, STOP_SHOWN_BY_DEFAULT_MS),
+        await waitUntil(() => countLogged(logs, 'leds_handed_back') > 0, STOP_SHOWN_BY_DEFAULT_MS),
       ).toBe(true);
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, RELEASE_REQUEST]);
       // What the stop hands back is the color that is on the eyes, not the change that failed.
@@ -1255,7 +1263,7 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
 
       cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, RESUME_SHOWN_MS)).toBe(
+      expect(await waitUntil(() => countLogged(logs, 'leds_restored') > 0, RESUME_SHOWN_MS)).toBe(
         true,
       );
       await sleep(NOTHING_HAPPENS_MS);
