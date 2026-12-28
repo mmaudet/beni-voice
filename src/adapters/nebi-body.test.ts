@@ -390,7 +390,10 @@ describe('the robot body, through nebi-cockpit', () => {
 
     cockpit.changeAnswer(cockpitWith(READY));
 
-    expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(true);
+    // The body logs the change once the cockpit's answer is back, after it recorded the request.
+    expect(
+      await waitUntil(() => logs.some(({ event }) => event === 'leds_restored'), RESUME_SHOWN_MS),
+    ).toBe(true);
     const made = findLedRequests(cockpit);
     expect(made).toEqual([
       { route: 'POST /api/eyes/color', body: { r: 0, g: 0, b: 0, w: 0, hold_sec: null } },
@@ -721,9 +724,10 @@ describe("Beni's eyes, seated and standing", () => {
 
       cockpit.changeAnswer(cockpitWith(inPosture(after)));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 0, RESUME_SHOWN_MS)).toBe(
-        true,
-      );
+      // The body logs the change once the cockpit's answer is back, after it recorded the request.
+      expect(
+        await waitUntil(() => logs.some(({ event }) => event === 'leds_restored'), RESUME_SHOWN_MS),
+      ).toBe(true);
       expect(findLedRequests(cockpit)).toEqual([after === 'FOLDED' ? request : RELEASE_REQUEST]);
       expect(logs).toContainEqual({
         level: 'info',
