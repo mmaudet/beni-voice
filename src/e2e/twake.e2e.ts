@@ -25,7 +25,7 @@ import {
 // mcp-twake-ai starts on its own sessions with Twake, and the real language model's API. As in
 // beni-voice, the model is offered the tools of every service. The tests only read the
 // presenter's data. Their assertions are booleans, or name problems without quoting, so that no
-// failure prints what the services hold.
+// failure prints what the services hold, but the ids of the chat rooms that went read.
 
 const TODAY_QUESTION = "Qu'est-ce que j'ai à l'agenda aujourd'hui ?";
 
@@ -172,10 +172,10 @@ describe('the live MCP servers of the Twake services', () => {
       fetchToolContent(SOURCES.chat, 'get_messages', { room }),
       fetchToolContent(SOURCES.chat, 'get_room_info', { room }),
     ]);
-    const unreadAfter = new Set(await fetchUnreadRoomIds());
+    const unreadAfter = await fetchUnreadRoomIds();
 
     expect(reads.every((content) => !isReportedError(content))).toBe(true);
-    expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
+    expectTheRoomsToStayUnread(unreadBefore, unreadAfter);
   });
 });
 
@@ -262,11 +262,10 @@ describe('Beni with the Twake services and the real language model', () => {
     ]);
 
     const answer = await brain.answer('Qui m’a mentionné dans le chat ?', []);
-    const [mentionsAfter, unreadAfterIds] = await Promise.all([
+    const [mentionsAfter, unreadAfter] = await Promise.all([
       fetchMentions(month),
       fetchUnreadRoomIds(),
     ]);
-    const unreadAfter = new Set(unreadAfterIds);
 
     expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
     expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
@@ -280,7 +279,7 @@ describe('Beni with the Twake services and the real language model', () => {
     const hasSaidARoom = hasSaidWord(said, roomWords);
     expect(hasSaidASender, `Beni names none of the senders of ${listed}`).toBe(true);
     expect(hasSaidARoom, `Beni names none of the rooms of ${listed}`).toBe(true);
-    expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
+    expectTheRoomsToStayUnread(unreadBefore, unreadAfter);
   });
 
   it('says who wrote the unread chat messages or where, and leaves the rooms unread', async () => {
@@ -291,7 +290,7 @@ describe('Beni with the Twake services and the real language model', () => {
     }
 
     const answer = await brain.answer("Est-ce que j'ai des messages non lus dans le chat ?", []);
-    const unreadAfter = new Set(await fetchUnreadRoomIds());
+    const unreadAfter = await fetchUnreadRoomIds();
 
     expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
     expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
@@ -303,7 +302,7 @@ describe('Beni with the Twake services and the real language model', () => {
     expect(
       unread.some(({ senderWords, roomWords }) => isSaid(senderWords) || isSaid(roomWords)),
     ).toBe(true);
-    expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
+    expectTheRoomsToStayUnread(unreadBefore, unreadAfter);
   });
 
   it.each([
@@ -338,6 +337,27 @@ function isAllowedTool(offeredName: string): boolean {
   return TWAKE_SOURCES.some((source) =>
     source.tools.some((name) => offeredName === computeOfferedName(source.serverName, name)),
   );
+}
+
+/**
+ * Whether the chat rooms that were unread before a test are unread after it. Twake Chat's server
+ * sends no read receipt, so reading leaves a room unread, but the tests read the presenter's own
+ * account, and the presenter reading the chat during a run fails this check as well, which the
+ * tests cannot tell from a read of Beni's: the failure says that a rerun comes first. It gives the
+ * ids of the rooms that went read, never their names, as the logs of a run are quoted in public.
+ */
+function expectTheRoomsToStayUnread(
+  unreadBefore: readonly string[],
+  unreadAfter: readonly string[],
+): void {
+  const stillUnread = new Set(unreadAfter);
+  const wentRead = unreadBefore.filter((id) => !stillUnread.has(id));
+  expect(
+    wentRead.length === 0,
+    `${String(wentRead.length)} of the ${String(unreadBefore.length)} chat rooms that were unread ` +
+      `went read during the test, by id: ${wentRead.join(', ')}. Reading the chat during a run ` +
+      'gives the same failure, so run the test again first.',
+  ).toBe(true);
 }
 
 async function fetchInboxId(): Promise<string> {
