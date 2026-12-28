@@ -35,7 +35,6 @@ import { Conversation, type ConversationSettings } from '../conversation/convers
 import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type {
   Brain,
-  LogFields,
   Logger,
   Phase,
   Recorder,
@@ -50,6 +49,7 @@ import type {
 import { SOURCE_NAMES, type SourceName } from '../conversation/sources.ts';
 import { gatherSpeech } from '../conversation/speech.ts';
 import { computeTextLength, SPOKEN_LIMITS } from '../conversation/spoken-answer.ts';
+import { describeError } from '../errors.ts';
 import { isRecord } from '../json.ts';
 
 // What the end-to-end tests share.
@@ -954,137 +954,101 @@ export function computeMedian(numbers: readonly number[]): number | null {
   return (lower + upper) / 2;
 }
 
-/**
- * What the conversation logs of the transcription's request for a warm period, when it does log:
- * the request failed, with the message that the client gives, or the service has no warm periods.
- */
-export type KeepWarmLine =
-  { readonly kind: 'failed'; readonly message: string | null } | { readonly kind: 'unavailable' };
+/** What became of a request for a warm period, as far as the test has seen. */
+type KeepWarmOutcome =
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'opened' }
+  | { readonly kind: 'not-opened'; readonly why: string };
 
-/**
- * The line that a log call is, if it is the transcription's: keep_warm_failed, which carries its
- * message, and keep_warm_unavailable. The event is matched whole, so the lines of the brain and of
- * the voices, brain_keep_warm_failed and voice_keep_warm_failed, are not taken for it, nor is any
- * other line: null.
- */
-export function findKeepWarmLine(event: string, fields: LogFields = {}): KeepWarmLine | null {
-  switch (event) {
-    case 'keep_warm_failed':
-      return {
-        kind: 'failed',
-        message: typeof fields.message === 'string' ? fields.message : null,
-      };
-    case 'keep_warm_unavailable':
-      return { kind: 'unavailable' };
-    default:
-      return null;
-  }
+/** A request that the conversation sent, whose outcome changes when it is answered. */
+interface SentKeepWarmRequest {
+  outcome: KeepWarmOutcome;
 }
 
-/** What a turn has seen of the requests for a warm period that its question sent. */
+/** What the answer to a request for a warm period came to. */
+function computeKeepWarmOutcome(warmPeriod: WarmPeriod): KeepWarmOutcome {
+  if (!warmPeriod.ok) {
+    return { kind: 'not-opened', why: warmPeriod.error };
+  }
+  return warmPeriod.opened
+    ? { kind: 'opened' }
+    : { kind: 'not-opened', why: 'the service has no warm periods' };
+}
+
+/**
+ * Whether the warm period opened, and if not why. It opened when a request opened it, whatever
+ * the others came to. It is unknown while a request has no answer, and when no request was seen.
+ */
+function describeWarmPeriodOf(requests: readonly SentKeepWarmRequest[]): string {
+  const outcomes = requests.map(({ outcome }) => outcome);
+  if (outcomes.some(({ kind }) => kind === 'opened')) {
+    return 'warm period opened';
+  }
+  if (outcomes.length === 0) {
+    return 'warm period unknown: no request seen';
+  }
+  if (outcomes.some(({ kind }) => kind === 'pending')) {
+    return 'warm period unknown: no answer yet';
+  }
+  const reasons = outcomes.flatMap((outcome) =>
+    outcome.kind === 'not-opened' ? [outcome.why] : [],
+  );
+  return `warm period not opened: ${reasons.join('; ')}`;
+}
+
+/** What the keep-warm test sees of the warm period of one turn. */
 export interface KeepWarmTurn {
-  /** How many requests the conversation sent in the turn, and how many of them are answered. */
-  readonly requests: number;
-  readonly answers: number;
-  /** The lines that it logged of them, in order. */
-  readonly lines: readonly KeepWarmLine[];
-}
-
-/**
- * Whether the warm period opened in a turn, and if not why, in a few words that carry the message
- * of a failure and nothing of what was said. The conversation logs a request that failed and a
- * service that has no warm periods, and nothing when a warm period opens (#keepTranscriptionWarm),
- * so a request that was answered and logged nothing opened one. A request that has no answer yet
- * has logged nothing either, and one that never answers never will: a turn whose request has no
- * answer, or that sent none, is told as unknown, neither opened nor not opened.
- */
-export function describeKeepWarm(turn: KeepWarmTurn | undefined): string {
-  const lines = turn?.lines ?? [];
-  if (lines.length > 0) {
-    return `warm period not opened, ${lines.map(describeKeepWarmLine).join('; ')}`;
-  }
-  if (turn === undefined || turn.requests === 0) {
-    return 'warm period unknown, no request for it was seen';
-  }
-  return turn.answers < turn.requests
-    ? 'warm period unknown, its request had no answer yet'
-    : 'warm period opened';
-}
-
-function describeKeepWarmLine(line: KeepWarmLine): string {
-  return line.kind === 'unavailable'
-    ? 'keep_warm_unavailable: the service has no warm periods'
-    : `keep_warm_failed: ${line.message ?? 'no message'}`;
-}
-
-/**
- * Sees the transcription's requests for a warm period, turn by turn, for a test that tells whether
- * each question had one open. It needs the requests as well as the logs: the conversation logs
- * nothing when a warm period opens, so a request that was answered with no line is the only sign
- * of one, and a request that was not answered, or never sent, must not read as one.
- */
-export interface KeepWarmObserver {
-  /** For the conversation: it keeps the transcription's keep-warm lines, and no other. */
-  readonly logger: Logger;
   /**
-   * The request, counted as sent when it is called and as answered when it settles, its answer or
-   * its failure handed back as they are.
+   * Whether the warm period opened in the turn and, if not, why, in a few words that carry the
+   * error of the request and nothing of what was said. It tells what has come when it is asked.
+   */
+  describeWarmPeriod(): string;
+}
+
+export interface KeepWarmObserver {
+  /**
+   * Wraps the request. It belongs to the turn that began last when it is called, which keeps its
+   * answer or its failure; both go on to the caller as they are.
    */
   observe(request: () => Promise<WarmPeriod>): () => Promise<WarmPeriod>;
-  /**
-   * A question begins: the requests and lines that come next are its, until the next question
-   * begins. Call it before the question does, as the conversation sends its request as it begins.
-   */
-  beginTurn(): void;
-  /** Whether the warm period opened in the turn of that rank, the first question's being 0. */
-  describeTurn(index: number): string;
+  /** A question begins, and the requests sent from now on belong to its turn: this is its handle. */
+  beginTurn(): KeepWarmTurn;
 }
 
 /**
- * How the lines and the requests are given to their turns. The conversation sends the request as a
- * question begins and does not wait for it, so what it logs of it may come after the turn's
- * transcription, and after the turn is over: the end of a turn does not close its lines. A turn
- * begins with its question and lasts until the next one begins. A line goes to the turn that began
- * last when the line is logged, so a line that comes late is still its turn's. It is the turn that
- * sent the request as long as the request ends before the next question begins, as it does for
- * questions more than 2 s apart, the time limit that the client gives it (KEEP_WARM_TIMEOUT_MS). A
- * log line does not say which request it is of, so each request is counted for the turn that began
- * last when it is sent, and its answer for the same turn, whenever it comes. A turn tells what it
- * has seen when it is asked, not when it ends, so that it holds what came late. A line logged
- * before the first question begins is no turn's.
+ * Sees the request for a warm period that the conversation sends the transcription service as each
+ * question begins, for a test that tells whether each question had one open. It reads each turn's
+ * warm period from what the request returns or throws, and not from the lines that the
+ * conversation logs: it logs nothing when a warm period opens (see #keepTranscriptionWarm), so a
+ * line that is missing or renamed would read as a warm period that opened.
+ *
+ * The conversation does not wait for the request, so its answer may come after the turn's
+ * transcription, and after the turn is over: a turn tells what it has when it is asked. A request
+ * belongs to the turn that began last when it is sent, and its answer to that turn, whenever it
+ * comes, so call beginTurn before the question begins, as the request is sent as it begins. A
+ * request sent before the first turn began belongs to no turn.
  */
 export function makeKeepWarmObserver(): KeepWarmObserver {
-  interface ObservedTurn {
-    requests: number;
-    answers: number;
-    readonly lines: KeepWarmLine[];
-  }
-  const turns: ObservedTurn[] = [];
-  const keepTheLine = (event: string, fields?: LogFields): void => {
-    const line = findKeepWarmLine(event, fields);
-    if (line !== null) {
-      turns.at(-1)?.lines.push(line);
-    }
-  };
+  let requestsOfTheTurn: SentKeepWarmRequest[] | null = null;
   return {
-    logger: { info: keepTheLine, warn: keepTheLine, error: keepTheLine },
     observe: (request) => async (): Promise<WarmPeriod> => {
-      const turn = turns.at(-1);
-      if (turn !== undefined) {
-        turn.requests += 1;
-      }
+      const sent: SentKeepWarmRequest = { outcome: { kind: 'pending' } };
+      requestsOfTheTurn?.push(sent);
       try {
-        return await request();
-      } finally {
-        if (turn !== undefined) {
-          turn.answers += 1;
-        }
+        const warmPeriod = await request();
+        sent.outcome = computeKeepWarmOutcome(warmPeriod);
+        return warmPeriod;
+      } catch (error: unknown) {
+        // Described as the conversation describes it (see #keepTranscriptionWarmAndForget).
+        sent.outcome = { kind: 'not-opened', why: describeError(error) };
+        throw error;
       }
     },
     beginTurn: () => {
-      turns.push({ requests: 0, answers: 0, lines: [] });
+      const requests: SentKeepWarmRequest[] = [];
+      requestsOfTheTurn = requests;
+      return { describeWarmPeriod: () => describeWarmPeriodOf(requests) };
     },
-    describeTurn: (index) => describeKeepWarm(turns[index]),
   };
 }
 
