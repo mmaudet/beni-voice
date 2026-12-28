@@ -18,8 +18,13 @@ export const DELAY: FigureKind = { name: 'delay', unit: 'ms', decimals: 0 };
 export const SCALE: FigureKind = { name: 'scale', unit: '', decimals: 2 };
 /** The level of what the microphone holds in a second of the answer, in dBFS: the echo is in it. */
 export const HEARD: FigureKind = { name: 'heard', unit: 'dBFS', decimals: 1 };
-/** The level of what the microphone holds once the echo is taken out, in dBFS. */
+/** The level of what the microphone holds once the delayed, scaled audio that was sent is taken out, in dBFS. */
 export const LEFT: FigureKind = { name: 'left', unit: 'dBFS', decimals: 1 };
+/**
+ * The level of what the microphone holds once the output of a short filter on the audio that was
+ * sent, around the echo's delay, is taken out, in dBFS.
+ */
+export const FILTERED: FigureKind = { name: 'filtered', unit: 'dBFS', decimals: 1 };
 /** The level of the microphone in the silence before the answer, in dBFS. */
 export const SILENCE: FigureKind = { name: 'silence', unit: 'dBFS', decimals: 1 };
 /**
@@ -34,27 +39,30 @@ export interface SecondLevels {
   readonly heardDbfs: number;
   /** What is left of it once the delayed, scaled audio that was sent is taken out. */
   readonly leftDbfs: number;
+  /** What is left of it once the short filter's output on the audio that was sent is taken out. */
+  readonly filteredDbfs: number;
   /** What the microphone heard in the silence before the answer, which is the room's. */
   readonly silenceDbfs: number;
 }
 
 /**
  * The line of a second of an answer: the highest wake score in it, the level of the microphone, the
- * level of what is left of it once the echo is taken out, and its level in silence, each second of
- * the answer in its turn. A second that a phrase of the presenter overlaps says which: the score in
- * it may be the presenter's. `prefix` is the label and the number of the try, as the line of the try
- * begins.
+ * level of what is left of it once the echo is taken out by the single delay and scale and by the
+ * short filter, and its level in silence, each second of the answer in its turn. A second that a
+ * phrase of the presenter overlaps says which: the score in it may be the presenter's. `prefix` is
+ * the label and the number of the try, as the line of the try begins.
  */
 export function formatSecondLine(
   prefix: string,
   { second, wake, phrases }: AnswerSecond,
-  { heardDbfs, leftDbfs, silenceDbfs }: SecondLevels,
+  { heardDbfs, leftDbfs, filteredDbfs, silenceDbfs }: SecondLevels,
 ): string {
   const overlapped = phrases.length === 0 ? '' : `  phrase ${phrases.join(',')}`;
   return (
     `${prefix}  second ${String(second)}  wake ${writeFigure(WAKE, wake)}  ` +
     `heard ${writeFigure(HEARD, heardDbfs)}  left ${writeFigure(LEFT, leftDbfs)}  ` +
-    `silence ${writeFigure(SILENCE, silenceDbfs)}${overlapped}`
+    `filtered ${writeFigure(FILTERED, filteredDbfs)}  silence ${writeFigure(SILENCE, silenceDbfs)}` +
+    overlapped
   );
 }
 
@@ -73,14 +81,16 @@ export function formatPhraseLine(prefix: string, { phrase, wake, second }: Phras
 /**
  * The line that sums Beni's own voice up over all the answers: the highest score that the wake word
  * gave any second of it, and how many seconds were at or above each score of the product's
- * threshold and under.
+ * threshold and under. The seconds that a phrase of the presenter overlaps are left out of all of
+ * it, as the line says, with how many seconds that leaves of how many the answers had.
  */
 export function formatOwnVoiceTotal(label: string, totals: OwnVoiceTotals): string {
   const levels = totals.atLeast.map(
     ({ level, seconds }) => `at or above ${String(level)}: ${String(seconds)}`,
   );
   return (
-    `${label}  own voice  seconds ${String(totals.seconds)}  ` +
+    `${label}  own voice, apart from the seconds that a phrase overlaps  ` +
+    `seconds ${String(totals.seconds)} of ${String(totals.answerSeconds)}  ` +
     `highest wake ${writeFigure(WAKE, totals.highest)}  ${levels.join('  ')}`
   );
 }
@@ -101,7 +111,8 @@ export function formatPhraseTotal(
 
 /**
  * The line that sums the echo up: how many tries found one, its delay, and the level left of the
- * microphone once it is taken out, against the level of the microphone in silence.
+ * microphone once it is taken out by the single delay and scale and by the short filter, against
+ * the level of the microphone in silence.
  */
 export function formatEchoTotal(label: string, totals: EchoTotals): string {
   return (
@@ -109,6 +120,7 @@ export function formatEchoTotal(label: string, totals: EchoTotals): string {
     `delay median ${writeFigure(DELAY, totals.delayMedianMs)}  ` +
     `spread ${writeFigure(DELAY, totals.spreadMs)}  ` +
     `left median ${writeFigure(LEFT, totals.leftMedianDbfs)}  ` +
+    `filtered median ${writeFigure(FILTERED, totals.filteredMedianDbfs)}  ` +
     `silence median ${writeFigure(SILENCE, totals.silenceMedianDbfs)}`
   );
 }

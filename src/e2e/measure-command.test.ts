@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { formatMeasurement } from '../measuring/line.ts';
 import {
   DELAY,
+  FILTERED,
   formatEchoTotal,
   formatOwnVoiceTotal,
   formatPhraseLine,
@@ -438,7 +439,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
   } as const;
   const listing: Listing = {
     label,
-    figures: [DELAY, SCALE, LEFT, SILENCE, WAKE],
+    figures: [DELAY, SCALE, LEFT, FILTERED, SILENCE, WAKE],
     words: { counted: 'echoes', missed: 'no echo' },
     total: 20,
   };
@@ -453,35 +454,38 @@ describe("the figures that a test reads back from the lines of the wake word ove
 
   it.each<{ outcome: TryOutcome; read: object }>([
     {
-      outcome: { kind: 'measured', figures: [360.4, 0.5, -65.12, -65.08, 0.1234] },
+      outcome: { kind: 'measured', figures: [360.4, 0.5, -25.54, -40.26, -65.08, 0.1234] },
       read: {
         outcome: 'echo',
         delayMs: 360,
         scale: 0.5,
-        leftDbfs: -65.1,
+        leftDbfs: -25.5,
+        filteredDbfs: -40.3,
         silenceDbfs: -65.1,
         wake: 0.12,
       },
     },
     {
       // A try that heard none of the answer's echo: its levels and its score are all the same.
-      outcome: { kind: 'missed', figures: [null, null, -50.26, -56.3, 0.499] },
+      outcome: { kind: 'missed', figures: [null, null, -50.26, -50.26, -56.3, 0.499] },
       read: {
         outcome: 'no echo',
         delayMs: null,
         scale: null,
         leftDbfs: -50.3,
+        filteredDbfs: -50.3,
         silenceDbfs: -56.3,
         wake: 0.49,
       },
     },
     {
-      outcome: { kind: 'measured', figures: [1_024, 0.62, -Infinity, -62.5, null] },
+      outcome: { kind: 'measured', figures: [1_024, 0.62, -Infinity, -Infinity, -62.5, null] },
       read: {
         outcome: 'echo',
         delayMs: 1_024,
         scale: 0.62,
         leftDbfs: -Infinity,
+        filteredDbfs: -Infinity,
         silenceDbfs: -62.5,
         wake: null,
       },
@@ -493,6 +497,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
         delayMs: null,
         scale: null,
         leftDbfs: null,
+        filteredDbfs: null,
         silenceDbfs: null,
         wake: null,
       },
@@ -512,7 +517,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
         formatSecondLine(
           prefix,
           { second: 12, wake: 0.45, phrases: [] },
-          { heardDbfs: -21.24, leftDbfs: -50.26, silenceDbfs: -56.3 },
+          { heardDbfs: -21.24, leftDbfs: -50.26, filteredDbfs: -52.04, silenceDbfs: -56.3 },
         ),
       ),
     ).toEqual({
@@ -523,6 +528,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
       wake: 0.45,
       heardDbfs: -21.2,
       leftDbfs: -50.3,
+      filteredDbfs: -52,
       silenceDbfs: -56.3,
       phrases: [],
     });
@@ -531,7 +537,12 @@ describe("the figures that a test reads back from the lines of the wake word ove
         formatSecondLine(
           prefix,
           { second: 4, wake: 0.8, phrases: [1, 2] },
-          { heardDbfs: -30, leftDbfs: Number.NEGATIVE_INFINITY, silenceDbfs: -56.3 },
+          {
+            heardDbfs: -30,
+            leftDbfs: Number.NEGATIVE_INFINITY,
+            filteredDbfs: Number.NEGATIVE_INFINITY,
+            silenceDbfs: -56.3,
+          },
         ),
       ),
     ).toMatchObject({
@@ -539,6 +550,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
       second: 4,
       heardDbfs: -30,
       leftDbfs: -Infinity,
+      filteredDbfs: -Infinity,
       phrases: [1, 2],
     });
   });
@@ -560,6 +572,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
         { median: 361, maximum: 392 },
         { median: 0.5, maximum: 0.61 },
         { median: -63.04, maximum: -40.2 },
+        { median: -64.26, maximum: -41.3 },
         { median: -63.5, maximum: -26.7 },
         { median: 0.12, maximum: 0.45 },
       ],
@@ -573,6 +586,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
       delay: { median: 361, maximum: 392 },
       scale: { median: 0.5, maximum: 0.61 },
       left: { median: -63, maximum: -40.2 },
+      filtered: { median: -64.3, maximum: -41.3 },
       silence: { median: -63.5, maximum: -26.7 },
       wake: { median: 0.12, maximum: 0.45 },
     });
@@ -583,7 +597,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
     const line = formatSummary(listing, {
       tries: 2,
       withFigures: 0,
-      figures: [none, none, none, none, none],
+      figures: [none, none, none, none, none, none],
     });
 
     expect(parseOwnVoiceLine(line)).toMatchObject({
@@ -593,6 +607,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
       delay: none,
       scale: none,
       left: none,
+      filtered: none,
       silence: none,
       wake: none,
     });
@@ -603,6 +618,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
       parseOwnVoiceLine(
         formatOwnVoiceTotal(seriesLabel, {
           seconds: 86,
+          answerSeconds: 90,
           highest: 0.4567,
           atLeast: [
             { level: 0.5, seconds: 0 },
@@ -615,6 +631,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
       kind: 'own voice',
       ...series,
       seconds: 86,
+      answerSeconds: 90,
       highest: 0.45,
       atLeast: [
         { level: 0.5, seconds: 0 },
@@ -650,6 +667,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
           delayMedianMs: 361.4,
           spreadMs: 14.2,
           leftMedianDbfs: -63.04,
+          filteredMedianDbfs: -64.26,
           silenceMedianDbfs: -63.5,
         }),
       ),
@@ -661,6 +679,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
       delayMedianMs: 361,
       spreadMs: 14,
       leftMedianDbfs: -63,
+      filteredMedianDbfs: -64.3,
       silenceMedianDbfs: -63.5,
     });
   });
@@ -670,11 +689,12 @@ describe("the figures that a test reads back from the lines of the wake word ove
       parseOwnVoiceLine(
         formatOwnVoiceTotal(seriesLabel, {
           seconds: 0,
+          answerSeconds: 4,
           highest: null,
           atLeast: [{ level: 0.5, seconds: 0 }],
         }),
       ),
-    ).toMatchObject({ kind: 'own voice', seconds: 0, highest: null });
+    ).toMatchObject({ kind: 'own voice', seconds: 0, answerSeconds: 4, highest: null });
     expect(
       parseOwnVoiceLine(
         formatPhraseTotal(seriesLabel, 1, {
@@ -694,6 +714,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
           delayMedianMs: null,
           spreadMs: null,
           leftMedianDbfs: null,
+          filteredMedianDbfs: null,
           silenceMedianDbfs: null,
         }),
       ),
@@ -703,6 +724,7 @@ describe("the figures that a test reads back from the lines of the wake word ove
       delayMedianMs: null,
       spreadMs: null,
       leftMedianDbfs: null,
+      filteredMedianDbfs: null,
       silenceMedianDbfs: null,
     });
   });

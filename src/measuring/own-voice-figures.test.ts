@@ -137,7 +137,8 @@ describe("Beni's own voice over the answers", () => {
   it('is the highest score of the seconds that no phrase overlaps, and how many reach each level', () => {
     // Seconds of 0.12, 0.45, 0.31, 0.5 and 0.29, and one of 0.8 that a phrase overlaps, which is the
     // presenter's and is left out: the highest is 0.5; of the 5 seconds, 1 reaches 0.5 (the 0.5
-    // itself counts), 2 reach 0.4 (0.45 and 0.5) and 3 reach 0.3 (0.45, 0.31 and 0.5).
+    // itself counts), 2 reach 0.4 (0.45 and 0.5) and 3 reach 0.3 (0.45, 0.31 and 0.5). Of the 6
+    // seconds of the answers, 5 are Beni's own.
     const seconds = [
       { second: 1, wake: 0.12, phrases: [] },
       { second: 2, wake: 0.45, phrases: [] },
@@ -149,6 +150,7 @@ describe("Beni's own voice over the answers", () => {
 
     expect(totalOwnVoice(seconds, THRESHOLD)).toEqual({
       seconds: 5,
+      answerSeconds: 6,
       highest: 0.5,
       atLeast: [
         { level: 0.5, seconds: 1 },
@@ -161,6 +163,7 @@ describe("Beni's own voice over the answers", () => {
   it('is no highest score when no second is left', () => {
     expect(totalOwnVoice([{ second: 1, wake: 0.8, phrases: [1] }], THRESHOLD)).toEqual({
       seconds: 0,
+      answerSeconds: 1,
       highest: null,
       atLeast: [
         { level: 0.5, seconds: 0 },
@@ -237,12 +240,13 @@ describe('the echo, over all the tries of a run', () => {
   it('counts the tries that found one, with the median and the spread of the delays and the median levels', () => {
     // Three of the four tries found an echo, at 354, 354 and 370 ms: the median is 354 and the
     // spread 370 - 354 = 16. The levels left of the four, in dBFS, are -60, -25.6, -25.5 and -25.4,
-    // whose median is the mean of the two in the middle, -25.55; the silences' is -61.9.
+    // whose median is the mean of the two in the middle, -25.55; those that the filter left are
+    // -60, -40.3, -40.2 and -40.1, whose median is -40.25; the silences' is -61.9.
     const totals = totalEcho([
-      { delayMs: 354, leftDbfs: -25.5, silenceDbfs: -61.9 },
-      { delayMs: 354, leftDbfs: -25.4, silenceDbfs: -62 },
-      { delayMs: null, leftDbfs: -60, silenceDbfs: -61.8 },
-      { delayMs: 370, leftDbfs: -25.6, silenceDbfs: -61.9 },
+      { delayMs: 354, leftDbfs: -25.5, filteredDbfs: -40.2, silenceDbfs: -61.9 },
+      { delayMs: 354, leftDbfs: -25.4, filteredDbfs: -40.1, silenceDbfs: -62 },
+      { delayMs: null, leftDbfs: -60, filteredDbfs: -60, silenceDbfs: -61.8 },
+      { delayMs: 370, leftDbfs: -25.6, filteredDbfs: -40.3, silenceDbfs: -61.9 },
     ]);
 
     expect(totals.found).toBe(3);
@@ -250,16 +254,20 @@ describe('the echo, over all the tries of a run', () => {
     expect(totals.delayMedianMs).toBe(354);
     expect(totals.spreadMs).toBe(16);
     expect(totals.leftMedianDbfs).toBeCloseTo(-25.55, 9);
+    expect(totals.filteredMedianDbfs).toBeCloseTo(-40.25, 9);
     expect(totals.silenceMedianDbfs).toBeCloseTo(-61.9, 9);
   });
 
   it('has no delay when no try found an echo, and its levels all the same', () => {
-    expect(totalEcho([{ delayMs: null, leftDbfs: -42.7, silenceDbfs: -61.9 }])).toEqual({
+    expect(
+      totalEcho([{ delayMs: null, leftDbfs: -42.7, filteredDbfs: -42.7, silenceDbfs: -61.9 }]),
+    ).toEqual({
       found: 0,
       tries: 1,
       delayMedianMs: null,
       spreadMs: null,
       leftMedianDbfs: -42.7,
+      filteredMedianDbfs: -42.7,
       silenceMedianDbfs: -61.9,
     });
   });
@@ -271,6 +279,7 @@ describe('the echo, over all the tries of a run', () => {
       delayMedianMs: null,
       spreadMs: null,
       leftMedianDbfs: null,
+      filteredMedianDbfs: null,
       silenceMedianDbfs: null,
     });
   });

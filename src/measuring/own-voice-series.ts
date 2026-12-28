@@ -48,9 +48,11 @@ const NAME = "wake word over Beni's own voice";
  *
  * Once the last condition is done, it sums the whole run up in three kinds of lines: Beni's own
  * voice, the highest score that the wake word gave it in any answer, with how many seconds of the
- * answers reached 0.5, 0.4 and 0.3; the phrases that the presenter said, with their scores, for each
- * distance that they named; and the echo, with its delay, median and spread, and the level that was
- * left of the microphone once it was taken out, against the level of the microphone in silence.
+ * answers reached 0.5, 0.4 and 0.3, not counting the seconds that a phrase overlaps (the line says
+ * so, and how many seconds are left of how many); the phrases that the presenter said, with their
+ * scores, for each distance that they named; and the echo, with its delay, median and spread, and
+ * the level that was left of the microphone once it was taken out, by the single delay and scale
+ * and by the short filter around the delay, against the level of the microphone in silence.
  */
 export class OwnVoiceSeries implements TriesRun {
   readonly name = NAME;

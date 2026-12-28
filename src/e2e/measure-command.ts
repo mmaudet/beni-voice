@@ -334,8 +334,10 @@ export interface OwnVoiceSecondLine extends OwnVoiceLineBase {
   readonly wake: number;
   /** The level of the microphone in the second, in dBFS. */
   readonly heardDbfs: number;
-  /** The level of the microphone once the echo is taken out, in dBFS. */
+  /** The level of the microphone once the delayed, scaled audio that was sent is taken out, in dBFS. */
   readonly leftDbfs: number;
+  /** The level of the microphone once the output of the short filter on the audio that was sent is taken out, in dBFS. */
+  readonly filteredDbfs: number;
   /** The level of the microphone in the silence before the answer, in dBFS. */
   readonly silenceDbfs: number;
   /** The phrases, counted from 1, that overlap the second; none for a second that is Beni's alone. */
@@ -361,6 +363,7 @@ export interface OwnVoiceTryLine extends OwnVoiceLineBase {
   readonly delayMs: number | null;
   readonly scale: number | null;
   readonly leftDbfs: number | null;
+  readonly filteredDbfs: number | null;
   readonly silenceDbfs: number | null;
   /** The highest score of Beni's own voice in the try; null when no second of it was Beni's alone. */
   readonly wake: number | null;
@@ -374,6 +377,7 @@ export interface OwnVoiceSummaryLine extends OwnVoiceLineBase {
   readonly delay: MedianAndMaximum;
   readonly scale: MedianAndMaximum;
   readonly left: MedianAndMaximum;
+  readonly filtered: MedianAndMaximum;
   readonly silence: MedianAndMaximum;
   readonly wake: MedianAndMaximum;
 }
@@ -381,7 +385,10 @@ export interface OwnVoiceSummaryLine extends OwnVoiceLineBase {
 /** The line that sums up Beni's own voice over all the answers of the run. */
 export interface OwnVoiceTotalLine extends OwnVoiceLineBase {
   readonly kind: 'own voice';
+  /** How many seconds are counted: those of the answers that no phrase overlaps. */
   readonly seconds: number;
+  /** How many seconds the answers have, the seconds that a phrase overlaps included. */
+  readonly answerSeconds: number;
   readonly highest: number | null;
   /** How many seconds were at or above each score, in the order of the line. */
   readonly atLeast: readonly { readonly level: number; readonly seconds: number }[];
@@ -407,6 +414,7 @@ export interface OwnVoiceEchoLine extends OwnVoiceLineBase {
   readonly delayMedianMs: number | null;
   readonly spreadMs: number | null;
   readonly leftMedianDbfs: number | null;
+  readonly filteredMedianDbfs: number | null;
   readonly silenceMedianDbfs: number | null;
 }
 
@@ -426,6 +434,7 @@ const SCORE_PATTERN = '\\d\\.\\d\\d';
 const OWN_VOICE_SECOND_PATTERN = new RegExp(
   `^${LABEL_PATTERN} {2}try +(?<try>\\d+) {2}second (?<second>\\d+) {2}wake (?<wake>${SCORE_PATTERN}) ` +
     `{2}heard (?<heard>${NUMBER_PATTERN}) dBFS {2}left (?<left>${NUMBER_PATTERN}) dBFS ` +
+    `{2}filtered (?<filtered>${NUMBER_PATTERN}) dBFS ` +
     `{2}silence (?<silence>${NUMBER_PATTERN}) dBFS` +
     '(?: {2}phrase (?<phrases>\\d+(?:,\\d+)*))?$',
 );
@@ -437,7 +446,8 @@ const OWN_VOICE_TRY_PATTERN = new RegExp(
   `^${LABEL_PATTERN} {2}try +(?<number>\\d+) {2}(?:` +
     `(?<noEcho>no echo {2})?delay (?:(?<delay>\\d+) ms|none) ` +
     `{2}scale (?:(?<scale>${NUMBER_PATTERN})|none) ` +
-    `{2}left (?<left>${NUMBER_PATTERN}) dBFS {2}silence (?<silence>${NUMBER_PATTERN}) dBFS ` +
+    `{2}left (?<left>${NUMBER_PATTERN}) dBFS {2}filtered (?<filtered>${NUMBER_PATTERN}) dBFS ` +
+    `{2}silence (?<silence>${NUMBER_PATTERN}) dBFS ` +
     `{2}wake (?:(?<wake>${SCORE_PATTERN})|none)|(?<cut>cut))$`,
 );
 const OWN_VOICE_SUMMARY_PATTERN = new RegExp(
@@ -446,13 +456,15 @@ const OWN_VOICE_SUMMARY_PATTERN = new RegExp(
       describeFigureSummary('delay', ' ms'),
       describeFigureSummary('scale', '', NUMBER_PATTERN),
       describeFigureSummary('left', ' dBFS', NUMBER_PATTERN),
+      describeFigureSummary('filtered', ' dBFS', NUMBER_PATTERN),
       describeFigureSummary('silence', ' dBFS', NUMBER_PATTERN),
       describeFigureSummary('wake', '', NUMBER_PATTERN),
     ].join(' {2}') +
     '$',
 );
 const OWN_VOICE_TOTAL_PATTERN = new RegExp(
-  `^${LABEL_PATTERN} {2}own voice {2}seconds (?<seconds>\\d+) {2}highest wake ` +
+  `^${LABEL_PATTERN} {2}own voice, apart from the seconds that a phrase overlaps ` +
+    `{2}seconds (?<seconds>\\d+) of (?<answerSeconds>\\d+) {2}highest wake ` +
     `(?:(?<highest>${SCORE_PATTERN})|none) {2}(?<levels>at or above .+)$`,
 );
 const OWN_VOICE_PHRASES_PATTERN = new RegExp(
@@ -464,6 +476,7 @@ const OWN_VOICE_ECHO_PATTERN = new RegExp(
   `^${LABEL_PATTERN} {2}echo {2}found in (?<found>\\d+) of (?<tries>\\d+) tries ` +
     `{2}delay median (?:(?<delayMedian>\\d+) ms|none) {2}spread (?:(?<spread>\\d+) ms|none) ` +
     `{2}left median (?:(?<left>${NUMBER_PATTERN}) dBFS|none) ` +
+    `{2}filtered median (?:(?<filtered>${NUMBER_PATTERN}) dBFS|none) ` +
     `{2}silence median (?:(?<silence>${NUMBER_PATTERN}) dBFS|none)$`,
 );
 
@@ -487,6 +500,7 @@ export function parseOwnVoiceLine(line: string): OwnVoiceLine | null {
       wake: Number(second.wake),
       heardDbfs: readNumber(second.heard ?? ''),
       leftDbfs: readNumber(second.left ?? ''),
+      filteredDbfs: readNumber(second.filtered ?? ''),
       silenceDbfs: readNumber(second.silence ?? ''),
       phrases: second.phrases === undefined ? [] : second.phrases.split(',').map(Number),
     };
@@ -514,6 +528,7 @@ export function parseOwnVoiceLine(line: string): OwnVoiceLine | null {
         delayMs: null,
         scale: null,
         leftDbfs: null,
+        filteredDbfs: null,
         silenceDbfs: null,
         wake: null,
       };
@@ -526,6 +541,7 @@ export function parseOwnVoiceLine(line: string): OwnVoiceLine | null {
       delayMs: readFigure(attempt.delay),
       scale: readFigure(attempt.scale),
       leftDbfs: readFigure(attempt.left),
+      filteredDbfs: readFigure(attempt.filtered),
       silenceDbfs: readFigure(attempt.silence),
       wake: readFigure(attempt.wake),
     };
@@ -551,6 +567,7 @@ function parseOwnVoiceSummary(line: string): OwnVoiceSummaryLine | null {
     delay: read('delay'),
     scale: read('scale'),
     left: read('left'),
+    filtered: read('filtered'),
     silence: read('silence'),
     wake: read('wake'),
   };
@@ -567,6 +584,7 @@ function parseOwnVoiceTotals(line: string): OwnVoiceLine | null {
       kind: 'own voice',
       ...readLabel(own),
       seconds: Number(own.seconds),
+      answerSeconds: Number(own.answerSeconds),
       highest: readFigure(own.highest),
       atLeast,
     };
@@ -594,6 +612,7 @@ function parseOwnVoiceTotals(line: string): OwnVoiceLine | null {
       delayMedianMs: readFigure(echo.delayMedian),
       spreadMs: readFigure(echo.spread),
       leftMedianDbfs: readFigure(echo.left),
+      filteredMedianDbfs: readFigure(echo.filtered),
       silenceMedianDbfs: readFigure(echo.silence),
     };
   }

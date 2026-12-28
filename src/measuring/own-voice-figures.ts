@@ -116,7 +116,9 @@ export function scoreAnswer({ scores, answerStart, presses }: AnswerScoring): {
 export interface OwnVoiceTotals {
   /** How many seconds are Beni's own: those that no phrase overlaps. */
   readonly seconds: number;
-  /** The highest score in any of them; null when there is none. */
+  /** How many seconds the answers have, those that a phrase overlaps and left out of the rest too. */
+  readonly answerSeconds: number;
+  /** The highest score in any of Beni's own seconds; null when there is none. */
   readonly highest: number | null;
   /** How many of them were at or above each of the `scoreLevels` of the detector's threshold. */
   readonly atLeast: readonly { readonly level: number; readonly seconds: number }[];
@@ -142,6 +144,7 @@ export function totalOwnVoice(
   const own = pickOwnSeconds(answerSeconds);
   return {
     seconds: own.length,
+    answerSeconds: answerSeconds.length,
     highest: maximum(own.map(({ wake }) => wake)),
     atLeast: scoreLevels(threshold).map((level) => ({
       level,
@@ -182,8 +185,12 @@ export interface EchoTotals {
   /** The median and the spread, largest less smallest, of the delays that were found; null for none. */
   readonly delayMedianMs: number | null;
   readonly spreadMs: number | null;
-  /** The median, over the tries, of the level left once the echo was taken out, and of the silence. */
+  /**
+   * The median, over the tries, of the level left once the echo was taken out by its delay and
+   * scale, of the level that the short filter around the delay leaves, and of the silence.
+   */
   readonly leftMedianDbfs: number | null;
+  readonly filteredMedianDbfs: number | null;
   readonly silenceMedianDbfs: number | null;
 }
 
@@ -191,8 +198,10 @@ export interface EchoTotals {
 export interface EchoFinding {
   /** The echo's delay, in ms; null when the try found no echo. */
   readonly delayMs: number | null;
-  /** The level of the microphone over the whole answer once the echo is taken out, in dBFS. */
+  /** The level of the microphone over the whole answer once the delayed, scaled audio is taken out, in dBFS. */
   readonly leftDbfs: number;
+  /** The level of the microphone over the whole answer once the short filter's output is taken out, in dBFS. */
+  readonly filteredDbfs: number;
   /** The level of the microphone in the silence before the answer, in dBFS. */
   readonly silenceDbfs: number;
 }
@@ -208,6 +217,7 @@ export function totalEcho(tries: readonly EchoFinding[]): EchoTotals {
     delayMedianMs: median(delays),
     spreadMs: largest === null || smallest === null ? null : largest - smallest,
     leftMedianDbfs: median(tries.map(({ leftDbfs }) => leftDbfs)),
+    filteredMedianDbfs: median(tries.map(({ filteredDbfs }) => filteredDbfs)),
     silenceMedianDbfs: median(tries.map(({ silenceDbfs }) => silenceDbfs)),
   };
 }

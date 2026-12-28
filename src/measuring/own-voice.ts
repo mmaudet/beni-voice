@@ -21,6 +21,7 @@ import {
 } from './own-voice-figures.ts';
 import {
   DELAY,
+  FILTERED,
   formatPhraseLine,
   formatSecondLine,
   LEFT,
@@ -63,8 +64,10 @@ export interface OwnVoiceRecord {
   readonly phrases: readonly PhraseScore[];
   /** The echo's delay in ms; null when the microphone did not hear the answer back. */
   readonly delayMs: number | null;
-  /** The level of what the microphone held, over the whole try, once the echo was taken out. */
+  /** The level of what the microphone held, over the whole answer, once the delayed, scaled audio was taken out. */
   readonly leftDbfs: number;
+  /** The level of what the microphone held, over the whole answer, once the short filter's output was taken out. */
+  readonly filteredDbfs: number;
   /** The level of the microphone in the silence before the answer. */
   readonly silenceDbfs: number;
 }
@@ -106,7 +109,7 @@ export interface OwnVoiceOptions {
  */
 export class OwnVoice implements TriesMeasurement {
   readonly name: string;
-  readonly figures: readonly FigureKind[] = [DELAY, SCALE, LEFT, SILENCE, WAKE];
+  readonly figures: readonly FigureKind[] = [DELAY, SCALE, LEFT, FILTERED, SILENCE, WAKE];
   readonly words: TryWords = { counted: 'echoes', missed: 'no echo' };
   readonly asks: string;
   readonly notes: readonly string[] = [];
@@ -299,6 +302,7 @@ class OwnVoiceTry implements Try {
     });
     const silenceDbfs = this.#silence.take().rmsDbfs;
     const leftDbfs = toDbfs(reading.answer.leftRms);
+    const filteredDbfs = toDbfs(reading.answer.filteredRms);
     const width = String(runner.count).length;
     const prefix = `${label}  try ${String(number).padStart(width)}`;
     for (const second of seconds) {
@@ -307,6 +311,7 @@ class OwnVoiceTry implements Try {
         formatSecondLine(prefix, second, {
           heardDbfs: toDbfs(block?.micRms ?? 0),
           leftDbfs: toDbfs(block?.leftRms ?? 0),
+          filteredDbfs: toDbfs(block?.filteredRms ?? 0),
           silenceDbfs,
         }),
       );
@@ -314,17 +319,17 @@ class OwnVoiceTry implements Try {
     for (const phrase of phrases) {
       runner.print(formatPhraseLine(prefix, phrase));
     }
-    onTry({ seconds, phrases, delayMs: reading.delayMs, leftDbfs, silenceDbfs });
+    onTry({ seconds, phrases, delayMs: reading.delayMs, leftDbfs, filteredDbfs, silenceDbfs });
     onEnded();
     const wake = maximum(pickOwnSeconds(seconds).map((second) => second.wake));
     return {
       kind: 'ended',
       outcome:
         reading.delayMs === null
-          ? { kind: 'missed', figures: [null, null, leftDbfs, silenceDbfs, wake] }
+          ? { kind: 'missed', figures: [null, null, leftDbfs, filteredDbfs, silenceDbfs, wake] }
           : {
               kind: 'measured',
-              figures: [reading.delayMs, reading.scale, leftDbfs, silenceDbfs, wake],
+              figures: [reading.delayMs, reading.scale, leftDbfs, filteredDbfs, silenceDbfs, wake],
             },
     };
   }

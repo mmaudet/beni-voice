@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { AudioFrame } from '../audio/frames.ts';
 import type { AnswerSaid } from './answers.ts';
-import { ECHO_DELAY_MS, makeNoise, makeScenario, type Scenario, toBytes } from './echo-scenario.ts';
+import {
+  ECHO_DELAY_MS,
+  makeNoise,
+  makeScenario,
+  type Scenario,
+  SMEARED_ECHO,
+  toBytes,
+} from './echo-scenario.ts';
 import type { OwnVoiceCondition } from './own-voice-condition.ts';
 import {
   type AnswerEnded,
@@ -130,7 +137,8 @@ async function runScript(
 
 const NO_ECHO_SUMMARY =
   'echoes 0 of 1  delay median none  maximum none  scale median none  maximum none  ' +
-  'left median none  maximum none  silence median none  maximum none  wake median none  maximum none';
+  'left median none  maximum none  filtered median none  maximum none  ' +
+  'silence median none  maximum none  wake median none  maximum none';
 
 describe("the wake word over Beni's own voice, with nobody speaking", () => {
   it('has Beni say its first answer, and lists each second of it, then the try that heard no echo', async () => {
@@ -144,14 +152,14 @@ describe("the wake word over Beni's own voice, with nobody speaking", () => {
 
     expect(rig.answers.says).toEqual([0]);
     expect(rig.lines).toEqual([
-      `${LABEL}  try 1  second 1  wake 0.12  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS`,
-      `${LABEL}  try 1  second 2  wake 0.45  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS`,
-      `${LABEL}  try 1  second 3  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS`,
-      `${LABEL}  try 1  second 4  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS`,
-      `${LABEL}  try 1  no echo  delay none  scale none  left -50.3 dBFS  silence -56.3 dBFS  wake 0.45`,
+      `${LABEL}  try 1  second 1  wake 0.12  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS`,
+      `${LABEL}  try 1  second 2  wake 0.45  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS`,
+      `${LABEL}  try 1  second 3  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS`,
+      `${LABEL}  try 1  second 4  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS`,
+      `${LABEL}  try 1  no echo  delay none  scale none  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS  wake 0.45`,
       `${LABEL}  ${NO_ECHO_SUMMARY}`,
-      `${SERIES}  own voice  seconds 4  highest wake 0.45  at or above 0.5: 0  at or above 0.4: 1  at or above 0.3: 1`,
-      `${SERIES}  echo  found in 0 of 1 tries  delay median none  spread none  left median -50.3 dBFS  silence median -56.3 dBFS`,
+      `${SERIES}  own voice, apart from the seconds that a phrase overlaps  seconds 4 of 4  highest wake 0.45  at or above 0.5: 0  at or above 0.4: 1  at or above 0.3: 1`,
+      `${SERIES}  echo  found in 0 of 1 tries  delay median none  spread none  left median -50.3 dBFS  filtered median -50.3 dBFS  silence median -56.3 dBFS`,
     ]);
   });
 
@@ -163,7 +171,7 @@ describe("the wake word over Beni's own voice, with nobody speaking", () => {
 
     // The frame 33 is the last before the answer, and 34 is its first.
     expect(rig.lines[0]).toBe(
-      `${LABEL}  try 1  second 1  wake 0.20  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS`,
+      `${LABEL}  try 1  second 1  wake 0.20  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS`,
     );
   });
 
@@ -200,8 +208,8 @@ describe("the wake word over Beni's own voice, with nobody speaking", () => {
     const rig = await runScript(script, { count: 2 });
 
     expect(rig.lines.slice(-2)).toEqual([
-      `${SERIES}  own voice  seconds 8  highest wake 0.45  at or above 0.5: 0  at or above 0.4: 1  at or above 0.3: 2`,
-      `${SERIES}  echo  found in 0 of 2 tries  delay median none  spread none  left median -50.3 dBFS  silence median -56.3 dBFS`,
+      `${SERIES}  own voice, apart from the seconds that a phrase overlaps  seconds 8 of 8  highest wake 0.45  at or above 0.5: 0  at or above 0.4: 1  at or above 0.3: 2`,
+      `${SERIES}  echo  found in 0 of 2 tries  delay median none  spread none  left median -50.3 dBFS  filtered median -50.3 dBFS  silence median -56.3 dBFS`,
     ]);
   });
 });
@@ -215,16 +223,18 @@ describe("the echo of Beni's own voice in the microphone", () => {
     const rig = await runScript(script);
 
     const tryLine = rig.lines.find((line) => line.includes('  try 1  delay '));
-    const [, delay, scale, left, silence] =
-      /try 1 {2}delay (\d+) ms {2}scale ([\d.]+) {2}left (-[\d.]+) dBFS {2}silence (-[\d.]+) dBFS/u.exec(
+    const [, delay, scale, left, filtered, silence] =
+      /try 1 {2}delay (\d+) ms {2}scale ([\d.]+) {2}left (-[\d.]+) dBFS {2}filtered (-[\d.]+) dBFS {2}silence (-[\d.]+) dBFS/u.exec(
         tryLine ?? '',
       ) ?? [];
     // The echo is 360 ms behind, within 3 ms, at half the level, to the hundredth.
     expect(Math.abs(Number(delay) - ECHO_DELAY_MS)).toBeLessThanOrEqual(3);
     expect(Number(scale)).toBeCloseTo(0.5, 2);
-    // The room is 18 of rms, -65.2 dBFS, before the answer and under the echo, to a dB.
+    // The room is 18 of rms, -65.2 dBFS, before the answer and under the echo, to a dB: it is what
+    // both the single scale and the filter leave, as the echo is one delayed, scaled copy.
     expect(Number(silence)).toBeCloseTo(-65.2, 0);
     expect(Math.abs(Number(left) - Number(silence))).toBeLessThanOrEqual(1);
+    expect(Math.abs(Number(filtered) - Number(silence))).toBeLessThanOrEqual(1);
     // And in each second of the answer, not only over the whole try: the echo, 289 of rms, is 24 dB
     // over the room, so a second that kept it would say so. The 2 s of audio that were sent come back
     // from 0.36 s on, so the seconds of the answer hear about 0.64 s of it, the whole second, about
@@ -246,8 +256,10 @@ describe("the echo of Beni's own voice in the microphone", () => {
       );
     }
     for (const second of seconds) {
-      const [, secondLeft] = /left (-[\d.]+) dBFS/u.exec(second) ?? [];
+      const [, secondLeft, secondFiltered] =
+        /left (-[\d.]+) dBFS {2}filtered (-[\d.]+) dBFS/u.exec(second) ?? [];
       expect(Math.abs(Number(secondLeft) - Number(silence))).toBeLessThanOrEqual(1);
+      expect(Math.abs(Number(secondFiltered) - Number(silence))).toBeLessThanOrEqual(1);
     }
   });
 
@@ -260,7 +272,7 @@ describe("the echo of Beni's own voice in the microphone", () => {
 
     const tryLine = rig.lines.find((line) => line.includes('  try 1  no echo'));
     expect(tryLine).toMatch(
-      /try 1 {2}no echo {2}delay none {2}scale none {2}left -[\d.]+ dBFS {2}silence -[\d.]+ dBFS/u,
+      /try 1 {2}no echo {2}delay none {2}scale none {2}left -[\d.]+ dBFS {2}filtered -[\d.]+ dBFS {2}silence -[\d.]+ dBFS/u,
     );
   });
 
@@ -273,8 +285,8 @@ describe("the echo of Beni's own voice in the microphone", () => {
 
     // The two tries send their first frame 30 ms apart, which the frames of the microphone, 32 ms
     // each, do not tell: both echoes are 360 ms behind, within 3 ms, so they are within 6 of each other.
-    const [, found, median, spread, left, silence] =
-      /^wake word over Beni's own voice {2}output robot {2}microphone robot {2}gain 0 dB {2}echo {2}found in (\d) of 2 tries {2}delay median (\d+) ms {2}spread (\d+) ms {2}left median (-[\d.]+) dBFS {2}silence median (-[\d.]+) dBFS$/u.exec(
+    const [, found, median, spread, left, filtered, silence] =
+      /^wake word over Beni's own voice {2}output robot {2}microphone robot {2}gain 0 dB {2}echo {2}found in (\d) of 2 tries {2}delay median (\d+) ms {2}spread (\d+) ms {2}left median (-[\d.]+) dBFS {2}filtered median (-[\d.]+) dBFS {2}silence median (-[\d.]+) dBFS$/u.exec(
         rig.lines.at(-1) ?? '',
       ) ?? [];
     expect(found).toBe('2');
@@ -283,6 +295,28 @@ describe("the echo of Beni's own voice in the microphone", () => {
     // The room is -65.2 dBFS, and what is left of the microphone once the echo is out is as quiet.
     expect(Number(silence)).toBeCloseTo(-65.2, 0);
     expect(Math.abs(Number(left) - Number(silence))).toBeLessThanOrEqual(1);
+    expect(Math.abs(Number(filtered) - Number(silence))).toBeLessThanOrEqual(1);
+  });
+
+  it('is left to the room alone by the filter where the echo is smeared a few samples, and not by the single scale', async () => {
+    // Three copies of the sent audio, 6 samples (0.375 ms) apart, at 0.3, 0.5 and -0.2 of its level:
+    // the single delay and scale of the strongest leave the other two, 577 * sqrt(0.09 + 0.04) =
+    // 208 of rms, which is -44 dBFS with the room's 18 beside it (-43.9 in all); the filter has the
+    // three and leaves the room's 18, -65.2 dBFS, within a dB.
+    const script = new Script().scenario(
+      makeScenario({ firstSentMs: 1100, frames: 100, echo: true, taps: SMEARED_ECHO }),
+    );
+
+    const rig = await runScript(script);
+
+    const tryLine = rig.lines.find((line) => line.includes('  try 1  delay '));
+    const [, left, filtered, silence] =
+      /left (-[\d.]+) dBFS {2}filtered (-[\d.]+) dBFS {2}silence (-[\d.]+) dBFS/u.exec(
+        tryLine ?? '',
+      ) ?? [];
+    expect(Number(silence)).toBeCloseTo(-65.2, 0);
+    expect(Math.abs(Number(filtered) - Number(silence))).toBeLessThanOrEqual(1);
+    expect(Number(left) - Number(silence)).toBeGreaterThan(15);
   });
 });
 
@@ -297,16 +331,16 @@ describe('the phrase that the presenter says over the answer', () => {
     const rig = await runScript(script, { conditions: [ONE_METER] });
 
     expect(rig.lines).toEqual([
-      `${LABEL_ONE_METER}  try 1  second 1  wake 0.80  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS  phrase 1`,
-      `${LABEL_ONE_METER}  try 1  second 2  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS`,
-      `${LABEL_ONE_METER}  try 1  second 3  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS`,
-      `${LABEL_ONE_METER}  try 1  second 4  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  silence -56.3 dBFS`,
+      `${LABEL_ONE_METER}  try 1  second 1  wake 0.80  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS  phrase 1`,
+      `${LABEL_ONE_METER}  try 1  second 2  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS`,
+      `${LABEL_ONE_METER}  try 1  second 3  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS`,
+      `${LABEL_ONE_METER}  try 1  second 4  wake 0.00  heard -50.3 dBFS  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS`,
       `${LABEL_ONE_METER}  try 1  phrase 1  at second 1  wake 0.80`,
-      `${LABEL_ONE_METER}  try 1  no echo  delay none  scale none  left -50.3 dBFS  silence -56.3 dBFS  wake 0.00`,
+      `${LABEL_ONE_METER}  try 1  no echo  delay none  scale none  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS  wake 0.00`,
       `${LABEL_ONE_METER}  ${NO_ECHO_SUMMARY}`,
-      `${SERIES}  own voice  seconds 3  highest wake 0.00  at or above 0.5: 0  at or above 0.4: 0  at or above 0.3: 0`,
+      `${SERIES}  own voice, apart from the seconds that a phrase overlaps  seconds 3 of 4  highest wake 0.00  at or above 0.5: 0  at or above 0.4: 0  at or above 0.3: 0`,
       `${SERIES}  phrase at 1 m  phrases 1  median wake 0.80  lowest 0.80  highest 0.80  at or above 0.5: 1`,
-      `${SERIES}  echo  found in 0 of 1 tries  delay median none  spread none  left median -50.3 dBFS  silence median -56.3 dBFS`,
+      `${SERIES}  echo  found in 0 of 1 tries  delay median none  spread none  left median -50.3 dBFS  filtered median -50.3 dBFS  silence median -56.3 dBFS`,
     ]);
   });
 
@@ -334,7 +368,8 @@ describe('the phrase that the presenter says over the answer', () => {
     const rig = await runScript(script);
 
     expect(rig.notices).toContain('Try 1 of 1 is under way: Space cuts it.');
-    expect(rig.lines.filter((line) => line.includes('phrase'))).toEqual([]);
+    // No line names a phrase by its number: neither a phrase's own line nor a second that overlaps one.
+    expect(rig.lines.filter((line) => /\sphrase \d/u.test(line))).toEqual([]);
   });
 });
 
@@ -355,9 +390,9 @@ describe('the conditions of a run', () => {
     ]);
     // The 4 seconds of the first try, and the 3 of the second that its phrase does not overlap.
     expect(rig.lines.slice(-3)).toEqual([
-      `${SERIES}  own voice  seconds 7  highest wake 0.00  at or above 0.5: 0  at or above 0.4: 0  at or above 0.3: 0`,
+      `${SERIES}  own voice, apart from the seconds that a phrase overlaps  seconds 7 of 8  highest wake 0.00  at or above 0.5: 0  at or above 0.4: 0  at or above 0.3: 0`,
       `${SERIES}  phrase at 1 m  phrases 1  median wake 0.90  lowest 0.90  highest 0.90  at or above 0.5: 1`,
-      `${SERIES}  echo  found in 0 of 2 tries  delay median none  spread none  left median -50.3 dBFS  silence median -56.3 dBFS`,
+      `${SERIES}  echo  found in 0 of 2 tries  delay median none  spread none  left median -50.3 dBFS  filtered median -50.3 dBFS  silence median -56.3 dBFS`,
     ]);
   });
 
@@ -414,7 +449,7 @@ describe("a try of the wake word over Beni's own voice that goes wrong or is cut
     expect(rig.answers.cuts).toBe(1);
     expect(rig.lines[0]).toBe(`${LABEL}  try 1  cut`);
     expect(rig.lines).toContain(
-      `${LABEL}  try 1  no echo  delay none  scale none  left -50.3 dBFS  silence -56.3 dBFS  wake 0.00`,
+      `${LABEL}  try 1  no echo  delay none  scale none  left -50.3 dBFS  filtered -50.3 dBFS  silence -56.3 dBFS  wake 0.00`,
     );
   });
 });
