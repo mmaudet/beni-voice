@@ -1,6 +1,6 @@
 import { MicrophoneDownsampler } from '../audio/downsample.ts';
 import { type AudioFrame, FRAME_MS, FRAME_SAMPLES } from '../audio/frames.ts';
-import { INTERCOM_FRAME_MS, INTERCOM_FRAME_SAMPLES } from '../audio/intercom-frames.ts';
+import { INTERCOM_FRAME_MS, INTERCOM_FRAME_SAMPLES, LEAD_MS } from '../audio/intercom-frames.ts';
 
 // What the tests of the echo of Beni's own voice share: a try as it goes when Beni sends an answer
 // to the robot, and the robot's microphone hears it back. The scenarios are built from the delay that
@@ -46,16 +46,17 @@ export interface ScenarioOptions {
 }
 
 /**
- * A try in which `frames` frames are sent from `firstSentMs`, at the speaker's schedule: five at
- * once, then one every 20 ms, so that each plays 80 ms after it goes. The robot plays them as one
- * stream, which starts 80 ms before the first frame of the schedule goes, and the microphone hears
- * the stream `ECHO_DELAY_MS` later, at `ECHO_SCALE` of its level when `echo` is true, with the
- * noise of a room of its own beside it, 18 of rms.
+ * A try in which `frames` frames are sent from `firstSentMs`, at the speaker's schedule: each goes
+ * `LEAD_MS` before its slot, one every 20 ms, so that those whose slot is less than `LEAD_MS` from
+ * the first go at once with the first, five of them for the 80 ms of the lead. The sent audio is
+ * laid out from where the schedule puts its first frame, `LEAD_MS` before the first goes, and the
+ * microphone hears it `ECHO_DELAY_MS` later, at `ECHO_SCALE` of its level when `echo` is true, with
+ * the noise of a room of its own beside it, 18 of rms.
  */
 export function makeScenario({ firstSentMs, frames, echo }: ScenarioOptions): Scenario {
   const sentSamples = makeNoise(frames * INTERCOM_FRAME_SAMPLES, 7);
   const sent = Array.from({ length: frames }, (_, index) => {
-    const goesAtMs = firstSentMs + Math.max(0, (index - 4) * INTERCOM_FRAME_MS);
+    const goesAtMs = firstSentMs + Math.max(0, index * INTERCOM_FRAME_MS - LEAD_MS);
     return {
       frame: toBytes(
         sentSamples.slice(index * INTERCOM_FRAME_SAMPLES, (index + 1) * INTERCOM_FRAME_SAMPLES),
@@ -68,7 +69,7 @@ export function makeScenario({ firstSentMs, frames, echo }: ScenarioOptions): Sc
     ...sent.flatMap(({ frame }) => downsampler.push(frame)),
     ...downsampler.flush(),
   ];
-  const streamAt = ((firstSentMs - 4 * INTERCOM_FRAME_MS) * 16 + ECHO_DELAY_MS * 16) | 0;
+  const streamAt = ((firstSentMs - LEAD_MS) * 16 + ECHO_DELAY_MS * 16) | 0;
   const length =
     Math.ceil((firstSentMs + frames * INTERCOM_FRAME_MS + 3000) / FRAME_MS) * FRAME_SAMPLES;
   const room = makeNoise(length, 99);

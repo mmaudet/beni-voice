@@ -3,9 +3,8 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { LEAD_MS } from '../adapters/nebi-intercom.ts';
 import { waitUntil } from '../adapters/wait-until.ts';
-import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { encodeIntercomFrames, INTERCOM_FRAME_MS, LEAD_MS } from '../audio/intercom-frames.ts';
 import { isRecord } from '../json.ts';
 import { findFreePort, makeTestTempDir, ROOT } from './support.ts';
 

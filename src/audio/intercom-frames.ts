@@ -15,6 +15,15 @@ export const INTERCOM_FRAME_SAMPLES = (INTERCOM_SAMPLE_RATE * INTERCOM_FRAME_MS)
 /** How many bytes a frame of the intercom holds: 1,920, as its samples are mono and 16-bit. */
 export const INTERCOM_FRAME_BYTES = INTERCOM_FRAME_SAMPLES * BYTES_PER_SAMPLE;
 
+/**
+ * How long before it plays a frame is sent: the robot buffers 100 to 300 ms of audio, and nebi's
+ * own speech keeps about four frames ahead (nebi's speaker.py, STREAM_LEAD_S). The end-to-end test
+ * of the cue's echo works out where nebi-cockpit's simulator echoes the end of the cue from it, and
+ * the measurement of the echo of Beni's own voice tells the first frames, which go all at once to
+ * get ahead, from the rest, which go on their schedule.
+ */
+export const LEAD_MS = 80;
+
 /** A WAV cut into the intercom's frames, or why it could not be. */
 export type IntercomAudio =
   | { readonly ok: true; readonly frames: readonly Uint8Array[] }

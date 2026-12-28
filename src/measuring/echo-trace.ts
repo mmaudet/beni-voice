@@ -1,6 +1,6 @@
 import { MicrophoneDownsampler } from '../audio/downsample.ts';
 import { type AudioFrame, FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
-import { INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { INTERCOM_FRAME_MS, LEAD_MS } from '../audio/intercom-frames.ts';
 import { type BlockLevels, EchoSums, SentAudio } from './echo-alignment.ts';
 import { median } from './statistics.ts';
 
@@ -17,9 +17,12 @@ const SENT_FRAME_SAMPLES = INTERCOM_FRAME_MS * SAMPLES_PER_MS;
 
 /**
  * The first sent frames go all at once, the speaker's way of getting ahead of the robot's playing,
- * and tell nothing of when the audio plays: the anchor is read from the frames after them.
+ * and tell nothing of when the audio plays: the anchor is read from the frames after them. Each
+ * frame goes LEAD_MS before its slot, so the first LEAD_MS / 20 go before the first slot is due
+ * and the next goes with them, and one more is taken for the burst, as a timer is late. That is 6
+ * with the 80 ms of the lead.
  */
-const FRAMES_IN_THE_BURST = 6;
+const FRAMES_IN_THE_BURST = LEAD_MS / INTERCOM_FRAME_MS + 2;
 
 /**
  * How many steady frames it takes to place the sent audio: two turns of the pattern in which the

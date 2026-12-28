@@ -1,4 +1,4 @@
-import { INTERCOM_FRAME_BYTES, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { INTERCOM_FRAME_BYTES, INTERCOM_FRAME_MS, LEAD_MS } from '../audio/intercom-frames.ts';
 import type { BodyCommandResult, BodySayResult, Clock } from '../conversation/ports.ts';
 import { makeServiceUrl } from '../http.ts';
 import { isRecord } from '../json.ts';
@@ -117,13 +117,6 @@ export type Listening =
  * beni-voice waits longer, so as to hear the cockpit's own reason when the robot is slow.
  */
 const REPLY_TIMEOUT_MS = 5_000;
-
-/**
- * How long before it plays a frame is sent: the robot buffers 100 to 300 ms of audio, and nebi's
- * own speech keeps about four frames ahead (nebi's speaker.py, STREAM_LEAD_S). The end-to-end test
- * of the cue's echo works out where nebi-cockpit's simulator echoes the end of the cue from it.
- */
-export const LEAD_MS = 80;
 
 /**
  * How long the intercom stays started once nothing needs it, as nebi keeps it after its own speech

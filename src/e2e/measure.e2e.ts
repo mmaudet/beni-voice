@@ -3,14 +3,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { LEAD_MS } from '../adapters/nebi-intercom.ts';
 import { makeSayVoice } from '../adapters/say-voice.ts';
 import { SILERO_MODEL_PATH } from '../adapters/silero-model.ts';
 import { startSileroVoiceDetector } from '../adapters/silero-vad.ts';
 import { findWakeWordSkipReason } from '../adapters/test-speech.ts';
 import { MicrophoneDownsampler } from '../audio/downsample.ts';
 import { FRAME_MS } from '../audio/frames.ts';
-import { encodeIntercomFrames, INTERCOM_FRAME_MS } from '../audio/intercom-frames.ts';
+import { encodeIntercomFrames, INTERCOM_FRAME_MS, LEAD_MS } from '../audio/intercom-frames.ts';
 import type { Config } from '../config.ts';
 import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import type { VoiceProvider } from '../conversation/ports.ts';
