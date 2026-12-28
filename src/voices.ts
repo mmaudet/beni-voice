@@ -38,10 +38,11 @@ const VOICE_FIRST_SAMPLES_LIMIT_MS = 2_000;
  */
 const VOICE_PIECE_GAP_LIMIT_MS = 2_000;
 /**
- * For the robot only, which speaks once the whole audio of an answer is rendered. Gradium renders
- * three short sentences, Beni's longest answer, in about 6 s, and Phonon in about 2 s. The voices
- * of the chain also share one budget, which leaves the last one the time to speak (see the
- * conversation's ROBOT_SPEECH_BUDGET_MS).
+ * For the robot only, whose body speaks once the whole audio of an answer is rendered. Gradium
+ * renders three short sentences, Beni's longest answer, in about 6 s, and Phonon in about 2 s. The
+ * voices of the chain also share one budget, which leaves the last one the time to speak (see the
+ * conversation's ROBOT_SPEECH_BUDGET_MS). The robot's speaker says the audio as it comes, as the
+ * Mac does, so with it the voices have no such limit (#150).
  */
 const VOICE_ROBOT_LIMIT_MS = 10_000;
 
@@ -59,12 +60,19 @@ export const PHONON_FIXES: Readonly<Record<PhononProblemKind, string>> = {
     'server again with: scripts/phonon.sh stop, then scripts/phonon.sh start',
 };
 
-/** What Phonon and Gradium may take; the robot speaks once the whole audio of an answer is rendered. */
-export function makeVoiceLimits(output: OutputSettings['kind']): SpeechLimits {
+/**
+ * What Phonon and Gradium may take. The robot's body speaks once the whole audio of an answer is
+ * rendered, so the whole is limited; its speaker says the audio as it comes, as the Mac's does, so
+ * with it, when the robot streaming is on, the voices take as long as they need.
+ */
+export function makeVoiceLimits(
+  output: OutputSettings['kind'],
+  robotStreaming = false,
+): SpeechLimits {
   return {
     firstSamplesLimitMs: VOICE_FIRST_SAMPLES_LIMIT_MS,
     pieceGapLimitMs: VOICE_PIECE_GAP_LIMIT_MS,
-    wholeLimitMs: output === 'robot' ? VOICE_ROBOT_LIMIT_MS : null,
+    wholeLimitMs: output === 'robot' && !robotStreaming ? VOICE_ROBOT_LIMIT_MS : null,
   };
 }
 
@@ -109,6 +117,8 @@ export interface VoiceStartupSettings {
   readonly voices: VoiceSettings;
   readonly language: SessionLanguage;
   readonly output: Pick<OutputSettings, 'kind'>;
+  /** Whether the robot's speaker says the voices as they render; off when absent. */
+  readonly robotStreaming?: boolean;
 }
 
 /** What the start of the voice chain asks of the outside, which a test replaces. */
@@ -179,7 +189,7 @@ export async function startVoices(
     );
     remedies.push(`Gradium: ${fix}`);
   }
-  const limits = makeVoiceLimits(settings.output.kind);
+  const limits = makeVoiceLimits(settings.output.kind, settings.robotStreaming);
   const phononOptions: PhononVoiceOptions = {
     url: voiceSettings.phononUrl,
     voices: voiceSettings.phonon,

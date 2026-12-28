@@ -84,6 +84,26 @@ describe('what Phonon and Gradium may take', () => {
       wholeLimitMs: 10_000,
     });
   });
+
+  it('lets the robot speak a whole answer for as long as it takes when its speaker says the audio as it comes, with the 2 s for the first samples and between pieces that the Mac has', () => {
+    expect(makeVoiceLimits('robot', true)).toEqual(makeVoiceLimits('mac'));
+    expect(makeVoiceLimits('robot', true)).toEqual({
+      firstSamplesLimitMs: 2_000,
+      pieceGapLimitMs: 2_000,
+      wholeLimitMs: null,
+    });
+  });
+
+  it.each([
+    ['mac', true],
+    ['mac', false],
+    ['robot', false],
+  ] as const)(
+    'keeps the limits of the %s output as they were when the robot streaming is %s',
+    (output, robotStreaming) => {
+      expect(makeVoiceLimits(output, robotStreaming)).toEqual(makeVoiceLimits(output));
+    },
+  );
 });
 
 describe('what the presenter can do about each thing that keeps Phonon from speaking', () => {
@@ -280,5 +300,23 @@ describe('the start of the voice chain, which beni-voice and the command that me
     );
 
     expect(seen).toEqual([10_000]);
+  });
+
+  it('puts no limit on the whole of a voice when the robot says the audio as it comes', async () => {
+    const seen: (number | null)[] = [];
+    const { ports } = makeStartupPorts({
+      fetchPhononProblem: (options) => {
+        seen.push(options.limits.wholeLimitMs);
+        return Promise.resolve(null);
+      },
+    });
+
+    await startVoices(
+      { ...STARTUP_SETTINGS, output: { kind: 'robot' }, robotStreaming: true },
+      new AbortController().signal,
+      ports,
+    );
+
+    expect(seen).toEqual([null]);
   });
 });
