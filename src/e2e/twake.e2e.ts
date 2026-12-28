@@ -40,6 +40,15 @@ const UNREAD_MAIL_LISTED = 100;
  */
 const UNREAD_MAIL_CHECKED = 50;
 
+/** How many days of chat mentions the mention test lists, the most that get_mentions gives. */
+const MENTIONS_DAYS = 30;
+
+/** How many chat mentions the mention test lists, the most that get_mentions gives. */
+const MENTIONS_LISTED = 100;
+
+/** One day, in milliseconds. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /** The most chat rooms that list_rooms gives. */
 const ROOMS_LISTED = 200;
 
@@ -224,23 +233,44 @@ describe('Beni with the Twake services and the real language model', () => {
     );
   });
 
+  // Which mentions the model reads is its own to choose: those of the last three days, which
+  // get_mentions gives by default, unless it asks for another window. The answer keeps of a tool
+  // use its name, its duration and its outcome, not its arguments or its result (see ToolUse), so
+  // the test cannot list what Beni read. It lists every mention that get_mentions can give, those
+  // of the last 30 days, 100 at most, before the answer and after it, as mentions arrive meanwhile,
+  // and takes any of their senders and any of their rooms, as whole words. Its failure messages say
+  // how many mentions it listed and since when, and quote none of them.
   it('names who mentioned the presenter in the chat and where, and leaves the rooms unread', async () => {
-    const mentions = await fetchMentions();
-    const unreadBefore = await fetchUnreadRoomIds();
-    if (mentions.length === 0) {
+    const since = computeMentionsSince(SYSTEM_CLOCK.wallTime().moment);
+    const recent = await fetchMentions({});
+    if (recent.length === 0) {
       throw new Error('these tests need a chat mention in the last three days');
     }
+    const month = { since, limit: MENTIONS_LISTED };
+    const [mentionsBefore, unreadBefore] = await Promise.all([
+      fetchMentions(month),
+      fetchUnreadRoomIds(),
+    ]);
 
     const answer = await brain.answer('Qui m’a mentionné dans le chat ?', []);
-    const unreadAfter = new Set(await fetchUnreadRoomIds());
+    const [mentionsAfter, unreadAfterIds] = await Promise.all([
+      fetchMentions(month),
+      fetchUnreadRoomIds(),
+    ]);
+    const unreadAfter = new Set(unreadAfterIds);
 
     expect(answer.ok, answer.ok ? 'answered' : answer.error).toBe(true);
     expect(findSpeechProblems(answer.ok ? answer.text : '')).toEqual([]);
     expect(hasRead(answer, SOURCES.chat, 'get_mentions')).toBe(true);
-    const said = answer.ok ? normalizeWords(answer.text).join(' ') : '';
-    const isSaid = (words: readonly string[]): boolean => words.some((word) => said.includes(word));
-    expect(mentions.some(({ senderWords }) => isSaid(senderWords))).toBe(true);
-    expect(mentions.some(({ roomWords }) => isSaid(roomWords))).toBe(true);
+    const said = answer.ok ? answer.text : '';
+    const mentions = [...mentionsBefore, ...mentionsAfter];
+    const senderWords = mentions.flatMap(({ senderWords }) => senderWords);
+    const roomWords = mentions.flatMap(({ roomWords }) => roomWords);
+    const listed = describeMentionsListed(since, mentionsBefore.length, mentionsAfter.length);
+    const hasSaidASender = hasSaidWord(said, senderWords);
+    const hasSaidARoom = hasSaidWord(said, roomWords);
+    expect(hasSaidASender, `Beni names none of the senders of ${listed}`).toBe(true);
+    expect(hasSaidARoom, `Beni names none of the rooms of ${listed}`).toBe(true);
     expect(unreadBefore.every((id) => unreadAfter.has(id))).toBe(true);
   });
 
@@ -332,9 +362,14 @@ async function fetchUnreadMail(where: { readonly mailboxId?: string }): Promise<
   });
 }
 
-/** The presenter's latest mentions in the chat, as get_mentions gives them by default. */
-async function fetchMentions(): Promise<ListedChatMessage[]> {
-  const listed = await fetchToolJson(SOURCES.chat, 'get_mentions', {});
+/**
+ * The presenter's mentions in the chat, as get_mentions gives them with these arguments: with none,
+ * those of the last three days that it gives by default.
+ */
+async function fetchMentions(
+  args: Readonly<Record<string, unknown>>,
+): Promise<ListedChatMessage[]> {
+  const listed = await fetchToolJson(SOURCES.chat, 'get_mentions', args);
   const mentions: unknown = isRecord(listed) ? listed.mentions : null;
   if (!Array.isArray(mentions)) {
     throw new Error('Twake Chat gave no list of mentions');
@@ -346,6 +381,27 @@ async function fetchMentions(): Promise<ListedChatMessage[]> {
     const room = typeof mention.room.name === 'string' ? mention.room.name : '';
     return [{ senderWords: computeSenderWords(mention), roomWords: normalizeWords(room) }];
   });
+}
+
+/**
+ * Where the mention test's window starts, as get_mentions takes its `since`: a date and time in ISO
+ * 8601, in UTC, to the second, such as 2026-11-28T10:23:45Z.
+ */
+function computeMentionsSince(now: Date): string {
+  const start = new Date(now.getTime() - MENTIONS_DAYS * DAY_MS);
+  return `${start.toISOString().slice(0, 19)}Z`;
+}
+
+/**
+ * What the mention test compared an answer with, for its failure messages: the period, and how many
+ * mentions each of its two reads gave. It says nothing of the mentions themselves.
+ */
+function describeMentionsListed(since: string, before: number, after: number): string {
+  return (
+    `the mentions that get_mentions gave for the last ${String(MENTIONS_DAYS)} days ` +
+    `(since ${since}, ${String(MENTIONS_LISTED)} at most per read): ` +
+    `${String(before)} before the answer, ${String(after)} after it`
+  );
 }
 
 /** The unread chat messages, room by room, as get_unread gives them by default. */
