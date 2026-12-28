@@ -11,6 +11,14 @@ import { median } from './statistics.ts';
  */
 export const MAX_DELAY_MS = 1500;
 
+/**
+ * How far to each side of the echo's delay the short filter reaches, in ms: 2 ms is 32 samples of
+ * the microphone's 16 kHz, so that the filter has 65 taps. It is what a speaker, its housing and the
+ * first reflections of a room smear an echo over; the reverberation of a room is far longer, and is
+ * not modelled.
+ */
+export const FILTER_HALF_WIDTH_MS = 2;
+
 /** The samples of the microphone's 16 kHz audio in each ms, and in each frame that is sent. */
 const SAMPLES_PER_MS = MICROPHONE_SAMPLE_RATE / 1000;
 const SENT_FRAME_SAMPLES = INTERCOM_FRAME_MS * SAMPLES_PER_MS;
@@ -66,7 +74,10 @@ export interface EchoReading {
  */
 export class EchoTrace {
   readonly #downsampler = new MicrophoneDownsampler();
-  readonly #sums = new EchoSums(MAX_DELAY_MS * SAMPLES_PER_MS);
+  readonly #sums = new EchoSums(
+    MAX_DELAY_MS * SAMPLES_PER_MS,
+    FILTER_HALF_WIDTH_MS * SAMPLES_PER_MS,
+  );
   /** For each steady sent frame, where its slot would put the stream's start: the frame's position, less its slots. */
   readonly #offsets: number[] = [];
   /** The sent audio before the stream is placed, in frames of the microphone's rate. */

@@ -11,6 +11,27 @@ import { INTERCOM_FRAME_MS, INTERCOM_FRAME_SAMPLES, LEAD_MS } from '../audio/int
 export const ECHO_DELAY_MS = 360;
 export const ECHO_SCALE = 0.5;
 
+/** One copy of the sent audio in the echo: where it lies, in samples of the microphone, and its scale. */
+export interface EchoTap {
+  /** How many samples after the echo's delay the copy lies; before it when negative. */
+  readonly offsetSamples: number;
+  readonly scale: number;
+}
+
+/** An echo that is one copy of the sent audio, at the delay and scale of the scenarios. */
+export const SINGLE_ECHO: readonly EchoTap[] = [{ offsetSamples: 0, scale: ECHO_SCALE }];
+
+/**
+ * An echo that is three copies of the sent audio, 6 samples (0.375 ms) apart, at 0.3, 0.5 and -0.2 of
+ * its level: how a speaker and a room smear an echo. The 6 kHz of the audio that the microphone
+ * keeps makes copies 6 samples apart all but unlike one another.
+ */
+export const SMEARED_ECHO: readonly EchoTap[] = [
+  { offsetSamples: -6, scale: 0.3 },
+  { offsetSamples: 0, scale: ECHO_SCALE },
+  { offsetSamples: 6, scale: -0.2 },
+];
+
 /** Noise that no delay but its own matches: the same for the same seed, whatever the platform. */
 export function makeNoise(length: number, seed: number): Int16Array {
   const noise = new Int16Array(length);
@@ -41,8 +62,10 @@ export interface ScenarioOptions {
   readonly firstSentMs: number;
   /** How many frames of 20 ms are sent. */
   readonly frames: number;
-  /** Whether the microphone hears the sent audio back, at `ECHO_DELAY_MS` and `ECHO_SCALE`. */
+  /** Whether the microphone hears the sent audio back, at `ECHO_DELAY_MS`, as `taps` say. */
   readonly echo: boolean;
+  /** The copies of the sent audio that make the echo: a single one at `ECHO_SCALE` by default. */
+  readonly taps?: readonly EchoTap[];
 }
 
 /**
@@ -50,10 +73,15 @@ export interface ScenarioOptions {
  * `LEAD_MS` before its slot, one every 20 ms, so that those whose slot is less than `LEAD_MS` from
  * the first go at once with the first, five of them for the 80 ms of the lead. The sent audio is
  * laid out from where the schedule puts its first frame, `LEAD_MS` before the first goes, and the
- * microphone hears it `ECHO_DELAY_MS` later, at `ECHO_SCALE` of its level when `echo` is true, with
- * the noise of a room of its own beside it, 18 of rms.
+ * microphone hears it `ECHO_DELAY_MS` later, at `ECHO_SCALE` of its level when `echo` is true, or
+ * through the copies that `taps` give, with the noise of a room of its own beside it, 18 of rms.
  */
-export function makeScenario({ firstSentMs, frames, echo }: ScenarioOptions): Scenario {
+export function makeScenario({
+  firstSentMs,
+  frames,
+  echo,
+  taps = SINGLE_ECHO,
+}: ScenarioOptions): Scenario {
   const sentSamples = makeNoise(frames * INTERCOM_FRAME_SAMPLES, 7);
   const sent = Array.from({ length: frames }, (_, index) => {
     const goesAtMs = firstSentMs + Math.max(0, index * INTERCOM_FRAME_MS - LEAD_MS);
@@ -80,8 +108,10 @@ export function makeScenario({ firstSentMs, frames, echo }: ScenarioOptions): Sc
   if (echo) {
     for (const [frameIndex, frame] of heardSent.entries()) {
       for (const [offset, sample] of frame.entries()) {
-        const at = streamAt + frameIndex * FRAME_SAMPLES + offset;
-        samples[at] = (samples[at] ?? 0) + Math.round(ECHO_SCALE * sample);
+        for (const tap of taps) {
+          const at = streamAt + tap.offsetSamples + frameIndex * FRAME_SAMPLES + offset;
+          samples[at] = (samples[at] ?? 0) + Math.round(tap.scale * sample);
+        }
       }
     }
   }

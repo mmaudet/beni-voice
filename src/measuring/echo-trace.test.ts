@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { ECHO_DELAY_MS, ECHO_SCALE, makeScenario, type Scenario } from './echo-scenario.ts';
+import {
+  ECHO_DELAY_MS,
+  ECHO_SCALE,
+  makeScenario,
+  type Scenario,
+  SMEARED_ECHO,
+} from './echo-scenario.ts';
 import { EchoTrace } from './echo-trace.ts';
 
 // Beni sends 20 ms frames of 48 kHz audio to the robot, the first five at once and then one every 20
@@ -81,6 +87,37 @@ describe('the echo of the audio that is sent to the robot', () => {
     expect(answer.leftRms).toBeLessThan(20);
   });
 
+  it('is left to the room alone by a short filter when the echo is smeared a few samples, where the single delay and scale leave most of it', () => {
+    const trace = new EchoTrace();
+    readScenario(
+      trace,
+      makeScenario({ firstSentMs: 1013, frames: 200, echo: true, taps: SMEARED_ECHO }),
+    );
+
+    const { delayMs, scale, blocks, answer } = trace.read();
+
+    // The echo is three copies of the sent audio, 6 samples apart, at 0.3, 0.5 and -0.2 of its
+    // level, which the 6 kHz of the audio keeps from being the same: the strongest is the delay
+    // that is found, and its scale is about its own. The sent noise's rms of 577 gives the
+    // microphone an echo of 577 * sqrt(0.09 + 0.25 + 0.04) = 356. The delay and the scale of the
+    // strongest copy leave the other two, 577 * sqrt(0.09 + 0.04) = 208, with the room's 18 beside
+    // them; the filter, which has all three taps, leaves the room's 18 alone.
+    expect(Math.abs((delayMs ?? 0) - ECHO_DELAY_MS)).toBeLessThanOrEqual(ANCHOR_TOLERANCE_MS);
+    expect(scale).toBeCloseTo(0.5, 1);
+    for (const { micRms, leftRms, filteredRms } of blocks.slice(1, 4)) {
+      expect(micRms).toBeGreaterThan(330);
+      expect(micRms).toBeLessThan(380);
+      expect(leftRms).toBeGreaterThan(190);
+      expect(leftRms).toBeLessThan(230);
+      expect(filteredRms).toBeGreaterThan(16);
+      expect(filteredRms).toBeLessThan(20);
+    }
+    // Over the whole answer, with the seconds before and after the echo, where only the room is.
+    expect(answer.leftRms).toBeGreaterThan(140);
+    expect(answer.filteredRms).toBeGreaterThan(16);
+    expect(answer.filteredRms).toBeLessThan(20);
+  });
+
   it('is not found when the microphone hears none, and then all of each block is left', () => {
     const trace = new EchoTrace();
     readScenario(trace, makeScenario({ firstSentMs: 1013, frames: 200, echo: false }));
@@ -93,6 +130,7 @@ describe('the echo of the audio that is sent to the robot', () => {
       expect(leftRms).toBe(micRms);
     }
     expect(reading.answer.leftRms).toBe(reading.answer.micRms);
+    expect(reading.answer.filteredRms).toBe(reading.answer.micRms);
   });
 
   it('cannot be placed before enough of the sent audio has gone to place it', () => {

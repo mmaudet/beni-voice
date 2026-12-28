@@ -187,29 +187,123 @@ describe('the echo of the sent audio in the microphone', () => {
   });
 });
 
+describe('the echo of the sent audio in the microphone, through a short filter', () => {
+  // Three impulses of the sent audio, 100, -60 and 80 at positions 10, 30 and 50, which are far
+  // enough apart for a filter of three taps never to meet two of them. The microphone hears each
+  // through three delays: 0.2 of it 4 samples later, 0.5 of it 5 samples later and -0.1 of it 6
+  // samples later, the way a speaker and a room smear an echo, with a room of its own: a 2 at
+  // position 3 and a -3 at position 60, which nothing sent explains.
+
+  function makeImpulses(): SentAudio {
+    const sent = new SentAudio(0);
+    const samples = Array.from({ length: 60 }, () => 0);
+    samples[10] = 100;
+    samples[30] = -60;
+    samples[50] = 80;
+    sent.append(samples);
+    return sent;
+  }
+
+  function makeSmearedMicrophone(): number[] {
+    const microphone = Array.from({ length: 64 }, () => 0);
+    for (const [position, amplitude] of [
+      [10, 100],
+      [30, -60],
+      [50, 80],
+    ] as const) {
+      microphone[position + 4] = 0.2 * amplitude;
+      microphone[position + 5] = 0.5 * amplitude;
+      microphone[position + 6] = -0.1 * amplitude;
+    }
+    microphone[3] = 2;
+    microphone[60] = -3;
+    return microphone;
+  }
+
+  it('leaves the room alone once its three delays are taken out, where one delay and its scale leave more', () => {
+    const sums = new EchoSums(8, 1);
+    sums.addBlock(makeImpulses(), 0, makeSmearedMicrophone());
+
+    const echo = sums.find();
+    const [block] = sums.levelsLeft(echo);
+
+    // The single delay is the strongest, 5 samples at 0.5: the sums are 0.5 * 20,000 = 10,000 against
+    // the 20,000 of the impulses' own energy (100^2 + 60^2 + 80^2). The microphone holds 6,000 of echo,
+    // 0.3 of 20,000, and 13 of room. The single delay and scale take out 5,000, and leave the 1,000
+    // that the other two delays hold (0.04 + 0.01 of 20,000) with the room's 13: 1,013 over the
+    // block's 64 samples. The filter has the three delays: it takes out all 6,000, and leaves the 13.
+    expect(echo).toMatchObject({ found: true, lag: 5 });
+    expect(block?.micRms).toBeCloseTo(Math.sqrt(6013 / 64), 9);
+    expect(block?.leftRms).toBeCloseTo(Math.sqrt(1013 / 64), 9);
+    expect(block?.filteredRms).toBeCloseTo(Math.sqrt(13 / 64), 5);
+  });
+
+  it('leaves what one delay and its scale leave when it has no tap beyond that delay', () => {
+    const sums = new EchoSums(8);
+    sums.addBlock(makeImpulses(), 0, makeSmearedMicrophone());
+
+    const [block] = sums.levelsLeft(sums.find());
+
+    expect(block?.filteredRms).toBeCloseTo(block?.leftRms ?? Number.NaN, 9);
+  });
+
+  it('takes the taps from all the blocks together, and each block has its own level left', () => {
+    // The impulses, and the microphone smeared the same way, in two blocks of 32 positions: the
+    // first holds the echo of the impulse at 10, which is at positions 14 to 16, and the room's 2,
+    // and the second the echoes of the impulses at 30 and 50, and the room's -3.
+    const sent = makeImpulses();
+    const microphone = makeSmearedMicrophone();
+    const sums = new EchoSums(8, 1);
+    sums.addBlock(sent, 0, microphone.slice(0, 32));
+    sums.addBlock(sent, 32, microphone.slice(32));
+
+    const [first, second] = sums.levelsLeft(sums.find());
+
+    // The three impulses give the same taps as they do in one block, and each block is left with its
+    // room: the first with its 2, which is 4 of energy over 32 samples, the second with its -3,
+    // which is 9 over 32.
+    expect(first?.filteredRms).toBeCloseTo(Math.sqrt(4 / 32), 5);
+    expect(second?.filteredRms).toBeCloseTo(Math.sqrt(9 / 32), 5);
+  });
+
+  it('leaves the whole microphone when no echo was found', () => {
+    const microphone = Array.from({ length: 64 }, () => 0);
+    microphone[3] = 5;
+    const sums = new EchoSums(8, 1);
+    sums.addBlock(makeImpulses(), 0, microphone);
+
+    const [block] = sums.levelsLeft(sums.find());
+
+    expect(block?.filteredRms).toBe(block?.micRms);
+    expect(block?.leftRms).toBe(block?.micRms);
+  });
+});
+
 describe('the levels of the blocks, over all of them', () => {
   it('are the roots of the mean energies of the blocks, each block counting for its samples', () => {
     const blocks: BlockLevels[] = [
-      { samples: 4, micRms: 2, leftRms: 1 },
-      { samples: 12, micRms: 4, leftRms: 2 },
+      { samples: 4, micRms: 2, leftRms: 1, filteredRms: 0.5 },
+      { samples: 12, micRms: 4, leftRms: 2, filteredRms: 1 },
     ];
 
     const overall = combineLevels(blocks);
 
     // The microphone's energy is 4 * 2^2 + 12 * 4^2 = 16 + 192 = 208 over 16 samples, which is 13,
-    // and what is left is 4 * 1^2 + 12 * 2^2 = 4 + 48 = 52 over 16, which is 3.25.
+    // what is left is 4 * 1^2 + 12 * 2^2 = 4 + 48 = 52 over 16, which is 3.25, and what the filter
+    // leaves is 4 * 0.5^2 + 12 * 1^2 = 1 + 12 = 13 over 16, which is 0.8125.
     expect(overall.samples).toBe(16);
     expect(overall.micRms).toBeCloseTo(Math.sqrt(13), 12);
     expect(overall.leftRms).toBeCloseTo(Math.sqrt(3.25), 12);
+    expect(overall.filteredRms).toBeCloseTo(Math.sqrt(0.8125), 12);
   });
 
   it('are those of the one block when there is one', () => {
-    const overall = combineLevels([{ samples: 16_000, micRms: 289, leftRms: 18 }]);
+    const overall = combineLevels([{ samples: 16_000, micRms: 289, leftRms: 18, filteredRms: 12 }]);
 
-    expect(overall).toEqual({ samples: 16_000, micRms: 289, leftRms: 18 });
+    expect(overall).toEqual({ samples: 16_000, micRms: 289, leftRms: 18, filteredRms: 12 });
   });
 
   it('are silence for no block', () => {
-    expect(combineLevels([])).toEqual({ samples: 0, micRms: 0, leftRms: 0 });
+    expect(combineLevels([])).toEqual({ samples: 0, micRms: 0, leftRms: 0, filteredRms: 0 });
   });
 });

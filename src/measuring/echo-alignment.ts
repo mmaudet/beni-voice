@@ -1,3 +1,4 @@
+import { energyLeft, gramOfBlock, placeFilter, solveFilter } from './echo-filter.ts';
 import { fft, nextPowerOfTwo } from './fft.ts';
 
 // What is left of the audio that Beni sends to the robot, in what the robot's microphone hears of
@@ -103,8 +104,13 @@ export interface BlockLevels {
   readonly samples: number;
   /** The root mean square of the block's samples. */
   readonly micRms: number;
-  /** The root mean square of what is left of the block once the echo is taken out. */
+  /** The root mean square of what is left of the block once the delayed, scaled audio is taken out. */
   readonly leftRms: number;
+  /**
+   * The root mean square of what is left of the block once the output of the short filter on the sent
+   * audio, around that delay, is taken out. It is `leftRms` when the filter has no tap but the delay.
+   */
+  readonly filteredRms: number;
 }
 
 /**
@@ -124,12 +130,17 @@ export function combineLevels(blocks: readonly BlockLevels[]): BlockLevels {
     samples,
     micRms: rootMeanSquare((block) => block.micRms),
     leftRms: rootMeanSquare((block) => block.leftRms),
+    filteredRms: rootMeanSquare((block) => block.filteredRms),
   };
 }
 
 /** What a block of the microphone left behind: sums, which hold none of its audio. */
 interface Block {
   readonly samples: number;
+  /** Where the block begins, on the microphone's axis. */
+  readonly position: number;
+  /** The sent audio that the block was summed against: shared by all the blocks, and not copied. */
+  readonly sent: SentAudio;
   /** The energy of the block: the sum of the squares of its samples. */
   readonly energy: number;
   /** For each delay, the sum of the products of the block's samples and the sent audio delayed by it. */
@@ -143,13 +154,20 @@ interface Block {
  * `lags` - 1 samples. A delay explains the share of the microphone's energy that the sent audio,
  * delayed by it and scaled to match, can take out; the best delay is the one that explains most,
  * and the scale is the one that explains most at that delay.
+ *
+ * Besides that single delay and scale, a short filter on the sent audio, of `filterHalfWidth` taps to
+ * each side of the best delay, is fitted over all the blocks together, from the sums that they left
+ * and the sent audio, which is held for the run: the microphone's audio is not needed again. With no
+ * half width, the filter is the best delay alone.
  */
 export class EchoSums {
   readonly lags: number;
+  readonly #filterHalfWidth: number;
   readonly #blocks: Block[] = [];
 
-  constructor(lags: number) {
+  constructor(lags: number, filterHalfWidth = 0) {
     this.lags = lags;
+    this.#filterHalfWidth = filterHalfWidth;
   }
 
   /**
@@ -172,7 +190,7 @@ export class EchoSums {
       sentEnergy[lag] = sent.energyBetween(position - lag, position + samples - lag);
     }
     const cross = this.#correlate(sent, position, microphone);
-    this.#blocks.push({ samples, energy, cross, sentEnergy });
+    this.#blocks.push({ samples, position, sent, energy, cross, sentEnergy });
   }
 
   /** The echo that the blocks so far hold: the delay and the scale that take most out of them. */
@@ -205,24 +223,67 @@ export class EchoSums {
 
   /**
    * The level of each block, in the order that they were added, and the level of what is left of it
-   * once the echo is taken out. Nothing is taken out of a block when no echo was found, so that
-   * what is left is the microphone's whole.
+   * once the echo is taken out, by the delay and the scale alone and by the short filter around the
+   * delay. Nothing is taken out of a block when no echo was found, so that what is left is the
+   * microphone's whole.
    */
   levelsLeft(echo: Echo): BlockLevels[] {
-    return this.#blocks.map((block) => {
+    const filtered = echo.found ? this.#energiesLeftByTheFilter(echo.lag) : null;
+    return this.#blocks.map((block, index) => {
       const micRms = Math.sqrt(block.energy / block.samples);
       if (!echo.found) {
-        return { samples: block.samples, micRms, leftRms: micRms };
+        return { samples: block.samples, micRms, leftRms: micRms, filteredRms: micRms };
       }
       const cross = block.cross[echo.lag] ?? 0;
       const sentEnergy = block.sentEnergy[echo.lag] ?? 0;
       const left = block.energy - 2 * echo.scale * cross + echo.scale * echo.scale * sentEnergy;
+      const leftRms = Math.sqrt(Math.max(0, left) / block.samples);
+      const filteredEnergy = filtered?.[index];
       return {
         samples: block.samples,
         micRms,
-        leftRms: Math.sqrt(Math.max(0, left) / block.samples),
+        leftRms,
+        // A filter that has no solution leaves what the delay and the scale leave.
+        filteredRms:
+          filteredEnergy === undefined ? leftRms : Math.sqrt(filteredEnergy / block.samples),
       };
     });
+  }
+
+  /**
+   * The energy that the short filter around `lag` leaves of each block, its taps fitted over all the
+   * blocks together; null when the sums have no solution.
+   */
+  #energiesLeftByTheFilter(lag: number): readonly number[] | null {
+    const place = placeFilter(lag, this.#filterHalfWidth, this.lags);
+    const grams = this.#blocks.map((block) =>
+      gramOfBlock(block.sent, place, block.position, block.samples),
+    );
+    const targets = this.#blocks.map((block) =>
+      block.cross.slice(place.firstLag, place.firstLag + place.taps),
+    );
+    const gram = new Float64Array(place.taps * place.taps);
+    const target = new Float64Array(place.taps);
+    for (const [index, blockGram] of grams.entries()) {
+      for (const [entry, value] of blockGram.entries()) {
+        gram[entry] = (gram[entry] ?? 0) + value;
+      }
+      for (const [tap, value] of (targets[index] ?? new Float64Array(0)).entries()) {
+        target[tap] = (target[tap] ?? 0) + value;
+      }
+    }
+    const taps = solveFilter(gram, place.taps, target);
+    if (taps === null) {
+      return null;
+    }
+    return this.#blocks.map((block, index) =>
+      energyLeft(
+        block.energy,
+        taps,
+        targets[index] ?? new Float64Array(0),
+        grams[index] ?? new Float64Array(0),
+      ),
+    );
   }
 
   /**
