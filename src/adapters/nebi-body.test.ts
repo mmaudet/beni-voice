@@ -1195,8 +1195,12 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
       expect((await newer.run(body)).ok).toBe(false);
       cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('BALANCING') }));
 
+      // The body logs the hand-back once the cockpit has answered the request that it recorded.
       expect(
-        await waitUntil(() => findLedRequests(cockpit).length > 2, STOP_SHOWN_BY_DEFAULT_MS),
+        await waitUntil(
+          () => logs.some(({ event }) => event === 'leds_handed_back'),
+          STOP_SHOWN_BY_DEFAULT_MS,
+        ),
       ).toBe(true);
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, RELEASE_REQUEST]);
       // What the stop hands back is the color that is on the eyes, not the change that failed.
