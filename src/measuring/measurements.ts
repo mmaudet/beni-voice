@@ -1,8 +1,11 @@
 import type { MicrophoneInput } from '../config.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
+import type { AnswerOutput } from './answers.ts';
 import type { CueOutput } from './cue.ts';
 import { CueEcho } from './cue-echo.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
+import type { OwnVoiceCondition } from './own-voice-condition.ts';
+import { OwnVoiceSeries } from './own-voice-series.ts';
 import { PhraseEnd, WAKE_PHRASES } from './phrase-end.ts';
 import type { RangeCondition } from './range-condition.ts';
 import { RangeSeries } from './range-series.ts';
@@ -34,9 +37,10 @@ import {
  *
  * What `MAKERS` makes is the run that the session drives: a runner of the measurement's tries for
  * most, and, for a measurement that is run at several conditions one after the other, such as the
- * range (range-series.ts), a run of its own that has a runner for each condition.
+ * range (range-series.ts) and the wake word over Beni's own voice (own-voice-series.ts), a run of
+ * its own that has a runner for each condition.
  */
-export const MEASUREMENTS = ['phrase-end', 'cue-echo', 'range'] as const;
+export const MEASUREMENTS = ['phrase-end', 'cue-echo', 'range', 'own-voice'] as const;
 
 export type MeasurementName = (typeof MEASUREMENTS)[number];
 
@@ -46,12 +50,16 @@ export interface MeasurementSettings {
   readonly wakeWord: WakeWordMeter;
   /** Beni's output, through which the cue is said; null where the command has none to say. */
   readonly cue: CueOutput | null;
+  /** Beni's output, through which its long answers are said; null where the command has none to say. */
+  readonly answers: AnswerOutput | null;
   /** The session's language, in which the operator says the wake phrase. */
   readonly language: SessionLanguage;
   /** How much silence ends a question, as the question's settings have it. */
   readonly questionSilenceMs: number;
   /** The conditions that the range is run at, in order, which the operator states; none for the others. */
   readonly conditions: readonly RangeCondition[];
+  /** The conditions that the wake word over Beni's own voice is run at, in order; none for the others. */
+  readonly ownVoiceConditions: readonly OwnVoiceCondition[];
 }
 
 /** Makes the run of a measurement whose tries are all of one kind: a runner of them. */
@@ -93,6 +101,20 @@ const MAKERS: Readonly<
       debounceMs: settings.wakeWord.debounceMs,
       runner,
     }),
+  'own-voice': (settings, runner) => {
+    if (settings.answers === null) {
+      // The command renders the answers, or refuses, before it runs this measurement: only a bug gets here.
+      throw new Error(
+        'the wake word over Beni own voice is measured through an output that says answers',
+      );
+    }
+    return new OwnVoiceSeries({
+      conditions: settings.ownVoiceConditions,
+      answers: settings.answers,
+      language: settings.language,
+      runner,
+    });
+  },
 };
 
 /** Makes the run that the session drives for a measurement, from what it is made from and run with. */
@@ -104,10 +126,15 @@ export function makeTriesRun(
   return MAKERS[name](settings, runner);
 }
 
+/** The kinds of conditions that the operator names after a measurement, and that it is run at. */
+export type ConditionKind = 'range' | 'own-voice';
+
 /** What a measurement takes beyond its name, which the command asks for or refuses before it starts. */
 interface Takes {
-  /** Whether the operator names after it the conditions that it is run at, one after the other. */
-  readonly conditions: boolean;
+  /** The kind of conditions that the operator names after it, one after the other; null for none. */
+  readonly conditions: ConditionKind | null;
+  /** What the refusal calls it, when its name does not read in a sentence: the name by default. */
+  readonly called?: string;
   /**
    * Why only the robot's microphone can measure it, as the refusal says it; null when the Mac's
    * microphone measures it too.
@@ -116,18 +143,25 @@ interface Takes {
 }
 
 const TAKES: Readonly<Record<MeasurementName, Takes>> = {
-  'phrase-end': { conditions: false, onlyTheRobotsMicrophone: null },
-  'cue-echo': { conditions: false, onlyTheRobotsMicrophone: null },
+  'phrase-end': { conditions: null, onlyTheRobotsMicrophone: null },
+  'cue-echo': { conditions: null, onlyTheRobotsMicrophone: null },
   range: {
-    conditions: true,
+    conditions: 'range',
     onlyTheRobotsMicrophone:
       "the distances and the postures that it is run at are the robot's, and so is the gain " +
       "that it leads to, which the Mac's microphone would say nothing of",
   },
+  'own-voice': {
+    conditions: 'own-voice',
+    called: "wake word over Beni's own voice",
+    onlyTheRobotsMicrophone:
+      "what it measures is Beni's voice coming back from the robot's speaker into the robot's " +
+      "microphone, which the Mac's microphone would say nothing of",
+  },
 };
 
-/** Whether the operator names after the measurement the conditions that it is run at. */
-export function takesConditions(name: MeasurementName): boolean {
+/** The kind of conditions that the operator names after the measurement; null when it has none. */
+export function findConditionKind(name: MeasurementName): ConditionKind | null {
   return TAKES[name].conditions;
 }
 
@@ -139,12 +173,12 @@ export function findMicrophoneRefusal(
   name: MeasurementName,
   microphone: MicrophoneInput,
 ): string | null {
-  const reason = TAKES[name].onlyTheRobotsMicrophone;
+  const { called, onlyTheRobotsMicrophone: reason } = TAKES[name];
   if (reason === null || microphone === 'robot') {
     return null;
   }
   return (
-    `The ${name} is measured through the robot's microphone only: ${reason}. ` +
+    `The ${called ?? name} is measured through the robot's microphone only: ${reason}. ` +
     "Beni listens through the Mac's microphone now. Set BENI_OUTPUT=robot, and leave " +
     'BENI_INPUT unset or robot.'
   );

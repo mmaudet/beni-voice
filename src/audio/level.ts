@@ -40,7 +40,7 @@ export class LevelWindow {
 }
 
 /** Minus infinity for 0, which no number of decibels under the full scale reaches. */
-function toDbfs(amplitude: number): number {
+export function toDbfs(amplitude: number): number {
   return 20 * Math.log10(amplitude / FULL_SCALE);
 }
 

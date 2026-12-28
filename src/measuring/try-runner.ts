@@ -44,6 +44,13 @@ export interface Try {
    * being said. A try that started nothing of the kind has no use for it.
    */
   cut?(): void;
+  /**
+   * The operator presses Enter while the try is under way. A try that takes the press, as the end of
+   * a phrase that is said over Beni's answer, says so by returning true, and the runner says
+   * nothing; a try that has no use for it leaves the runner to tell the operator that it is under
+   * way. It is called in its place among the frames, as the keys are.
+   */
+  mark?(): boolean;
 }
 
 /**
@@ -207,9 +214,11 @@ export class TryRunner implements TriesRun {
 
   #start(): void {
     if (this.#current !== null) {
-      this.#say(
-        `Try ${String(this.#number)} of ${String(this.#count)} is under way: Space cuts it.`,
-      );
+      if (this.#current.mark?.() !== true) {
+        this.#say(
+          `Try ${String(this.#number)} of ${String(this.#count)} is under way: Space cuts it.`,
+        );
+      }
       return;
     }
     this.#number = this.#countMade() + 1;

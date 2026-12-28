@@ -119,7 +119,7 @@ describe('the arguments of a measurement run in tries', () => {
   it('refuse a number of tries with no measurement to run in tries', () => {
     expect(parseMeasureArguments(['--tries', '3'])).toEqual({
       kind: 'invalid',
-      error: '--tries needs a measurement to run in tries: phrase-end, cue-echo, range.',
+      error: '--tries needs a measurement to run in tries: phrase-end, cue-echo, range, own-voice.',
     });
   });
 
@@ -130,7 +130,7 @@ describe('the arguments of a measurement run in tries', () => {
         kind: 'invalid',
         error:
           `The measuring command does not take "${name}": ` +
-          'its measurements are phrase-end, cue-echo, range.',
+          'its measurements are phrase-end, cue-echo, range, own-voice.',
       });
     },
   );
@@ -264,12 +264,111 @@ describe('the arguments of the range, which is run at the conditions that are st
       kind: 'invalid',
       error:
         'The measuring command does not take "1m-seated": ' +
-        'its measurements are phrase-end, cue-echo, range.',
+        'its measurements are phrase-end, cue-echo, range, own-voice.',
     });
   });
 
   it('give the usage', () => {
     expect(parseMeasureArguments(['range', '--help'])).toEqual({ kind: 'help' });
+  });
+});
+
+describe('the arguments of own-voice, which is run at the conditions that are stated too', () => {
+  const NOBODY = { kind: 'nobody' };
+  const ONE_METER = { kind: 'phrase', distanceM: 1 };
+  const THREE_METERS = { kind: 'phrase', distanceM: 3 };
+  const CONDITIONS = 'nobody, 1m, 3m';
+
+  it('ask for ten tries at each condition that is named, in the order that they are named', () => {
+    expect(parseMeasureArguments(['own-voice', 'nobody', '1m', '3m'])).toEqual({
+      kind: 'run',
+      gainDb: 0,
+      tries: {
+        measurement: 'own-voice',
+        count: 10,
+        ownVoiceConditions: [NOBODY, ONE_METER, THREE_METERS],
+      },
+    });
+    expect(parseMeasureArguments(['own-voice', '3m', 'nobody'])).toEqual({
+      kind: 'run',
+      gainDb: 0,
+      tries: { measurement: 'own-voice', count: 10, ownVoiceConditions: [THREE_METERS, NOBODY] },
+    });
+  });
+
+  it('take the number of tries, which is for each condition, and the trial gain, whatever the order', () => {
+    // The session of #224: 20 answers with nobody speaking, then 10 at each distance.
+    expect(parseMeasureArguments(['own-voice', 'nobody', '--tries', '20'])).toEqual({
+      kind: 'run',
+      gainDb: 0,
+      tries: { measurement: 'own-voice', count: 20, ownVoiceConditions: [NOBODY] },
+    });
+    expect(parseMeasureArguments(['--gain', '12', 'own-voice', '--tries=10', '1m', '3m'])).toEqual({
+      kind: 'run',
+      gainDb: 12,
+      tries: {
+        measurement: 'own-voice',
+        count: 10,
+        ownVoiceConditions: [ONE_METER, THREE_METERS],
+      },
+    });
+  });
+
+  it('refuse own-voice with no condition, and name those that there are', () => {
+    expect(parseMeasureArguments(['own-voice'])).toEqual({
+      kind: 'invalid',
+      error:
+        'The own-voice measurement is run at the conditions that you name after it, in the order ' +
+        `to measure them: ${CONDITIONS}.`,
+    });
+    expect(parseMeasureArguments(['own-voice', '--tries', '3'])).toMatchObject({
+      kind: 'invalid',
+    });
+  });
+
+  it.each(['2m', '1m-seated', 'seated', '1M', 'Nobody', 'nobody,1m'])(
+    'refuse "%s", which is no condition of own-voice, and name those that there are',
+    (name) => {
+      expect(parseMeasureArguments(['own-voice', 'nobody', name])).toEqual({
+        kind: 'invalid',
+        error: `"${name}" is no condition of own-voice: its conditions are ${CONDITIONS}.`,
+      });
+    },
+  );
+
+  it('refuse a condition that is named twice, as own-voice is run once at each', () => {
+    expect(parseMeasureArguments(['own-voice', '1m', '3m', '1m'])).toEqual({
+      kind: 'invalid',
+      error: 'The own-voice measurement is run once at each condition, and "1m" is given twice.',
+    });
+  });
+
+  it('refuse the conditions of own-voice after a measurement that is run at none', () => {
+    expect(parseMeasureArguments(['phrase-end', 'nobody'])).toEqual({
+      kind: 'invalid',
+      error: '"nobody" is a condition of own-voice, and "phrase-end" is run at none.',
+    });
+    expect(parseMeasureArguments(['cue-echo', '3m'])).toEqual({
+      kind: 'invalid',
+      error: '"3m" is a condition of own-voice, and "cue-echo" is run at none.',
+    });
+  });
+
+  it('refuse the conditions of the range after own-voice, and those of own-voice after the range', () => {
+    expect(parseMeasureArguments(['own-voice', '1m-seated'])).toEqual({
+      kind: 'invalid',
+      error: `"1m-seated" is no condition of own-voice: its conditions are ${CONDITIONS}.`,
+    });
+    expect(parseMeasureArguments(['range', 'nobody'])).toEqual({
+      kind: 'invalid',
+      error:
+        '"nobody" is no condition of the range: its conditions are ' +
+        '1m-seated, 1m-standing, 3m-seated, 3m-standing.',
+    });
+  });
+
+  it('give the usage', () => {
+    expect(parseMeasureArguments(['own-voice', '--help'])).toEqual({ kind: 'help' });
   });
 });
 
@@ -295,6 +394,13 @@ describe('the usage of the measuring command', () => {
     expect(MEASURE_USAGE).toContain('microphone only');
     expect(MEASURE_USAGE).toContain('1m-seated, 1m-standing, 3m-seated, 3m-standing');
     expect(MEASURE_USAGE).toContain('--tries <n>    how many tries the measurement is run in');
+  });
+
+  it('says what own-voice measures, through which microphone, and at which conditions', () => {
+    expect(MEASURE_USAGE).toContain("own-voice: how well the wake word hears Beni's own voice");
+    expect(MEASURE_USAGE).toContain('microphone only');
+    expect(MEASURE_USAGE).toContain('nobody, 1m, 3m');
+    expect(MEASURE_USAGE).toContain('Enter as each phrase ends');
   });
 
   it('says which key starts a try and which cuts it', () => {

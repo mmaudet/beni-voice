@@ -7,10 +7,12 @@ import type { Recorder, RobotBody } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
 import { findMicrophoneProblem } from '../startup.ts';
 import { ensureFullStop } from '../text.ts';
+import type { AnswerOutput } from './answers.ts';
 import type { CueOutput } from './cue.ts';
 import { formatMeasurement, type Measurement } from './line.ts';
 import { findMicrophoneRefusal, type MeasurementName, makeTriesRun } from './measurements.ts';
 import type { VoiceMeter, WakeWordMeter } from './meters.ts';
+import type { OwnVoiceCondition } from './own-voice-condition.ts';
 import type { RangeCondition } from './range-condition.ts';
 import type { TryKey } from './tries.ts';
 import type { InOrder, RunStep, TriesRun } from './try-runner.ts';
@@ -28,8 +30,16 @@ export interface MeasuringPorts {
    */
   readonly cue: CueOutput | null;
   /**
+   * Beni's output, which says the long answers for the measurement of the wake word over its own
+   * voice, and tells of the audio that it sends to the robot; null for a measurement that has none
+   * to say. It says nothing until a try asks it to, and a run of that measurement says one answer
+   * for each try, and nothing else.
+   */
+  readonly answers: AnswerOutput | null;
+  /**
    * The robot's body with the robot's output, null with the Mac's. Only its own voice wake-up is
-   * used: the session lights nothing, and says nothing but the cue, through the output above.
+   * used: the session lights nothing, and says nothing but the cue or the answers, through the
+   * outputs above.
    */
   readonly robot: Pick<RobotBody, 'pauseOwnWakeUp' | 'resumeOwnWakeUp'> | null;
   /**
@@ -67,6 +77,11 @@ export interface TriesOptions {
    * tries at each. The other measurements have none.
    */
   readonly conditions?: readonly RangeCondition[];
+  /**
+   * For the wake word over Beni's own voice, the conditions that it is run at, in order, which the
+   * operator states: `count` tries at each. The other measurements have none.
+   */
+  readonly ownVoiceConditions?: readonly OwnVoiceCondition[];
 }
 
 export interface MeasuringOptions {
@@ -113,9 +128,11 @@ const BEHIND_LIMIT_FRAMES = Math.ceil(
  * try-runner.ts), which the range gives for each of its conditions, and then the line of the
  * largest gain (see range-series.ts). Only the wake word detector reads every frame then, and what
  * a try needs of the voice detector it asks for itself. A try may ask the output for what it
- * measures, as the echo of the cue does by having Beni say the cue, and is told what the output
- * does in its place among the frames, as it is told of the keys. The gain, the privacy and the
- * robot's wake-up are the same.
+ * measures, as the echo of the cue does by having Beni say the cue, and the wake word over Beni's
+ * own voice by having it say its answers, and is told what the output does in its place among the
+ * frames, as it is told of the keys. The conversation's guard of Beni's own voice is not touched:
+ * the wake word detector reads every frame here, Beni's voice included, and what it reads is
+ * printed, not acted on. The gain, the privacy and the robot's wake-up are the same.
  *
  * With the robot's output, the robot's own voice wake-up is paused before the first line and
  * resumed on every way out: a stop, an interrupt, a failure, a refusal. The session refuses to
@@ -392,7 +409,7 @@ function makeLinesMode(
  * What happens outside the audio, which a try is told of, comes among the frames by `inOrder`.
  */
 function makeTriesMode(
-  { voice, wakeWord, cue, print, say }: MeasuringPorts,
+  { voice, wakeWord, cue, answers, print, say }: MeasuringPorts,
   options: MeasuringOptions,
   tries: TriesOptions,
   { hasEnded, inOrder }: { hasEnded: () => boolean; inOrder: InOrder },
@@ -403,9 +420,11 @@ function makeTriesMode(
       voice,
       wakeWord,
       cue,
+      answers,
       language: tries.language,
       questionSilenceMs: tries.questionSilenceMs,
       conditions: tries.conditions ?? [],
+      ownVoiceConditions: tries.ownVoiceConditions ?? [],
     },
     {
       count: tries.count,
