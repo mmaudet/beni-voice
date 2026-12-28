@@ -5,7 +5,7 @@ import { describeOwnVoiceCondition, type OwnVoiceCondition } from './own-voice-c
 import { summarizePhrases, totalOwnVoice } from './own-voice-figures.ts';
 import { formatEchoTotal, formatOwnVoiceTotal, formatPhraseTotal } from './own-voice-lines.ts';
 import { WAKE_PHRASES } from './phrase-end.ts';
-import { maximum, median } from './statistics.ts';
+import { maximum, median, minimum } from './statistics.ts';
 import { formatLabel, type TryKey } from './tries.ts';
 import {
   type Hearing,
@@ -141,7 +141,7 @@ export class OwnVoiceSeries implements TriesRun {
     }
     const delays = records.flatMap(({ delayMs }) => (delayMs === null ? [] : [delayMs]));
     const largest = maximum(delays);
-    const smallest = delays.length === 0 ? null : Math.min(...delays);
+    const smallest = minimum(delays);
     print(
       formatEchoTotal(label, {
         found: delays.length,

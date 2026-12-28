@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { maximum, median } from './statistics.ts';
+import { maximum, median, minimum } from './statistics.ts';
 
 describe('the median of some figures', () => {
   it.each([
@@ -52,5 +52,20 @@ describe('the maximum of some figures', () => {
 
   it('is none for no figure', () => {
     expect(maximum([])).toBeNull();
+  });
+});
+
+describe('the minimum of some figures', () => {
+  it.each([
+    { name: 'one figure', figures: [96], minimum: 96 },
+    { name: 'figures in any order', figures: [32, 352, 0, 96], minimum: 0 },
+    { name: 'equal figures', figures: [64, 64], minimum: 64 },
+    { name: 'only negative figures', figures: [-120, -40, -200], minimum: -200 },
+  ])('is $minimum for $name', ({ figures, minimum: expected }) => {
+    expect(minimum(figures)).toBe(expected);
+  });
+
+  it('is none for no figure', () => {
+    expect(minimum([])).toBeNull();
   });
 });

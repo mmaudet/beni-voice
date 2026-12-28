@@ -1,6 +1,6 @@
 import { FRAME_SAMPLES, MICROPHONE_SAMPLE_RATE } from '../audio/frames.ts';
 import { computeFrameCount } from '../conversation/question-listening.ts';
-import { median } from './statistics.ts';
+import { maximum, median, minimum } from './statistics.ts';
 
 // The figures of the wake word over Beni's own voice, worked out from the wake word's score for each
 // frame that a try heard: numbers in and numbers out, nothing of any audio. A try's frames are
@@ -84,7 +84,7 @@ export function scoreAnswer({ scores, answerStart, presses }: AnswerScoring): {
   }));
   const phrases = windows.map(({ first, end }, index) => ({
     phrase: index + 1,
-    wake: highest(scores.slice(first, end)),
+    wake: maximum(scores.slice(first, end)) ?? 0,
     second: end - 1 >= answerStart ? secondOfFrame(end - 1 - answerStart) : null,
   }));
   const seconds = new Map<number, { wake: number; phrases: number[] }>();
@@ -110,10 +110,6 @@ export function scoreAnswer({ scores, answerStart, presses }: AnswerScoring): {
   };
 }
 
-function highest(scores: readonly number[]): number {
-  return scores.reduce((largest, score) => Math.max(largest, score), 0);
-}
-
 /** What the wake word scored over Beni's own voice, over all the answers that were given. */
 export interface OwnVoiceTotals {
   /** How many seconds are Beni's own: those that no phrase overlaps. */
@@ -132,7 +128,7 @@ export function totalOwnVoice(answerSeconds: readonly AnswerSecond[]): OwnVoiceT
   const own = answerSeconds.filter(({ phrases }) => phrases.length === 0);
   return {
     seconds: own.length,
-    highest: own.length === 0 ? null : Math.max(...own.map(({ wake }) => wake)),
+    highest: maximum(own.map(({ wake }) => wake)),
     atLeast: SCORE_LEVELS.map((level) => ({
       level,
       seconds: own.filter(({ wake }) => wake >= level).length,
@@ -154,8 +150,8 @@ export function summarizePhrases(scores: readonly number[]): PhraseSummary {
   return {
     count: scores.length,
     median: median(scores),
-    lowest: scores.length === 0 ? null : Math.min(...scores),
-    highest: scores.length === 0 ? null : Math.max(...scores),
+    lowest: minimum(scores),
+    highest: maximum(scores),
     atLeast: {
       level: PHRASE_LEVEL,
       phrases: scores.filter((score) => score >= PHRASE_LEVEL).length,

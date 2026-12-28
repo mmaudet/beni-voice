@@ -17,3 +17,8 @@ export function median(figures: readonly number[]): number | null {
 export function maximum(figures: readonly number[]): number | null {
   return figures.length === 0 ? null : Math.max(...figures);
 }
+
+/** The smallest of the figures, whichever its sign. Null for no figure. */
+export function minimum(figures: readonly number[]): number | null {
+  return figures.length === 0 ? null : Math.min(...figures);
+}
