@@ -118,8 +118,7 @@ export interface Config {
    * Whether the robot's output has Beni's voice streamed to the robot as it renders, with a speaker
    * of its own, as the Mac's output has, and no budget for the answer's render. When it is off, the
    * robot speaks once the whole audio of each phrase is rendered, within a budget. It only counts
-   * for the robot's output. Unlike the other settings, the config file may leave it out, and it is
-   * then off.
+   * for the robot's output.
    */
   readonly robotStreaming: boolean;
   readonly output: OutputSettings;
@@ -199,13 +198,8 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const listeningCue = parseSwitch(
     setting('BENI_LISTENING_CUE', 'listeningCue', file.listeningCue),
   );
-  // The one setting that the file may leave out, as a file written before it has none: it is off.
   const robotStreaming = parseSwitch(
-    setting(
-      'BENI_ROBOT_STREAMING',
-      'robotStreaming',
-      file.robotStreaming === undefined ? 'off' : file.robotStreaming,
-    ),
+    setting('BENI_ROBOT_STREAMING', 'robotStreaming', file.robotStreaming),
   );
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
