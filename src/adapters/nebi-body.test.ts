@@ -201,14 +201,6 @@ function findLedRequests(cockpit: FakeHttpServer): RecordedRequest[] {
   return cockpit.requests.filter(({ route }) => route.startsWith('POST /api/eyes/'));
 }
 
-/** Whether the cockpit has been sent this very request, a route and a body. */
-function hasRequest(cockpit: FakeHttpServer, wanted: RecordedRequest): boolean {
-  return cockpit.requests.some(
-    ({ route, body }) =>
-      route === wanted.route && JSON.stringify(body) === JSON.stringify(wanted.body),
-  );
-}
-
 function countStatusReads(cockpit: FakeHttpServer): number {
   return cockpit.requests.filter(({ route }) => route === 'GET /api/status').length;
 }
@@ -823,7 +815,12 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
 
       cockpit.changeAnswer(cockpitWith({ ...stopped, ...inPosture(posture) }));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, STOP_SHOWN_MS)).toBe(true);
+      expect(
+        await waitUntil(
+          () => logs.some(({ event }) => event === 'leds_handed_back'),
+          STOP_SHOWN_MS,
+        ),
+      ).toBe(true);
       await sleep(NOTHING_HAPPENS_MS);
 
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
@@ -871,9 +868,9 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
 
       cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, RESUME_SHOWN_MS)).toBe(
-        true,
-      );
+      expect(
+        await waitUntil(() => logs.some(({ event }) => event === 'leds_restored'), RESUME_SHOWN_MS),
+      ).toBe(true);
       await sleep(NOTHING_HAPPENS_MS);
       const newest = asked.at(-1) ?? OFF_CHANGE;
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, newest.request]);
@@ -1027,7 +1024,12 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
         true,
       );
       cockpit.changeAnswer(cockpitWith({ ...FAULT, ...inPosture('FOLDED') }));
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 3, STOP_SHOWN_MS)).toBe(true);
+      expect(
+        await waitUntil(
+          () => logs.filter(({ event }) => event === 'leds_handed_back').length > 1,
+          STOP_SHOWN_MS,
+        ),
+      ).toBe(true);
       await sleep(NOTHING_HAPPENS_MS);
 
       expect(findLedRequests(cockpit)).toEqual([
@@ -1129,7 +1131,9 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
       expect(await AMBER_CHANGE.run(body)).toEqual({ ok: true });
       cockpit.changeAnswer(cockpitRefusingTheHandBack(inPosture('FOLDED')));
 
-      expect(await waitUntil(() => hasRequest(cockpit, AMBER_REQUEST), RESUME_SHOWN_MS)).toBe(true);
+      expect(
+        await waitUntil(() => logs.some(({ event }) => event === 'leds_restored'), RESUME_SHOWN_MS),
+      ).toBe(true);
       await sleep(NOTHING_HAPPENS_MS);
 
       // The robot runs, so nothing hands the eyes back any more: the amber is the last request.
@@ -1169,7 +1173,12 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST]);
 
       cockpit.changeAnswer(cockpitWith({ ...PAUSED, ...inPosture('BALANCING') }));
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 2, STOP_SHOWN_MS)).toBe(true);
+      expect(
+        await waitUntil(
+          () => logs.some(({ event }) => event === 'leds_handed_back'),
+          STOP_SHOWN_MS,
+        ),
+      ).toBe(true);
       await sleep(NOTHING_HAPPENS_MS);
 
       expect(findLedRequests(cockpit)).toEqual([request, RELEASE_REQUEST, RELEASE_REQUEST]);
@@ -1263,9 +1272,9 @@ describe("Beni's eyes in an emergency stop, or with a fatal alert", () => {
 
       cockpit.changeAnswer(cockpitWith(inPosture('FOLDED')));
 
-      expect(await waitUntil(() => findLedRequests(cockpit).length > 1, RESUME_SHOWN_MS)).toBe(
-        true,
-      );
+      expect(
+        await waitUntil(() => logs.some(({ event }) => event === 'leds_restored'), RESUME_SHOWN_MS),
+      ).toBe(true);
       await sleep(NOTHING_HAPPENS_MS);
       expect(findLedRequests(cockpit)).toEqual([RELEASE_REQUEST, BLUE_REQUEST]);
       expect(logs).toEqual([
