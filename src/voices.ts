@@ -63,16 +63,13 @@ export const PHONON_FIXES: Readonly<Record<PhononProblemKind, string>> = {
 /**
  * What Phonon and Gradium may take. The robot's body speaks once the whole audio of an answer is
  * rendered, so the whole is limited; its speaker says the audio as it comes, as the Mac's does, so
- * with it, when the robot streaming is on, the voices take as long as they need.
+ * with it, when the robot's output streams, the voices take as long as they need.
  */
-export function makeVoiceLimits(
-  output: OutputSettings['kind'],
-  robotStreaming = false,
-): SpeechLimits {
+export function makeVoiceLimits(output: OutputSettings): SpeechLimits {
   return {
     firstSamplesLimitMs: VOICE_FIRST_SAMPLES_LIMIT_MS,
     pieceGapLimitMs: VOICE_PIECE_GAP_LIMIT_MS,
-    wholeLimitMs: output === 'robot' && !robotStreaming ? VOICE_ROBOT_LIMIT_MS : null,
+    wholeLimitMs: output.kind === 'robot' && !output.streaming ? VOICE_ROBOT_LIMIT_MS : null,
   };
 }
 
@@ -116,9 +113,7 @@ export function makeVoices(
 export interface VoiceStartupSettings {
   readonly voices: VoiceSettings;
   readonly language: SessionLanguage;
-  readonly output: Pick<OutputSettings, 'kind'>;
-  /** Whether the robot's speaker says the voices as they render; off when absent. */
-  readonly robotStreaming?: boolean;
+  readonly output: OutputSettings;
 }
 
 /** What the start of the voice chain asks of the outside, which a test replaces. */
@@ -189,7 +184,7 @@ export async function startVoices(
     );
     remedies.push(`Gradium: ${fix}`);
   }
-  const limits = makeVoiceLimits(settings.output.kind, settings.robotStreaming);
+  const limits = makeVoiceLimits(settings.output);
   const phononOptions: PhononVoiceOptions = {
     url: voiceSettings.phononUrl,
     voices: voiceSettings.phonon,

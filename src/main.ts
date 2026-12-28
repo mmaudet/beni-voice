@@ -176,7 +176,6 @@ async function main(): Promise<number> {
     logger,
     renderSpeech: (text) => conversation.renderSpeech(text),
     intercom,
-    robotStreaming: config.robotStreaming,
   });
   const display = makeTerminalDisplay(process.stdout);
   const conversation = new Conversation(
@@ -257,7 +256,7 @@ async function main(): Promise<number> {
       process.stdout.write(
         `Beni is ready. Session language: ${LANGUAGE_NAMES[config.language]}. ` +
           `Voices: ${voices.map((voice) => voice.name).join(', then ')}. ` +
-          `${describeOutput(config.output, config.robotStreaming)}\n`,
+          `${describeOutput(config.output)}\n`,
       );
       // Beni waits for its wake word, if it can hear one, and else for the talk key.
       await conversation.start();
@@ -313,16 +312,11 @@ interface OutputDependencies {
   readonly renderSpeech: (text: string) => Promise<Synthesis>;
   /** The robot's intercom, which the robot's output has and the Mac's has not. */
   readonly intercom: IntercomSession | null;
-  /**
-   * Whether the robot says Beni's voice as it renders, through a speaker of its own over the
-   * intercom, in place of its body, which speaks once the whole audio is rendered.
-   */
-  readonly robotStreaming: boolean;
 }
 
 function makeOutputTarget(
   settings: OutputSettings,
-  { signal, logger, renderSpeech, intercom, robotStreaming }: OutputDependencies,
+  { signal, logger, renderSpeech, intercom }: OutputDependencies,
 ): OutputTarget {
   if (settings.kind === 'mac') {
     return { kind: 'mac', speaker: makeFfplaySpeaker({ signal }) };
@@ -338,7 +332,9 @@ function makeOutputTarget(
     clock: SYSTEM_CLOCK,
     intercom,
   });
-  return robotStreaming
+  // With the robot's streaming on, the robot says Beni's voice as it renders, through a speaker of
+  // its own over the intercom, in place of its body, which speaks once the whole audio is rendered.
+  return settings.streaming
     ? { kind: 'robot', body, speaker: makeNebiSpeaker({ intercom }) }
     : { kind: 'robot', body };
 }
@@ -394,11 +390,11 @@ function reportRobotPresence(present: boolean, logger: Logger): void {
   logger.warn('robot_microphone_gone', {});
 }
 
-function describeOutput(settings: OutputSettings, robotStreaming: boolean): string {
+function describeOutput(settings: OutputSettings): string {
   if (settings.kind === 'mac') {
     return "Beni speaks on the Mac's speaker.";
   }
-  const how = robotStreaming ? ' as its voice renders' : '';
+  const how = settings.streaming ? ' as its voice renders' : '';
   return `Beni speaks through the robot${how}, driven by nebi-cockpit at ${settings.cockpitUrl}.`;
 }
 

@@ -35,6 +35,13 @@ export type OutputSettings =
       readonly cockpitUrl: string;
       /** The microphone that Beni listens through: the robot's by default, or the Mac's. */
       readonly input: MicrophoneInput;
+      /**
+       * Whether the robot has Beni's voice streamed to it as it renders, with a speaker of its own,
+       * as the Mac's output has, and no budget for the answer's render. When it is off, the robot
+       * speaks once the whole audio of each phrase is rendered, within a budget. The config file's
+       * "robotStreaming" and BENI_ROBOT_STREAMING set it.
+       */
+      readonly streaming: boolean;
     };
 
 /**
@@ -114,13 +121,6 @@ export interface Config {
    * the question at once.
    */
   readonly listeningCue: boolean;
-  /**
-   * Whether the robot's output has Beni's voice streamed to the robot as it renders, with a speaker
-   * of its own, as the Mac's output has, and no budget for the answer's render. When it is off, the
-   * robot speaks once the whole audio of each phrase is rendered, within a budget. It only counts
-   * for the robot's output.
-   */
-  readonly robotStreaming: boolean;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -198,10 +198,12 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const listeningCue = parseSwitch(
     setting('BENI_LISTENING_CUE', 'listeningCue', file.listeningCue),
   );
+  // The file holds the switch whatever the output is, and rejects a value that is neither "on" nor
+  // "off" below, but only the robot's output carries it.
   const robotStreaming = parseSwitch(
     setting('BENI_ROBOT_STREAMING', 'robotStreaming', file.robotStreaming),
   );
-  const output = parseOutput(file, setting);
+  const output = parseOutput(file, setting, robotStreaming.ok && robotStreaming.value === 'on');
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
     !language.ok ||
@@ -256,7 +258,6 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       handsFree: handsFree.value === 'on',
       followUps: followUps.value === 'on',
       listeningCue: listeningCue.value === 'on',
-      robotStreaming: robotStreaming.value === 'on',
       output: output.value,
       logLevel: logLevel.value,
     },
@@ -481,10 +482,14 @@ function normalizeToNames(value: unknown): readonly unknown[] | null {
   return Array.isArray(value) ? (value as unknown[]) : null;
 }
 
-/** Where Beni speaks; the robot settings are only read for the robot. */
+/**
+ * Where Beni speaks; the robot settings are only read for the robot. The robot's streaming, which
+ * the caller has read, is carried by the robot's output, and by no other.
+ */
 function parseOutput(
   file: Readonly<Record<string, unknown>>,
   setting: SettingReader,
+  streaming: boolean,
 ): ParsedGroup<OutputSettings> {
   const kind = parseChoice(setting('BENI_OUTPUT', 'output', file.output), OUTPUT_KINDS);
   if (!kind.ok) {
@@ -508,7 +513,10 @@ function parseOutput(
   if (!cockpitUrl.ok) {
     return { ok: false, errors: [cockpitUrl.error] };
   }
-  return { ok: true, value: { kind: 'robot', cockpitUrl: cockpitUrl.value, input: input.value } };
+  return {
+    ok: true,
+    value: { kind: 'robot', cockpitUrl: cockpitUrl.value, input: input.value, streaming },
+  };
 }
 
 /** A setting that is on or off, as the file and the environment both write it: "on" or "off". */

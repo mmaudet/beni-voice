@@ -405,9 +405,10 @@ let cockpitProxy: RecordingProxy;
 
 describe("the robot output, against nebi-cockpit's simulator", () => {
   beforeAll(async () => {
-    config = await fetchTestConfig();
     cockpit = await startCockpit();
     cockpitProxy = await startRecordingProxy(cockpit.url);
+    // The config of a run on the robot's output, as the command that these tests start has it.
+    config = await fetchTestConfig(makeRobotOutputEnv(cockpitProxy.url));
   }, 120_000);
 
   afterAll(async () => {
@@ -545,7 +546,7 @@ describe("the robot output, against nebi-cockpit's simulator", () => {
 
       expect(await beniVoice.exited, `its output:\n${beniVoice.output}`).toBe(0);
       // The process has the run's setting of the switch, which also says how it speaks.
-      const asItRenders = config.robotStreaming ? ' as its voice renders' : '';
+      const asItRenders = isStreaming(config) ? ' as its voice renders' : '';
       expect(beniVoice.stdout).toContain(
         `Beni speaks through the robot${asItRenders}, driven by nebi-cockpit at ${cockpitProxy.url}/.`,
       );
@@ -1522,7 +1523,7 @@ interface RobotConversationOptions {
 function makeRobotConversation(
   session: RobotSession,
   ports: RobotConversationPorts,
-  { streaming = session.config.robotStreaming }: RobotConversationOptions = {},
+  { streaming = isStreaming(session.config) }: RobotConversationOptions = {},
 ): Conversation {
   const { signal, shown, logs, rendered } = session;
   const intercom = makeNebiIntercom({ url: cockpitProxy.url, signal, clock: SYSTEM_CLOCK });
@@ -2021,12 +2022,23 @@ function startBeniVoiceOnTheRobot(
   url: string,
   settings: Readonly<Record<string, string>> = {},
 ): BeniVoiceProcess {
-  return new BeniVoiceProcess({
-    BENI_OUTPUT: 'robot',
-    BENI_COCKPIT_URL: url,
-    BENI_INPUT: 'mac',
-    ...settings,
-  });
+  return new BeniVoiceProcess({ ...makeRobotOutputEnv(url), ...settings });
+}
+
+/**
+ * What makes a run speak through the robot that the nebi-cockpit at the URL drives, and listen
+ * through the Mac's microphone, as these tests are about the robot's output.
+ */
+function makeRobotOutputEnv(url: string): Record<string, string> {
+  return { BENI_OUTPUT: 'robot', BENI_COCKPIT_URL: url, BENI_INPUT: 'mac' };
+}
+
+/**
+ * Whether the run has the robot say Beni's voice as it renders, with a speaker of its own, which
+ * the switch BENI_ROBOT_STREAMING sets for the test run, over the config file's.
+ */
+function isStreaming({ output }: Config): boolean {
+  return output.kind === 'robot' && output.streaming;
 }
 
 /** Empties the proxy's records, which cannot fail, so there is nothing to return. */

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { describeHowToAddKey, GRADIUM_API_KEY_ITEM } from './adapters/keychain.ts';
 import type { PhononProblem } from './adapters/phonon-voice.ts';
-import type { VoiceSettings } from './config.ts';
+import type { OutputSettings, VoiceSettings } from './config.ts';
 import {
   makeVoiceLimits,
   makeVoices,
@@ -12,6 +12,20 @@ import {
   type VoiceStartupPorts,
   type VoiceStartupSettings,
 } from './voices.ts';
+
+/** The Mac's output, whose speaker plays the voice as it comes. */
+const MAC: OutputSettings = { kind: 'mac' };
+
+/** The robot's output that has its body say the voice, once it is rendered. */
+const ROBOT_BODY: OutputSettings = {
+  kind: 'robot',
+  cockpitUrl: 'http://127.0.0.1:8000/',
+  input: 'robot',
+  streaming: false,
+};
+
+/** The robot's output that has its speaker say the voice as it comes. */
+const ROBOT_SPEAKER: OutputSettings = { ...ROBOT_BODY, streaming: true };
 
 const SETTINGS: VoiceSettings = {
   order: ['phonon', 'gradium', 'say'],
@@ -28,11 +42,11 @@ function makeDependencies(overrides: Partial<VoiceDependencies> = {}): VoiceDepe
     phonon: {
       url: SETTINGS.phononUrl,
       voices: SETTINGS.phonon,
-      limits: makeVoiceLimits('mac'),
+      limits: makeVoiceLimits(MAC),
       signal,
     },
     gradiumKey: 'a-key-that-the-test-made-up',
-    limits: makeVoiceLimits('mac'),
+    limits: makeVoiceLimits(MAC),
     tempDir: '/nowhere',
     signal,
     ...overrides,
@@ -70,7 +84,7 @@ describe('the voice chain, in the order of the settings, which beni-voice and th
 
 describe('what Phonon and Gradium may take', () => {
   it('lets the Mac speak a whole answer for as long as it takes, as it plays the audio as it comes', () => {
-    expect(makeVoiceLimits('mac')).toEqual({
+    expect(makeVoiceLimits(MAC)).toEqual({
       firstSamplesLimitMs: 2_000,
       pieceGapLimitMs: 2_000,
       wholeLimitMs: null,
@@ -78,7 +92,7 @@ describe('what Phonon and Gradium may take', () => {
   });
 
   it('gives the robot 10 s to render the whole audio of an answer, which it speaks once rendered', () => {
-    expect(makeVoiceLimits('robot')).toEqual({
+    expect(makeVoiceLimits(ROBOT_BODY)).toEqual({
       firstSamplesLimitMs: 2_000,
       pieceGapLimitMs: 2_000,
       wholeLimitMs: 10_000,
@@ -86,24 +100,13 @@ describe('what Phonon and Gradium may take', () => {
   });
 
   it('lets the robot speak a whole answer for as long as it takes when its speaker says the audio as it comes, with the 2 s for the first samples and between pieces that the Mac has', () => {
-    expect(makeVoiceLimits('robot', true)).toEqual(makeVoiceLimits('mac'));
-    expect(makeVoiceLimits('robot', true)).toEqual({
+    expect(makeVoiceLimits(ROBOT_SPEAKER)).toEqual(makeVoiceLimits(MAC));
+    expect(makeVoiceLimits(ROBOT_SPEAKER)).toEqual({
       firstSamplesLimitMs: 2_000,
       pieceGapLimitMs: 2_000,
       wholeLimitMs: null,
     });
   });
-
-  it.each([
-    ['mac', true],
-    ['mac', false],
-    ['robot', false],
-  ] as const)(
-    'keeps the limits of the %s output as they were when the robot streaming is %s',
-    (output, robotStreaming) => {
-      expect(makeVoiceLimits(output, robotStreaming)).toEqual(makeVoiceLimits(output));
-    },
-  );
 });
 
 describe('what the presenter can do about each thing that keeps Phonon from speaking', () => {
@@ -122,7 +125,7 @@ describe('what the presenter can do about each thing that keeps Phonon from spea
 const STARTUP_SETTINGS: VoiceStartupSettings = {
   voices: SETTINGS,
   language: 'fr',
-  output: { kind: 'mac' },
+  output: MAC,
 };
 
 const GRADIUM_KEY_FIX = describeHowToAddKey(GRADIUM_API_KEY_ITEM);
@@ -294,7 +297,7 @@ describe('the start of the voice chain, which beni-voice and the command that me
     });
 
     await startVoices(
-      { ...STARTUP_SETTINGS, output: { kind: 'robot' } },
+      { ...STARTUP_SETTINGS, output: ROBOT_BODY },
       new AbortController().signal,
       ports,
     );
@@ -312,7 +315,7 @@ describe('the start of the voice chain, which beni-voice and the command that me
     });
 
     await startVoices(
-      { ...STARTUP_SETTINGS, output: { kind: 'robot' }, robotStreaming: true },
+      { ...STARTUP_SETTINGS, output: ROBOT_SPEAKER },
       new AbortController().signal,
       ports,
     );

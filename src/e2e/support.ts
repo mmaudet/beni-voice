@@ -106,11 +106,12 @@ function makeTestServiceEnv(): NodeJS.ProcessEnv {
 }
 
 /**
- * The config beni-voice would run with: its config file, with the environment's overrides and
- * the tests' services.
+ * The config beni-voice would run with: its config file, with the environment's overrides, the
+ * tests' services, and the overrides that the test gives for the run that it makes, such as the
+ * robot's output.
  */
-export async function fetchTestConfig(): Promise<Config> {
-  return fetchValidConfig({ ...process.env, ...makeTestServiceEnv() });
+export async function fetchTestConfig(overrides: NodeJS.ProcessEnv = {}): Promise<Config> {
+  return fetchValidConfig({ ...process.env, ...makeTestServiceEnv(), ...overrides });
 }
 
 /**
