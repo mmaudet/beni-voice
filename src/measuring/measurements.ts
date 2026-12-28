@@ -112,6 +112,7 @@ const MAKERS: Readonly<
       conditions: settings.ownVoiceConditions,
       answers: settings.answers,
       language: settings.language,
+      threshold: settings.wakeWord.threshold,
       runner,
     });
   },

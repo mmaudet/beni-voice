@@ -9,9 +9,9 @@ import { labelOwnVoiceCondition, type OwnVoiceCondition } from './own-voice-cond
 import {
   type AnswerSecond,
   type PhraseScore,
+  pickOwnSeconds,
   scoreAnswer,
   secondOfFrame,
-  totalOwnVoice,
 } from './own-voice-figures.ts';
 import {
   DELAY,
@@ -22,6 +22,7 @@ import {
   SILENCE,
   WAKE,
 } from './own-voice-lines.ts';
+import { maximum } from './statistics.ts';
 import { type FigureKind, formatLabel, type TryWords } from './tries.ts';
 
 import type {
@@ -324,7 +325,7 @@ class OwnVoiceTry implements Try {
     }
     onTry({ seconds, phrases, delayMs: reading.delayMs, leftDbfs, silenceDbfs });
     onEnded();
-    const wake = totalOwnVoice(seconds).highest;
+    const wake = maximum(pickOwnSeconds(seconds).map((second) => second.wake));
     return {
       kind: 'ended',
       outcome:

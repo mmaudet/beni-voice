@@ -13,15 +13,17 @@ import { maximum, median, minimum } from './statistics.ts';
  */
 export const PHRASE_WINDOW_FRAMES = computeFrameCount(1000);
 
-/**
- * The scores that the seconds of Beni's own voice are counted against, from the product's own
- * threshold of 0.5 down, in the order of the summary. A second that reaches 0.5 is one that could
- * wake Beni up; the lower levels say how far from it the seconds are.
- */
-export const SCORE_LEVELS = [0.5, 0.4, 0.3] as const;
+/** The levels under the detector's threshold that the seconds are counted against too. */
+const LEVELS_UNDER_THE_THRESHOLD = [0.4, 0.3] as const;
 
-/** The score from which a phrase of the presenter is counted as one that woke Beni. */
-export const PHRASE_LEVEL = 0.5;
+/**
+ * The scores that the seconds of Beni's own voice are counted against, in the order of the summary:
+ * the detector's own threshold, from which a second could wake Beni up, and the levels under it,
+ * which say how far from it the seconds are.
+ */
+export function scoreLevels(threshold: number): readonly number[] {
+  return [threshold, ...LEVELS_UNDER_THE_THRESHOLD.filter((level) => level < threshold)];
+}
 
 /**
  * The second of an answer, counted from 1, that a frame belongs to, the frames being counted from
@@ -116,20 +118,32 @@ export interface OwnVoiceTotals {
   readonly seconds: number;
   /** The highest score in any of them; null when there is none. */
   readonly highest: number | null;
-  /** How many of them were at or above each level of `SCORE_LEVELS`. */
+  /** How many of them were at or above each of the `scoreLevels` of the detector's threshold. */
   readonly atLeast: readonly { readonly level: number; readonly seconds: number }[];
 }
 
 /**
- * The highest score of Beni's own voice, and how many seconds reached each level, over the seconds
- * of all the answers. A second that a phrase overlaps is the presenter's too, and is left out.
+ * The seconds of the answers that are Beni's own: those that no phrase overlaps. A second that a
+ * phrase overlaps is the presenter's too, and what the wake word scores in it may be theirs.
  */
-export function totalOwnVoice(answerSeconds: readonly AnswerSecond[]): OwnVoiceTotals {
-  const own = answerSeconds.filter(({ phrases }) => phrases.length === 0);
+export function pickOwnSeconds(answerSeconds: readonly AnswerSecond[]): readonly AnswerSecond[] {
+  return answerSeconds.filter(({ phrases }) => phrases.length === 0);
+}
+
+/**
+ * The highest score of Beni's own voice, and how many seconds reached each level, over the seconds
+ * of all the answers, without those that a phrase overlaps. `threshold` is the wake word
+ * detector's own.
+ */
+export function totalOwnVoice(
+  answerSeconds: readonly AnswerSecond[],
+  threshold: number,
+): OwnVoiceTotals {
+  const own = pickOwnSeconds(answerSeconds);
   return {
     seconds: own.length,
     highest: maximum(own.map(({ wake }) => wake)),
-    atLeast: SCORE_LEVELS.map((level) => ({
+    atLeast: scoreLevels(threshold).map((level) => ({
       level,
       seconds: own.filter(({ wake }) => wake >= level).length,
     })),
@@ -142,19 +156,20 @@ export interface PhraseSummary {
   readonly median: number | null;
   readonly lowest: number | null;
   readonly highest: number | null;
-  /** How many of the phrases scored at or above `PHRASE_LEVEL`. */
+  /** How many of the phrases scored at or above the wake word detector's threshold. */
   readonly atLeast: { readonly level: number; readonly phrases: number };
 }
 
-export function summarizePhrases(scores: readonly number[]): PhraseSummary {
+/** The scores of the phrases that were said at one distance, counted against the detector's threshold. */
+export function summarizePhrases(scores: readonly number[], threshold: number): PhraseSummary {
   return {
     count: scores.length,
     median: median(scores),
     lowest: minimum(scores),
     highest: maximum(scores),
     atLeast: {
-      level: PHRASE_LEVEL,
-      phrases: scores.filter((score) => score >= PHRASE_LEVEL).length,
+      level: threshold,
+      phrases: scores.filter((score) => score >= threshold).length,
     },
   };
 }

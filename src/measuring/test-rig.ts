@@ -418,6 +418,8 @@ export class ScriptedVoice implements VoiceMeter {
 export class ScriptedWakeWord implements WakeWordMeter {
   /** What the detector says its debounce is, in ms: the real one's, which is 2 s. */
   debounceMs = 2000;
+  /** What the detector says its threshold is: the real one's, which is 0.5. */
+  threshold = 0.5;
   started = 0;
   readonly seen: AudioFrame[] = [];
   /** The score that each frame reads, by its number from 0; a frame past the list reads 0. */
@@ -431,7 +433,10 @@ export class ScriptedWakeWord implements WakeWordMeter {
         const index = this.seen.length;
         this.seen.push(frame);
         const score = this.scores[index] ?? 0;
-        return this.override(index) ?? Promise.resolve({ ok: true, score, woke: score >= 0.5 });
+        return (
+          this.override(index) ??
+          Promise.resolve({ ok: true, score, woke: score >= this.threshold })
+        );
       },
     };
   }

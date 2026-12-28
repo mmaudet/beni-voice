@@ -3,10 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   PHRASE_WINDOW_FRAMES,
   scoreAnswer,
+  scoreLevels,
   secondOfFrame,
   summarizePhrases,
   totalOwnVoice,
 } from './own-voice-figures.ts';
+
+/** The score from which the wake word detector wakes Beni, as its meter tells it. */
+const THRESHOLD = 0.5;
 
 /** Scores for `count` frames, all 0, with the ones that the test names set at their frame. */
 function makeScores(count: number, set: Readonly<Record<number, number>> = {}): number[] {
@@ -142,7 +146,7 @@ describe("Beni's own voice over the answers", () => {
       { second: 6, wake: 0.29, phrases: [] },
     ];
 
-    expect(totalOwnVoice(seconds)).toEqual({
+    expect(totalOwnVoice(seconds, THRESHOLD)).toEqual({
       seconds: 5,
       highest: 0.5,
       atLeast: [
@@ -154,7 +158,7 @@ describe("Beni's own voice over the answers", () => {
   });
 
   it('is no highest score when no second is left', () => {
-    expect(totalOwnVoice([{ second: 1, wake: 0.8, phrases: [1] }])).toEqual({
+    expect(totalOwnVoice([{ second: 1, wake: 0.8, phrases: [1] }], THRESHOLD)).toEqual({
       seconds: 0,
       highest: null,
       atLeast: [
@@ -164,13 +168,43 @@ describe("Beni's own voice over the answers", () => {
       ],
     });
   });
+
+  it("is counted from the detector's own threshold, whatever it is", () => {
+    // The same seconds against a detector that wakes from 0.45: the threshold comes first, and of
+    // the levels under it, 0.4 and 0.3, they stay. The 0.45 second reaches the threshold now, the
+    // 0.5 one too, and the 0.31 one reaches only 0.3.
+    const seconds = [
+      { second: 1, wake: 0.45, phrases: [] },
+      { second: 2, wake: 0.31, phrases: [] },
+      { second: 3, wake: 0.5, phrases: [] },
+    ];
+
+    expect(totalOwnVoice(seconds, 0.45).atLeast).toEqual([
+      { level: 0.45, seconds: 2 },
+      { level: 0.4, seconds: 2 },
+      { level: 0.3, seconds: 3 },
+    ]);
+  });
+});
+
+describe("the levels that the seconds are counted against, from the detector's threshold down", () => {
+  it.each([
+    { threshold: 0.5, levels: [0.5, 0.4, 0.3] },
+    { threshold: 0.6, levels: [0.6, 0.4, 0.3] },
+    // A level that is not under the threshold is no level under it.
+    { threshold: 0.4, levels: [0.4, 0.3] },
+    { threshold: 0.35, levels: [0.35, 0.3] },
+    { threshold: 0.3, levels: [0.3] },
+  ])('are $levels for a threshold of $threshold', ({ threshold, levels }) => {
+    expect(scoreLevels(threshold)).toEqual(levels);
+  });
 });
 
 describe('the scores of the phrase at a distance', () => {
   it('are counted, with their median, lowest and highest, and how many reach 0.5', () => {
     // 0.1, 0.5, 0.7 and 0.9: the median is the mean of the two in the middle, 0.6, and three of the
     // four are 0.5 or more.
-    const summary = summarizePhrases([0.9, 0.5, 0.7, 0.1]);
+    const summary = summarizePhrases([0.9, 0.5, 0.7, 0.1], THRESHOLD);
 
     expect(summary.count).toBe(4);
     expect(summary.median).toBeCloseTo(0.6, 12);
@@ -180,12 +214,20 @@ describe('the scores of the phrase at a distance', () => {
   });
 
   it('are none for no phrase', () => {
-    expect(summarizePhrases([])).toEqual({
+    expect(summarizePhrases([], THRESHOLD)).toEqual({
       count: 0,
       median: null,
       lowest: null,
       highest: null,
       atLeast: { level: 0.5, phrases: 0 },
+    });
+  });
+
+  it("are counted against the detector's own threshold", () => {
+    // The same four scores against a detector that wakes from 0.8: only the 0.9 reaches it.
+    expect(summarizePhrases([0.9, 0.5, 0.7, 0.1], 0.8).atLeast).toEqual({
+      level: 0.8,
+      phrases: 1,
     });
   });
 });

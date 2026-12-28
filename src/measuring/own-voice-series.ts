@@ -21,6 +21,8 @@ export interface OwnVoiceSeriesOptions {
   /** Beni's output, through which the fixed answers are said. */
   readonly answers: AnswerOutput;
   readonly language: SessionLanguage;
+  /** The wake word detector's threshold, which the seconds and the phrases are counted against. */
+  readonly threshold: number;
   /** What the tries of each condition are run with: how many, where they print and say. */
   readonly runner: RunnerSettings;
 }
@@ -59,10 +61,11 @@ export class OwnVoiceSeries implements TriesRun {
   readonly #stages: readonly Stage[];
   readonly #runner: RunnerSettings;
   readonly #phrase: string;
+  readonly #threshold: number;
   /** Which condition is under way, counted from 0; past the last once the run is done. */
   #current = 0;
 
-  constructor({ conditions, answers, language, runner }: OwnVoiceSeriesOptions) {
+  constructor({ conditions, answers, language, threshold, runner }: OwnVoiceSeriesOptions) {
     const phrase = WAKE_PHRASES[language];
     const stages = conditions.map((condition) => {
       const records: OwnVoiceRecord[] = [];
@@ -86,6 +89,7 @@ export class OwnVoiceSeries implements TriesRun {
     this.#stages = stages;
     this.#runner = runner;
     this.#phrase = phrase;
+    this.#threshold = threshold;
     const tries = `${String(runner.count)} ${runner.count === 1 ? 'try' : 'tries'}`;
     this.extent =
       stages.length === 1
@@ -132,11 +136,20 @@ export class OwnVoiceSeries implements TriesRun {
     const { output, microphone, gainDb, print } = this.#runner;
     const label = formatLabel({ measurement: NAME, output, microphone, gainDb });
     const records = this.#stages.flatMap((stage) => stage.records);
-    print(formatOwnVoiceTotal(label, totalOwnVoice(records.flatMap((record) => record.seconds))));
+    const threshold = this.#threshold;
+    print(
+      formatOwnVoiceTotal(
+        label,
+        totalOwnVoice(
+          records.flatMap((record) => record.seconds),
+          threshold,
+        ),
+      ),
+    );
     for (const { condition, records: stageRecords } of this.#stages) {
       if (condition.kind === 'phrase') {
         const scores = stageRecords.flatMap((record) => record.phrases.map(({ wake }) => wake));
-        print(formatPhraseTotal(label, condition.distanceM, summarizePhrases(scores)));
+        print(formatPhraseTotal(label, condition.distanceM, summarizePhrases(scores, threshold)));
       }
     }
     const delays = records.flatMap(({ delayMs }) => (delayMs === null ? [] : [delayMs]));
