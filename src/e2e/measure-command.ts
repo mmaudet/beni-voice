@@ -316,6 +316,287 @@ export function parseRangeSummaryLine(line: string): RangeSummaryLine | null {
   };
 }
 
+/** A line of the wake word over Beni's own voice: what every one of them says of how it was measured. */
+interface OwnVoiceLineBase extends TriesLabel {
+  readonly kind: string;
+}
+
+/** The line of a second of an answer. */
+export interface OwnVoiceSecondLine extends OwnVoiceLineBase {
+  readonly kind: 'second';
+  /** The try that the second is of. */
+  readonly try: number;
+  /** Counted from 1, from the first frame of the answer that went to the robot. */
+  readonly second: number;
+  readonly wake: number;
+  /** The level of the microphone in the second, in dBFS. */
+  readonly heardDbfs: number;
+  /** The level of the microphone once the echo is taken out, in dBFS. */
+  readonly leftDbfs: number;
+  /** The level of the microphone in the silence before the answer, in dBFS. */
+  readonly silenceDbfs: number;
+  /** The phrases, counted from 1, that overlap the second; none for a second that is Beni's alone. */
+  readonly phrases: readonly number[];
+}
+
+/** The line of a phrase that the presenter marked the end of. */
+export interface OwnVoicePhraseLine extends OwnVoiceLineBase {
+  readonly kind: 'phrase';
+  readonly try: number;
+  readonly phrase: number;
+  /** The second of the answer that it ended in; null for a phrase that ended before the answer. */
+  readonly second: number | null;
+  readonly wake: number;
+}
+
+/** The line of a try: how it ended, and its figures; those of a try that was cut are all null. */
+export interface OwnVoiceTryLine extends OwnVoiceLineBase {
+  readonly kind: 'try';
+  readonly number: number;
+  readonly outcome: 'echo' | 'no echo' | 'cut';
+  /** In ms, where the audio sent to the robot best matches the microphone; null for no echo. */
+  readonly delayMs: number | null;
+  readonly scale: number | null;
+  readonly leftDbfs: number | null;
+  readonly silenceDbfs: number | null;
+  /** The highest score of Beni's own voice in the try; null when no second of it was Beni's alone. */
+  readonly wake: number | null;
+}
+
+/** The line that sums the tries of a condition up: the median and the maximum of each figure. */
+export interface OwnVoiceSummaryLine extends OwnVoiceLineBase {
+  readonly kind: 'summary';
+  readonly echoes: number;
+  readonly tries: number;
+  readonly delay: RangeFigureSummary;
+  readonly scale: RangeFigureSummary;
+  readonly left: RangeFigureSummary;
+  readonly silence: RangeFigureSummary;
+  readonly wake: RangeFigureSummary;
+}
+
+/** The line that sums up Beni's own voice over all the answers of the run. */
+export interface OwnVoiceTotalLine extends OwnVoiceLineBase {
+  readonly kind: 'own voice';
+  readonly seconds: number;
+  readonly highest: number | null;
+  /** How many seconds were at or above each score, in the order of the line. */
+  readonly atLeast: readonly { readonly level: number; readonly seconds: number }[];
+}
+
+/** The line that sums up the phrases that the presenter said at one distance. */
+export interface OwnVoicePhrasesLine extends OwnVoiceLineBase {
+  readonly kind: 'phrases';
+  readonly distanceM: number;
+  readonly phrases: number;
+  readonly median: number | null;
+  readonly lowest: number | null;
+  readonly highest: number | null;
+  /** How many of the phrases scored 0.5 or more. */
+  readonly atLeast: number;
+}
+
+/** The line that sums up the echo over all the tries of the run. */
+export interface OwnVoiceEchoLine extends OwnVoiceLineBase {
+  readonly kind: 'echo';
+  readonly found: number;
+  readonly tries: number;
+  readonly delayMedianMs: number | null;
+  readonly spreadMs: number | null;
+  readonly leftMedianDbfs: number | null;
+  readonly silenceMedianDbfs: number | null;
+}
+
+/** What a line of the wake word over Beni's own voice gives, by what the line is. */
+export type OwnVoiceLine =
+  | OwnVoiceSecondLine
+  | OwnVoicePhraseLine
+  | OwnVoiceTryLine
+  | OwnVoiceSummaryLine
+  | OwnVoiceTotalLine
+  | OwnVoicePhrasesLine
+  | OwnVoiceEchoLine;
+
+/** A score as the lines write it: cut to two decimals, and `none` where the line has no score to give. */
+const SCORE_PATTERN = '\\d\\.\\d\\d';
+
+const OWN_VOICE_SECOND_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}try +(?<try>\\d+) {2}second (?<second>\\d+) {2}wake (?<wake>${SCORE_PATTERN}) ` +
+    `{2}heard (?<heard>${NUMBER_PATTERN}) dBFS {2}left (?<left>${NUMBER_PATTERN}) dBFS ` +
+    `{2}silence (?<silence>${NUMBER_PATTERN}) dBFS` +
+    '(?: {2}phrase (?<phrases>\\d+(?:,\\d+)*))?$',
+);
+const OWN_VOICE_PHRASE_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}try +(?<try>\\d+) {2}phrase (?<phrase>\\d+) {2}at second ` +
+    `(?:(?<second>\\d+)|none) {2}wake (?<wake>${SCORE_PATTERN})$`,
+);
+const OWN_VOICE_TRY_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}try +(?<number>\\d+) {2}(?:` +
+    `(?<noEcho>no echo {2})?delay (?:(?<delay>\\d+) ms|none) ` +
+    `{2}scale (?:(?<scale>${NUMBER_PATTERN})|none) ` +
+    `{2}left (?<left>${NUMBER_PATTERN}) dBFS {2}silence (?<silence>${NUMBER_PATTERN}) dBFS ` +
+    `{2}wake (?:(?<wake>${SCORE_PATTERN})|none)|(?<cut>cut))$`,
+);
+const OWN_VOICE_SUMMARY_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}echoes (?<echoes>\\d+) of (?<tries>\\d+) {2}` +
+    [
+      describeFigureSummary('delay', ' ms'),
+      describeFigureSummary('scale', '', NUMBER_PATTERN),
+      describeFigureSummary('left', ' dBFS', NUMBER_PATTERN),
+      describeFigureSummary('silence', ' dBFS', NUMBER_PATTERN),
+      describeFigureSummary('wake', '', NUMBER_PATTERN),
+    ].join(' {2}') +
+    '$',
+);
+const OWN_VOICE_TOTAL_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}own voice {2}seconds (?<seconds>\\d+) {2}highest wake ` +
+    `(?:(?<highest>${SCORE_PATTERN})|none) {2}(?<levels>at or above .+)$`,
+);
+const OWN_VOICE_PHRASES_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}phrase at (?<distance>\\d+) m {2}phrases (?<phrases>\\d+) ` +
+    `{2}median wake (?:(?<median>${SCORE_PATTERN})|none) {2}lowest (?:(?<lowest>${SCORE_PATTERN})|none) ` +
+    `{2}highest (?:(?<highest>${SCORE_PATTERN})|none) {2}at or above 0\\.5: (?<atLeast>\\d+)$`,
+);
+const OWN_VOICE_ECHO_PATTERN = new RegExp(
+  `^${LABEL_PATTERN} {2}echo {2}found in (?<found>\\d+) of (?<tries>\\d+) tries ` +
+    `{2}delay median (?:(?<delayMedian>\\d+) ms|none) {2}spread (?:(?<spread>\\d+) ms|none) ` +
+    `{2}left median (?:(?<left>${NUMBER_PATTERN}) dBFS|none) ` +
+    `{2}silence median (?:(?<silence>${NUMBER_PATTERN}) dBFS|none)$`,
+);
+
+/** A figure of a line, which is none where the line says `none`, and where it has none to say. */
+function readFigure(text: string | undefined): number | null {
+  return text === undefined ? null : readNumber(text);
+}
+
+/**
+ * Reads a line of the wake word over Beni's own voice, whatever it is, or gives null for a line
+ * that is none of them: the notices to the person, a line of another measurement, a line cut short.
+ */
+export function parseOwnVoiceLine(line: string): OwnVoiceLine | null {
+  const second = OWN_VOICE_SECOND_PATTERN.exec(line)?.groups;
+  if (second !== undefined) {
+    return {
+      kind: 'second',
+      ...readLabel(second),
+      try: Number(second.try),
+      second: Number(second.second),
+      wake: Number(second.wake),
+      heardDbfs: readNumber(second.heard ?? ''),
+      leftDbfs: readNumber(second.left ?? ''),
+      silenceDbfs: readNumber(second.silence ?? ''),
+      phrases: second.phrases === undefined ? [] : second.phrases.split(',').map(Number),
+    };
+  }
+  const phrase = OWN_VOICE_PHRASE_PATTERN.exec(line)?.groups;
+  if (phrase !== undefined) {
+    return {
+      kind: 'phrase',
+      ...readLabel(phrase),
+      try: Number(phrase.try),
+      phrase: Number(phrase.phrase),
+      second: readFigure(phrase.second),
+      wake: Number(phrase.wake),
+    };
+  }
+  const attempt = OWN_VOICE_TRY_PATTERN.exec(line)?.groups;
+  if (attempt !== undefined) {
+    const number = Number(attempt.number);
+    if (attempt.cut !== undefined) {
+      return {
+        kind: 'try',
+        ...readLabel(attempt),
+        number,
+        outcome: 'cut',
+        delayMs: null,
+        scale: null,
+        leftDbfs: null,
+        silenceDbfs: null,
+        wake: null,
+      };
+    }
+    return {
+      kind: 'try',
+      ...readLabel(attempt),
+      number,
+      outcome: attempt.noEcho === undefined ? 'echo' : 'no echo',
+      delayMs: readFigure(attempt.delay),
+      scale: readFigure(attempt.scale),
+      leftDbfs: readFigure(attempt.left),
+      silenceDbfs: readFigure(attempt.silence),
+      wake: readFigure(attempt.wake),
+    };
+  }
+  return parseOwnVoiceSummary(line) ?? parseOwnVoiceTotals(line);
+}
+
+/** Reads the line that sums the tries of a condition up. */
+function parseOwnVoiceSummary(line: string): OwnVoiceSummaryLine | null {
+  const groups = OWN_VOICE_SUMMARY_PATTERN.exec(line)?.groups;
+  if (groups === undefined) {
+    return null;
+  }
+  const read = (name: string): RangeFigureSummary => ({
+    median: readFigure(groups[`${name}Median`]),
+    maximum: readFigure(groups[`${name}Maximum`]),
+  });
+  return {
+    kind: 'summary',
+    ...readLabel(groups),
+    echoes: Number(groups.echoes),
+    tries: Number(groups.tries),
+    delay: read('delay'),
+    scale: read('scale'),
+    left: read('left'),
+    silence: read('silence'),
+    wake: read('wake'),
+  };
+}
+
+/** Reads the lines that sum the whole run up: Beni's own voice, the phrases of a distance, the echo. */
+function parseOwnVoiceTotals(line: string): OwnVoiceLine | null {
+  const own = OWN_VOICE_TOTAL_PATTERN.exec(line)?.groups;
+  if (own !== undefined) {
+    const atLeast = [...(own.levels ?? '').matchAll(/at or above (\d\.\d+): (\d+)/g)].map(
+      ([, level = '', seconds = '']) => ({ level: Number(level), seconds: Number(seconds) }),
+    );
+    return {
+      kind: 'own voice',
+      ...readLabel(own),
+      seconds: Number(own.seconds),
+      highest: readFigure(own.highest),
+      atLeast,
+    };
+  }
+  const phrases = OWN_VOICE_PHRASES_PATTERN.exec(line)?.groups;
+  if (phrases !== undefined) {
+    return {
+      kind: 'phrases',
+      ...readLabel(phrases),
+      distanceM: Number(phrases.distance),
+      phrases: Number(phrases.phrases),
+      median: readFigure(phrases.median),
+      lowest: readFigure(phrases.lowest),
+      highest: readFigure(phrases.highest),
+      atLeast: Number(phrases.atLeast),
+    };
+  }
+  const echo = OWN_VOICE_ECHO_PATTERN.exec(line)?.groups;
+  if (echo !== undefined) {
+    return {
+      kind: 'echo',
+      ...readLabel(echo),
+      found: Number(echo.found),
+      tries: Number(echo.tries),
+      delayMedianMs: readFigure(echo.delayMedian),
+      spreadMs: readFigure(echo.spread),
+      leftMedianDbfs: readFigure(echo.left),
+      silenceMedianDbfs: readFigure(echo.silence),
+    };
+  }
+  return null;
+}
+
 /**
  * The measuring command, run with node as `npm run measure` runs it, with these arguments and this
  * environment on top of the one of the tests, which a person's terminal would give.
