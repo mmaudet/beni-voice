@@ -114,6 +114,14 @@ export interface Config {
    * the question at once.
    */
   readonly listeningCue: boolean;
+  /**
+   * Whether the robot's output has Beni's voice streamed to the robot as it renders, with a speaker
+   * of its own, as the Mac's output has, and no budget for the answer's render. When it is off, the
+   * robot speaks once the whole audio of each phrase is rendered, within a budget. It only counts
+   * for the robot's output. Unlike the other settings, the config file may leave it out, and it is
+   * then off.
+   */
+  readonly robotStreaming: boolean;
   readonly output: OutputSettings;
   readonly logLevel: LogLevel;
 }
@@ -153,7 +161,8 @@ type SettingReader = (envName: string, key: string, value: unknown) => Setting;
  * BENI_GRADIUM_VOICE_EN, BENI_SAY_VOICE_FR, BENI_SAY_VOICE_EN, BENI_SOURCES,
  * BENI_TOOL_ROUNDS, BENI_TOOL_TIMEOUT_MS, BENI_HISTORY_EXCHANGES, BENI_QUESTION_SILENCE_MS,
  * BENI_QUESTION_NO_SPEECH_MS, BENI_QUESTION_LIMIT_MS, BENI_HANDS_FREE, BENI_FOLLOW_UPS,
- * BENI_LISTENING_CUE, BENI_OUTPUT, BENI_INPUT, BENI_COCKPIT_URL and BENI_LOG_LEVEL.
+ * BENI_LISTENING_CUE, BENI_ROBOT_STREAMING, BENI_OUTPUT, BENI_INPUT, BENI_COCKPIT_URL and
+ * BENI_LOG_LEVEL.
  */
 export async function fetchConfig(path: string, env: Env): Promise<ConfigResult> {
   let file: unknown;
@@ -190,6 +199,14 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
   const listeningCue = parseSwitch(
     setting('BENI_LISTENING_CUE', 'listeningCue', file.listeningCue),
   );
+  // The one setting that the file may leave out, as a file written before it has none: it is off.
+  const robotStreaming = parseSwitch(
+    setting(
+      'BENI_ROBOT_STREAMING',
+      'robotStreaming',
+      file.robotStreaming === undefined ? 'off' : file.robotStreaming,
+    ),
+  );
   const output = parseOutput(file, setting);
   const logLevel = parseLogLevel(setting('BENI_LOG_LEVEL', 'logLevel', file.logLevel));
   if (
@@ -206,6 +223,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
     !handsFree.ok ||
     !followUps.ok ||
     !listeningCue.ok ||
+    !robotStreaming.ok ||
     !output.ok ||
     !logLevel.ok
   ) {
@@ -223,6 +241,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       ...listRejection(handsFree),
       ...listRejection(followUps),
       ...listRejection(listeningCue),
+      ...listRejection(robotStreaming),
       ...(output.ok ? [] : output.errors),
       ...listRejection(logLevel),
     ];
@@ -243,6 +262,7 @@ export async function fetchConfig(path: string, env: Env): Promise<ConfigResult>
       handsFree: handsFree.value === 'on',
       followUps: followUps.value === 'on',
       listeningCue: listeningCue.value === 'on',
+      robotStreaming: robotStreaming.value === 'on',
       output: output.value,
       logLevel: logLevel.value,
     },

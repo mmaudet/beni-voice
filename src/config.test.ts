@@ -739,6 +739,103 @@ describe('the listening cue setting', () => {
   });
 });
 
+describe('the robot streaming setting', () => {
+  it('is off in the shipped config', async () => {
+    const loaded = await fetchConfig(SHIPPED_CONFIG, {});
+
+    expect(loaded.ok && loaded.config.robotStreaming).toBe(false);
+  });
+
+  it('is off when the config file does not have it, as the files of the settings before it', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && loaded.config.robotStreaming).toBe(false);
+  });
+
+  it('is on when the config file says "on"', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', robotStreaming: 'on' });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded.ok && loaded.config.robotStreaming).toBe(true);
+  });
+
+  it('is overridden by the environment, whichever way, and even where the file does not have it', async () => {
+    const on = writeConfigFile({ ...BASE_FILE, output: 'mac', robotStreaming: 'on' });
+    const off = writeConfigFile({ ...BASE_FILE, output: 'mac', robotStreaming: 'off' });
+    const without = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const turnedOff = await fetchConfig(on, { BENI_ROBOT_STREAMING: 'off' });
+    const turnedOn = await fetchConfig(off, { BENI_ROBOT_STREAMING: 'on' });
+    const turnedOnWithoutIt = await fetchConfig(without, { BENI_ROBOT_STREAMING: 'on' });
+
+    expect(turnedOff.ok && turnedOff.config.robotStreaming).toBe(false);
+    expect(turnedOn.ok && turnedOn.config.robotStreaming).toBe(true);
+    expect(turnedOnWithoutIt.ok && turnedOnWithoutIt.config.robotStreaming).toBe(true);
+  });
+
+  it.each([[true], ['yes'], [1], [null]])('rejects %j in the config file', async (value) => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac', robotStreaming: value });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        `"robotStreaming" in beni-voice.config.json must be "on" or "off", not ${JSON.stringify(value)}`,
+      ],
+    });
+  });
+
+  it('rejects an override that is neither "on" nor "off", whatever the file says', async () => {
+    const path = writeConfigFile({ ...BASE_FILE, output: 'mac' });
+
+    const loaded = await fetchConfig(path, { BENI_ROBOT_STREAMING: 'true' });
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: ['BENI_ROBOT_STREAMING must be "on" or "off", not "true"'],
+    });
+  });
+
+  it('is read whatever the output is, and only the robot output uses it', async () => {
+    const mac = writeConfigFile({ ...BASE_FILE, output: 'mac', robotStreaming: 'on' });
+    const robot = writeConfigFile({
+      ...BASE_FILE,
+      output: 'robot',
+      robot: { cockpitUrl: 'http://127.0.0.1:8000' },
+      robotStreaming: 'on',
+    });
+
+    const withTheMac = await fetchConfig(mac, {});
+    const withTheRobot = await fetchConfig(robot, {});
+
+    expect(withTheMac.ok && withTheMac.config.robotStreaming).toBe(true);
+    expect(withTheRobot.ok && withTheRobot.config.robotStreaming).toBe(true);
+  });
+
+  it('is told with the other errors, so that one run says all that is wrong', async () => {
+    const path = writeConfigFile({
+      ...BASE_FILE,
+      output: 'mac',
+      handsFree: 'maybe',
+      robotStreaming: 'maybe',
+    });
+
+    const loaded = await fetchConfig(path, {});
+
+    expect(loaded).toEqual({
+      ok: false,
+      errors: [
+        '"handsFree" in beni-voice.config.json must be "on" or "off", not "maybe"',
+        '"robotStreaming" in beni-voice.config.json must be "on" or "off", not "maybe"',
+      ],
+    });
+  });
+});
+
 describe("the conversation's settings", () => {
   it('are the language, the history, the active sources, the question limits, the follow-ups and the listening cue of the config', async () => {
     const path = writeConfigFile({
