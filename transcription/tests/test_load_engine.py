@@ -4,6 +4,7 @@ The limits are the cache's, always, and the wired limit, when it is asked for an
 """
 
 import contextlib
+import os
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,15 +12,16 @@ from types import SimpleNamespace
 from unittest import mock
 
 import mlx.core as mx
-from fake_mac import MAC_DEVICE_INFO, MACS_LIMIT_BYTES, REFUSAL_OF_20_GIB
+from fake_mac import (
+    MAC_DEVICE_INFO,
+    MACS_LIMIT_BYTES,
+    REFUSAL_OF_20_GIB,
+    RESIDENCY_REFRESH_VARIABLE,
+)
 
 from beni_transcription import engine
-from beni_transcription.engine import (
-    BYTES_PER_GIB,
-    CACHE_LIMIT_BYTES,
-    WiredLimitTooHighError,
-    load_engine,
-)
+from beni_transcription.engine import CACHE_LIMIT_BYTES, WiredLimitTooHighError, load_engine
+from beni_transcription.mlx_settings import BYTES_PER_GIB
 
 MODEL_DIR = Path("/models/parakeet")
 WIRED_LIMIT_BYTES = 4 * BYTES_PER_GIB
@@ -70,6 +72,14 @@ def faked_loading() -> Iterator[mock.Mock]:
 
 
 class LoadEngineTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # The log tells what the environment holds for MLX's residency refresh. Each test starts
+        # with none, whatever the shell that runs the tests exports, and puts the environment back.
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
+
     def test_caps_the_cache_before_the_model_loads_and_empties_it_once_the_model_is_warm(
         self,
     ) -> None:
@@ -108,10 +118,51 @@ class LoadEngineTest(unittest.TestCase):
             [record.getMessage() for record in logs.records],
             [
                 "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
-                "of the 17.76 GiB (19069665280 bytes) that this Mac allows",
+                "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
+                f"with no {RESIDENCY_REFRESH_VARIABLE} in the environment",
                 "MLX holds 1.30 GiB (1400000000 bytes) of active memory once the model is warm, "
                 "with a wired limit of 4.00 GiB (4294967296 bytes)",
             ],
+        )
+
+    def test_logs_the_residency_refresh_that_the_service_set_with_the_wired_limit(self) -> None:
+        # As the command line leaves the environment before it loads the engine.
+        os.environ[RESIDENCY_REFRESH_VARIABLE] = "1000"
+
+        with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:
+            load_engine(WIRED_LIMIT_BYTES, residency_refresh_ms=1000)
+
+        self.assertEqual(
+            logs.records[0].getMessage(),
+            "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
+            "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
+            f"with {RESIDENCY_REFRESH_VARIABLE}=1000 in the environment, set by the service",
+        )
+
+    def test_logs_a_residency_refresh_that_the_environment_holds_and_the_service_did_not_set(
+        self,
+    ) -> None:
+        # MLX's thread runs every 500 ms with this variable, whoever put it there.
+        os.environ[RESIDENCY_REFRESH_VARIABLE] = "500"
+
+        with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:
+            load_engine(WIRED_LIMIT_BYTES)
+
+        self.assertEqual(
+            logs.records[0].getMessage(),
+            "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
+            "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
+            f"with {RESIDENCY_REFRESH_VARIABLE}=500 in the environment, not set by the service",
+        )
+
+    def test_leaves_the_environment_alone_and_calls_mlx_as_it_does_without_a_refresh(self) -> None:
+        with faked_loading() as manager:
+            load_engine(WIRED_LIMIT_BYTES, residency_refresh_ms=1000)
+
+        self.assertNotIn(RESIDENCY_REFRESH_VARIABLE, os.environ)
+        self.assertEqual(
+            manager.mock_calls,
+            [mock.call.set_wired_limit(WIRED_LIMIT_BYTES), *CALLS_WITHOUT_A_WIRED_LIMIT],
         )
 
     def test_logs_the_memory_that_mlx_holds_once_warm_and_that_it_set_no_wired_limit(self) -> None:

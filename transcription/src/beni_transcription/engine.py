@@ -17,6 +17,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError
 from parakeet_mlx import AlignedResult, BaseParakeet, from_pretrained
 from parakeet_mlx.audio import get_logmel
 
+from beni_transcription.mlx_settings import BYTES_PER_GIB, describe_residency_refresh
 from beni_transcription.primer import Primer, render_primers
 
 MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
@@ -28,7 +29,6 @@ MODEL_FILES = ("config.json", "model.safetensors")
 MAX_AUDIO_SECONDS = 120
 # A clip this short cannot hold a word, and the model fails on clips of a few samples.
 MIN_SPEECH_SECONDS = 0.1
-BYTES_PER_GIB = 1024**3
 
 # MLX keeps the buffers that it frees, to hand them out again, up to a cache limit that is by
 # default as high as its memory limit: 22.8 GiB on a Mac of 24 GiB. Measured on 2026-12-18 in a
@@ -126,17 +126,23 @@ class Engine:
         return self._model.generate(mel)[0]
 
 
-def load_engine(wired_limit_bytes: int = 0) -> Engine:
+def load_engine(wired_limit_bytes: int = 0, residency_refresh_ms: int = 0) -> Engine:
     """Loads the model offline from the local Hugging Face cache, renders the primers, warms up.
 
     MLX's cache is capped before the model loads, and emptied of what loading left in it once the
     model is warm. A wired limit above 0 is set before the model loads too, so that MLX keeps
     resident the memory that it allocates for the model; 0 sets none, as MLX does by default.
 
+    residency_refresh_ms is the interval that the caller set in the environment for MLX's residency
+    refresh, 0 when it set none. MLX reads the variable as its device starts, which is as mlx.core
+    is imported, so it is too late to set it here. The log tells, with the wired limit, what the
+    environment holds for it, whoever put it there, and whether the caller set it: only the caller
+    knows that, and it is all that this does with the argument.
+
     Raises WiredLimitTooHighError, before it sets or loads anything, when this Mac does not allow
     the wired limit.
     """
-    wired_limit = _set_wired_limit(wired_limit_bytes)
+    wired_limit = _set_wired_limit(wired_limit_bytes, residency_refresh_ms)
     mx.set_cache_limit(CACHE_LIMIT_BYTES)
     # Given a directory, from_pretrained reads local files; given a model id, it would query the
     # Hugging Face Hub on every start.
@@ -159,11 +165,12 @@ def download_model() -> None:
         hf_hub_download(MODEL_ID, name, revision=MODEL_REVISION)
 
 
-def _set_wired_limit(wired_limit_bytes: int) -> str:
+def _set_wired_limit(wired_limit_bytes: int, residency_refresh_ms: int) -> str:
     """Sets MLX's wired limit when one is asked for, and words it for the log.
 
-    A limit above 0 is checked against what this Mac lets MLX wire, set and logged, and reads "a
-    wired limit of <size>". 0 sets none and reads "no wired limit".
+    A limit above 0 is checked against what this Mac lets MLX wire, set and logged, with what the
+    environment holds for the residency refresh, and reads "a wired limit of <size>". 0 sets none
+    and reads "no wired limit".
 
     Raises WiredLimitTooHighError, before it sets anything, when this Mac does not allow the limit.
     """
@@ -174,9 +181,10 @@ def _set_wired_limit(wired_limit_bytes: int) -> str:
         raise WiredLimitTooHighError(wired_limit_bytes, allowed_bytes)
     mx.set_wired_limit(wired_limit_bytes)
     logger.info(
-        "MLX wired limit set to %s, of the %s that this Mac allows",
+        "MLX wired limit set to %s, of the %s that this Mac allows, with %s",
         _describe_bytes(wired_limit_bytes),
         _describe_bytes(allowed_bytes),
+        describe_residency_refresh(residency_refresh_ms),
     )
     return f"a wired limit of {_describe_bytes(wired_limit_bytes)}"
 
