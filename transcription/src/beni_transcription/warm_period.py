@@ -125,9 +125,21 @@ class WarmPeriod:
         self._inferences += 1
 
     def _make_inference(
-        self, started_at: float, began: float, memory_before: MemoryCounters, *, failed: bool
+        self,
+        started_at: float,
+        started_at_monotonic: float,
+        memory_before: MemoryCounters,
+        *,
+        failed: bool,
     ) -> SilentInference:
-        """The record of the silent inference that has just ended, or failed."""
+        """The record of the silent inference that has just ended, or failed.
+
+        It began at one moment, read on two clocks: the wall clock's is what the clients are told,
+        and the monotonic clock's measures how long it lasted.
+        """
         return SilentInference(
-            started_at, self._clock() - began, failed, self._read_memory().since(memory_before)
+            started_at,
+            self._clock() - started_at_monotonic,
+            failed,
+            self._read_memory().since(memory_before),
         )

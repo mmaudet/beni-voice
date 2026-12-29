@@ -97,7 +97,7 @@ def format_transcription(memory: MemoryCounters) -> str | None:
     return ";".join([TRANSCRIPTION_METRIC, *parameters]) if parameters else None
 
 
-def format_server_timing(
+def make_timing_headers(
     silent_inference: SilentInference | None, memory: MemoryCounters
 ) -> dict[str, str]:
     """The headers that tell of a transcription: none when there is nothing to tell."""
@@ -171,8 +171,8 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         # Only a response that carries a transcript takes the silent inference: a request that is
         # refused leaves it for the next one.
         silent_inference = self._warm_period.take_last_inference()
-        timing = format_server_timing(silent_inference, memory)
-        self._send_json(HTTPStatus.OK, {"text": transcript.text}, timing)
+        timing_headers = make_timing_headers(silent_inference, memory)
+        self._send_json(HTTPStatus.OK, {"text": transcript.text}, timing_headers)
 
     def log_message(self, format: str, *args: object) -> None:
         logger.info("%s %s", self.address_string(), format % args)
