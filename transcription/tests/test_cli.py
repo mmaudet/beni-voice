@@ -16,8 +16,15 @@ from fake_mac import MAC_DEVICE_INFO, REFUSAL_OF_20_GIB
 from beni_transcription import cli, engine
 
 
-def parse_serve_arguments(*arguments: str) -> argparse.Namespace:
+@contextlib.contextmanager
+def serve_command_line(*arguments: str) -> Iterator[None]:
+    """Makes sys.argv what `beni-transcription serve <arguments>` runs with."""
     with mock.patch.object(sys, "argv", ["beni-transcription", "serve", *arguments]):
+        yield
+
+
+def parse_serve_arguments(*arguments: str) -> argparse.Namespace:
+    with serve_command_line(*arguments):
         return cli._parse_args()
 
 
@@ -37,10 +44,7 @@ def ffmpeg_found_and_logging_left_alone() -> Iterator[None]:
 
 class ServeCommandTest(unittest.TestCase):
     def test_listens_on_8775_by_default_off_the_ports_of_nebi_and_mcp_twake_ai(self) -> None:
-        with mock.patch.object(sys, "argv", ["beni-transcription", "serve"]):
-            args = cli._parse_args()
-
-        self.assertEqual(args.port, 8775)
+        self.assertEqual(parse_serve_arguments().port, 8775)
 
     def test_asks_for_no_wired_limit_by_default(self) -> None:
         self.assertEqual(parse_serve_arguments().wired_limit_gib, 0)
@@ -72,7 +76,7 @@ class ServeWiredLimitTest(unittest.TestCase):
                 ffmpeg_found_and_logging_left_alone(),
                 mock.patch.object(cli, "load_engine") as load_engine,
                 mock.patch.object(cli, "serve"),
-                mock.patch.object(sys, "argv", ["beni-transcription", "serve", *arguments]),
+                serve_command_line(*arguments),
             ):
                 cli.main()
 
@@ -86,9 +90,7 @@ class ServeWiredLimitTest(unittest.TestCase):
             mock.patch.object(mx, "device_info", return_value=MAC_DEVICE_INFO),
             mock.patch.object(engine, "from_pretrained") as from_pretrained,
             mock.patch.object(cli, "serve") as serve,
-            mock.patch.object(
-                sys, "argv", ["beni-transcription", "serve", "--wired-limit-gib", "20"]
-            ),
+            serve_command_line("--wired-limit-gib", "20"),
             self.assertRaises(SystemExit) as refused,
         ):
             cli.main()
