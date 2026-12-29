@@ -23,6 +23,7 @@ import {
   makeKeepWarmObserver,
   makeReplayRecorder,
   makeTestTempDir,
+  readLoadAverage,
   SILENT_SPEAKER,
 } from './support.ts';
 
@@ -80,10 +81,11 @@ interface TranscriptionRequest {
   readonly wav: Uint8Array;
   readonly language: SessionLanguage;
   /**
-   * What the service told of the silent inference that the request met, once it is answered: null
-   * until then, and for a service that told of none. The conversation never reads it.
+   * How long the request waited for a silent inference, as the service told of it once it has
+   * answered: null until then, and for a service that told of none. The conversation never reads
+   * it.
    */
-  silentInference: SilentInferenceWait | null;
+  silentInferenceWait: SilentInferenceWait | null;
 }
 
 /** How long a transcription took, or why it failed. */
@@ -94,10 +96,10 @@ type TimedTranscription =
 interface TurnTimes {
   readonly afterPauseMs: number | null;
   readonly again: TimedTranscription;
-  /** What the question's transcription met of the service's silent inferences. */
-  readonly silentInference: SilentInferenceWait | null;
-  /** The machine's load as the turn ended, with the words that tell it. */
-  readonly load: string;
+  /** How long the question's transcription waited for a silent inference of the service. */
+  readonly silentInferenceWait: SilentInferenceWait | null;
+  /** The machine's load average over the last minute, as the turn ended. */
+  readonly loadAverage: number | null;
 }
 
 /**
@@ -144,11 +146,11 @@ describe('questions asked after a pause', () => {
         const observedTranscriber: Transcriber = {
           keepWarm: keepWarmObserver.observe(() => transcriber.keepWarm()),
           transcribe: async (wav, language) => {
-            const request: TranscriptionRequest = { wav, language, silentInference: null };
+            const request: TranscriptionRequest = { wav, language, silentInferenceWait: null };
             sent.push(request);
             const transcription = await transcriber.transcribe(wav, language);
             if (transcription.ok) {
-              request.silentInference = transcription.silentInference;
+              request.silentInferenceWait = transcription.silentInference;
             }
             return transcription;
           },
@@ -192,13 +194,13 @@ describe('questions asked after a pause', () => {
             await sleep(question.speakingMs);
             // The turn has ended once this resolves, its transcription included.
             await conversation.pushToTalk();
-            const load = describeLoad();
+            const loadAverage = readLoadAverage();
             const request = sent.slice(sentBefore).at(-1) ?? null;
             turn.times = {
               afterPauseMs: findTranscriptionMs(shown.slice(shownBefore)),
               again: await fetchTimedTranscription(transcriber, request),
-              silentInference: request?.silentInference ?? null,
-              load,
+              silentInferenceWait: request?.silentInferenceWait ?? null,
+              loadAverage,
             };
           }
         } finally {
@@ -310,9 +312,12 @@ function describeTurn(index: number, turn: Turn): string {
   if (turn.times === null) {
     return `${name}: not measured (${warmPeriod})`;
   }
-  const { afterPauseMs, again, silentInference, load } = turn.times;
+  const { afterPauseMs, again, silentInferenceWait, loadAverage } = turn.times;
   const afterPause = afterPauseMs === null ? 'no time' : `${String(afterPauseMs)} ms`;
   const againTime = again.ok ? `${String(again.ms)} ms` : `failed (${again.error})`;
-  const met = describeSilentInferenceWait(silentInference);
-  return `${name}: ${afterPause} then ${againTime} (${warmPeriod}; ${met}; ${load})`;
+  const waitDescription = describeSilentInferenceWait(silentInferenceWait);
+  return (
+    `${name}: ${afterPause} then ${againTime} ` +
+    `(${warmPeriod}; ${waitDescription}; ${describeLoad(loadAverage)})`
+  );
 }

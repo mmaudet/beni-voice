@@ -13,6 +13,7 @@ import {
   computeMedian,
   describeCommandOutput,
   describeCommandTurn,
+  describeLoad,
   describeLogsWithoutText,
   describeSilentInferenceWait,
   fetchSayVoices,
@@ -866,6 +867,20 @@ describe('the turns that the observer of the requests for a warm period tells ap
     observer.beginTurn();
 
     await expect(observer.observe(() => Promise.reject(failure))()).rejects.toBe(failure);
+  });
+});
+
+describe('the load that a notice gives', () => {
+  it('gives the load average that it is given, to a tenth', () => {
+    expect(describeLoad(13.24)).toBe('load average 13.2');
+  });
+
+  it('says that the load is unknown when the system gives none', () => {
+    expect(describeLoad(null)).toBe('load average unknown');
+  });
+
+  it('gives the load as it is now when it is given none', () => {
+    expect(describeLoad()).toMatch(/^load average \d+\.\d$/u);
   });
 });
 

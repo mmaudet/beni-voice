@@ -875,9 +875,17 @@ export function hasInOrder(text: string, first: string, second: string): boolean
   return at !== -1 && text.includes(second, at + first.length);
 }
 
-/** The machine's load, which explains a timing that a test finds off. */
-export function describeLoad(): string {
-  return `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`;
+/** The machine's load average over the last minute, or null when the system does not give it. */
+export function readLoadAverage(): number | null {
+  return loadavg()[0] ?? null;
+}
+
+/**
+ * The machine's load, which explains a timing that a test finds off: the one that is given, as a
+ * test that keeps it for later reads it first, or else the load as it is now.
+ */
+export function describeLoad(loadAverage: number | null = readLoadAverage()): string {
+  return `load average ${loadAverage?.toFixed(1) ?? 'unknown'}`;
 }
 
 /**
