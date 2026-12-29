@@ -2,13 +2,16 @@
 
 import argparse
 import logging
+import math
 import shutil
 import sys
 import time
 
 from beni_transcription.engine import (
+    BYTES_PER_GIB,
     MODEL_ID,
     ModelNotDownloadedError,
+    WiredLimitTooHighError,
     download_model,
     load_engine,
 )
@@ -34,17 +37,30 @@ def main() -> None:
         sys.exit("ffmpeg is required to decode audio; install it with: brew install ffmpeg")
     started = time.perf_counter()
     try:
-        engine = load_engine()
+        engine = load_engine(round(args.wired_limit_gib * BYTES_PER_GIB))
     except ModelNotDownloadedError:
         sys.exit(
             f"The model {MODEL_ID} is not in the local cache. "
             "Download it once with: beni-transcription download"
         )
+    except WiredLimitTooHighError as error:
+        sys.exit(f"--wired-limit-gib {args.wired_limit_gib:g} is refused: {error}.")
     logger.info("model %s loaded and warmed up in %.1f s", MODEL_ID, time.perf_counter() - started)
     try:
         serve(engine, args.port)
     except OSError as error:
         sys.exit(f"Cannot listen on {HOST}:{args.port}: {error.strerror}")
+
+
+def _gibibytes(text: str) -> float:
+    """A number of GiB that is 0 or more, as the command line gives it."""
+    try:
+        gibibytes = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of GiB") from None
+    if not math.isfinite(gibibytes) or gibibytes < 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not 0 or more GiB")
+    return gibibytes
 
 
 def _parse_args() -> argparse.Namespace:
@@ -56,6 +72,18 @@ def _parse_args() -> argparse.Namespace:
         "serve", help="load the model and serve the transcription API on 127.0.0.1"
     )
     serve_command.add_argument("--port", type=int, default=DEFAULT_PORT)
+    serve_command.add_argument(
+        "--wired-limit-gib",
+        type=_gibibytes,
+        default=0.0,
+        metavar="N",
+        help=(
+            "set MLX's wired limit to N GiB before the model loads, so that MLX keeps up to that "
+            "much of the memory that it allocates resident, which the Mac then can neither "
+            "compress nor swap out; the Mac's own limit is the most that it allows; "
+            "the default, 0, sets none"
+        ),
+    )
     commands.add_parser(
         "download", help="download the model into the local Hugging Face cache (needs network)"
     )
