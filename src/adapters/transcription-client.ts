@@ -7,7 +7,14 @@ import type {
   WarmPeriod,
 } from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
-import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
+import {
+  fetchServiceAnswer,
+  isSuccess,
+  makeServiceUrl,
+  readDecimal,
+  readServerTiming,
+  type ServiceAnswer,
+} from '../http.ts';
 
 const HEALTH_TIMEOUT_MS = 2_000;
 // The service opens its warm period and answers at once.
@@ -21,7 +28,6 @@ const NO_WARM_ROUTE_STATUSES: ReadonlySet<number> = new Set([404, 405]);
 // that it ran: `dur`, how many milliseconds it lasted, and `started-at`, when it began, in
 // milliseconds since the epoch (see the transcription service in the README).
 const SILENT_INFERENCE_METRIC = 'silent-inference';
-const MILLISECONDS = /^\d+(?:\.\d+)?$/;
 
 export interface TranscriptionClientOptions {
   /** Base URL of a service with an OpenAI-compatible transcription endpoint. */
@@ -144,36 +150,15 @@ function findErrorMessage(body: unknown): string | null {
  * client takes to put the request on the wire, and it is that of the last silent inference only.
  */
 function findSilentInferenceWait(headers: Headers, sentAtMs: number): SilentInferenceWait | null {
-  const serverTiming = headers.get('server-timing');
-  if (serverTiming === null) {
+  const metric = readServerTiming(headers).find(({ name }) => name === SILENT_INFERENCE_METRIC);
+  const lastedMs = readDecimal(metric?.parameters.get('dur'));
+  const startedAtMs = readDecimal(metric?.parameters.get('started-at'));
+  if (lastedMs === null || startedAtMs === null) {
     return null;
   }
-  for (const metric of serverTiming.split(',')) {
-    const [name, ...parameters] = metric.split(';').map((part) => part.trim());
-    if (name !== SILENT_INFERENCE_METRIC) {
-      continue;
-    }
-    const lastedMs = readMilliseconds(parameters, 'dur');
-    const startedAtMs = readMilliseconds(parameters, 'started-at');
-    if (lastedMs === null || startedAtMs === null) {
-      return null;
-    }
-    const waitedMs = computeDurationMs(sentAtMs, startedAtMs + lastedMs);
-    return {
-      waitedMs: Math.min(Math.round(lastedMs), Math.max(0, waitedMs)),
-      lastedMs: Math.round(lastedMs),
-    };
-  }
-  return null;
-}
-
-/** The value of a parameter of a Server-Timing metric that is a number of milliseconds, if it is. */
-function readMilliseconds(parameters: readonly string[], name: string): number | null {
-  for (const parameter of parameters) {
-    const [key, value] = parameter.split('=').map((part) => part.trim());
-    if (key === name && value !== undefined && MILLISECONDS.test(value)) {
-      return Number(value);
-    }
-  }
-  return null;
+  const waitedMs = computeDurationMs(sentAtMs, startedAtMs + lastedMs);
+  return {
+    waitedMs: Math.min(Math.round(lastedMs), Math.max(0, waitedMs)),
+    lastedMs: Math.round(lastedMs),
+  };
 }
