@@ -44,7 +44,9 @@ import {
 // the one that was running as it came, how long that lasted, and the machine's load as the turn
 // ended. The service takes one request at a time, so such a request waits for the inference to end.
 // These figures are there to tell why a turn was slow, and decide nothing: the test still fails
-// only on the median of the slowdowns.
+// only on the median of the slowdowns. Each turn's line is also written to stderr as soon as the
+// turn is measured, so that a run that exceeds the test's time limit, and so gives no notice, still
+// shows the turns that it measured.
 
 const IDLE_MS = 15_000;
 /**
@@ -182,7 +184,7 @@ describe('questions asked after a pause', () => {
         // for a warm period may come after its turn's transcription (see makeKeepWarmObserver).
         let turnDescriptions: string[];
         try {
-          for (const question of QUESTIONS) {
+          for (const [index, question] of QUESTIONS.entries()) {
             const shownBefore = shown.length;
             const sentBefore = sent.length;
             await sleep(IDLE_MS);
@@ -202,6 +204,12 @@ describe('questions asked after a pause', () => {
               silentInferenceWait: request?.silentInferenceWait ?? null,
               loadAverage,
             };
+            // Written as soon as it is measured, as the other end-to-end tests write what they find
+            // (see own-source.ts), so that a run that exceeds the test's time limit, which gives no
+            // notice, still shows the turns that it measured. The answer to the turn's request for
+            // a warm period may not have come yet: its words then say so, and the notice, which
+            // reads it once the turns are over, may tell more.
+            process.stderr.write(`${describeTurn(index, turn)}\n`);
           }
         } finally {
           // Other work on the Mac slows the GPU down, so the load tells a slow turn apart from a
