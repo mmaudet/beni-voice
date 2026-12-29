@@ -20,10 +20,6 @@ DEFAULT_PORT = 8775
 logger = logging.getLogger(__name__)
 
 
-# The commands import the engine and the server themselves, and this module does not at its top,
-# because the engine imports MLX, and MLX starts its Metal device as mlx.core is imported. Reading
-# the command line, as --help does, then starts nothing, and a command can set what MLX reads from
-# the environment as its device starts before it imports them.
 def main() -> None:
     args = _parse_args()
     logging.basicConfig(
@@ -36,6 +32,8 @@ def main() -> None:
 
 
 def _download_model() -> None:
+    # Imported here and not at the top, for the reason that _serve gives: so that reading the
+    # command line imports no MLX, which the engine imports.
     from beni_transcription.engine import MODEL_ID, download_model
 
     download_model()
@@ -47,6 +45,9 @@ def _serve(args: argparse.Namespace) -> None:
         sys.exit("ffmpeg is required to decode audio; install it with: brew install ffmpeg")
     # Before the imports below, which import MLX: it reads the interval as its device starts.
     set_residency_refresh(args.residency_refresh_ms)
+    # The engine and the server are imported here and not at the top of this module, because the
+    # engine imports MLX, and MLX starts its Metal device as mlx.core is imported. Reading the
+    # command line, as --help does, then starts nothing, and the line above runs before the device.
     from beni_transcription.engine import (
         MODEL_ID,
         ModelNotDownloadedError,
@@ -83,8 +84,8 @@ def _parse_gibibytes(text: str) -> float:
     return gibibytes
 
 
-def _parse_milliseconds(text: str) -> int:
-    """A whole number of milliseconds from 0 to what MLX can read, as the command line gives it."""
+def _parse_residency_refresh_ms(text: str) -> int:
+    """A residency refresh in whole milliseconds, from 0 to what MLX can read, as given."""
     try:
         milliseconds = int(text)
     except ValueError:
@@ -117,7 +118,7 @@ def _parse_args() -> argparse.Namespace:
     )
     serve_command.add_argument(
         "--residency-refresh-ms",
-        type=_parse_milliseconds,
+        type=_parse_residency_refresh_ms,
         default=0,
         metavar="N",
         help=(
