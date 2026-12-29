@@ -26,6 +26,15 @@ WIRED_LIMIT_BYTES = 4 * BYTES_PER_GIB
 # Made up for the test, not a measurement: what the fake of mx.get_active_memory reports once the
 # model is warm, which the log words as 1.30 GiB.
 ACTIVE_MEMORY_BYTES = 1_400_000_000
+# What load_engine asks of MLX and of the model, in this order, when it is not asked for a wired
+# limit: the cache is capped before the model loads, emptied once it is warm, and then read.
+CALLS_WITHOUT_A_WIRED_LIMIT = [
+    mock.call.set_cache_limit(CACHE_LIMIT_BYTES),
+    mock.call.from_pretrained(mock.ANY),
+    mock.call.warm_up(),
+    mock.call.clear_cache(),
+    mock.call.get_active_memory(),
+]
 
 
 @contextlib.contextmanager
@@ -67,16 +76,7 @@ class LoadEngineTest(unittest.TestCase):
         with faked_loading() as manager:
             load_engine()
 
-        self.assertEqual(
-            manager.mock_calls,
-            [
-                mock.call.set_cache_limit(CACHE_LIMIT_BYTES),
-                mock.call.from_pretrained(mock.ANY),
-                mock.call.warm_up(),
-                mock.call.clear_cache(),
-                mock.call.get_active_memory(),
-            ],
-        )
+        self.assertEqual(manager.mock_calls, CALLS_WITHOUT_A_WIRED_LIMIT)
 
     def test_sets_no_wired_limit_unless_it_is_asked_for(self) -> None:
         for arguments in ({}, {"wired_limit_bytes": 0}):
@@ -91,14 +91,7 @@ class LoadEngineTest(unittest.TestCase):
 
         self.assertEqual(
             manager.mock_calls,
-            [
-                mock.call.set_wired_limit(WIRED_LIMIT_BYTES),
-                mock.call.set_cache_limit(CACHE_LIMIT_BYTES),
-                mock.call.from_pretrained(mock.ANY),
-                mock.call.warm_up(),
-                mock.call.clear_cache(),
-                mock.call.get_active_memory(),
-            ],
+            [mock.call.set_wired_limit(WIRED_LIMIT_BYTES), *CALLS_WITHOUT_A_WIRED_LIMIT],
         )
 
     def test_sets_a_wired_limit_that_is_all_that_the_mac_allows(self) -> None:
