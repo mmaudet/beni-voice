@@ -871,14 +871,20 @@ describe('the turns that the observer of the requests for a warm period tells ap
 
 describe('the silent inference that a transcription met, as the notice words it', () => {
   it('gives the wait and the duration of the silent inference that the request waited for', () => {
-    expect(describeSilentInferenceWait({ waitedMs: 41, lastedMs: 63 })).toBe(
+    expect(describeSilentInferenceWait({ waitedMs: 41, lastedMs: 63, failed: false })).toBe(
       'waited 41 ms for the last silent inference, which lasted 63 ms',
     );
   });
 
   it('gives a wait of 0 ms for a request that came after the silent inference', () => {
-    expect(describeSilentInferenceWait({ waitedMs: 0, lastedMs: 63 })).toBe(
+    expect(describeSilentInferenceWait({ waitedMs: 0, lastedMs: 63, failed: false })).toBe(
       'waited 0 ms for the last silent inference, which lasted 63 ms',
+    );
+  });
+
+  it('says that the silent inference failed, and after how long, when it did', () => {
+    expect(describeSilentInferenceWait({ waitedMs: 3500, lastedMs: 5577, failed: true })).toBe(
+      'waited 3500 ms for the last silent inference, which failed after 5577 ms',
     );
   });
 

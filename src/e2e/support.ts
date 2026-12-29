@@ -883,16 +883,18 @@ export function describeLoad(): string {
 /**
  * What a transcription met of the service's silent inferences, as a notice words it: "waited 41 ms
  * for the last silent inference, which lasted 63 ms", where a request that came after that silent
- * inference waited 0 ms, or "the service told of no silent inference", as it does when none ran
- * before the request, and as an older service always does.
+ * inference waited 0 ms, "... which failed after 63 ms" when it failed, or "the service told of no
+ * silent inference", as it does when none ran before the request, and as an older service always
+ * does.
  */
 export function describeSilentInferenceWait(wait: SilentInferenceWait | null): string {
   if (wait === null) {
     return 'the service told of no silent inference';
   }
+  const outcome = wait.failed ? 'failed after' : 'lasted';
   return (
     `waited ${String(wait.waitedMs)} ms for the last silent inference, ` +
-    `which lasted ${String(wait.lastedMs)} ms`
+    `which ${outcome} ${String(wait.lastedMs)} ms`
   );
 }
 

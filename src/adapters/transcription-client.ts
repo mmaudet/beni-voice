@@ -25,9 +25,11 @@ const TRANSCRIPTION_TIMEOUT_MS = 30_000;
 // What a service without the warm route answers, such as another OpenAI-compatible one.
 const NO_WARM_ROUTE_STATUSES: ReadonlySet<number> = new Set([404, 405]);
 // The metric of the Server-Timing header in which the service tells of the last silent inference
-// that it ran: `dur`, how many milliseconds it lasted, and `started-at`, when it began, in
-// milliseconds since the epoch (see the transcription service in the README).
+// that it ran: `dur`, how many milliseconds it lasted, `started-at`, when it began, in milliseconds
+// since the epoch, and `desc="failed"` when it failed (see the transcription service in the
+// README).
 const SILENT_INFERENCE_METRIC = 'silent-inference';
+const FAILED_DESCRIPTION = 'failed';
 
 export interface TranscriptionClientOptions {
   /** Base URL of a service with an OpenAI-compatible transcription endpoint. */
@@ -138,8 +140,9 @@ function findErrorMessage(body: unknown): string | null {
 }
 
 /**
- * Works out how long the request waited for the silent inference that the service tells of, or
- * null when the service tells of none, as an older service or another one does not.
+ * Works out how long the request waited for the silent inference that the service tells of, and
+ * whether it failed, or null when the service tells of none, as an older service or another one
+ * does not.
  *
  * The service takes one request at a time, so a request that comes during a silent inference
  * waits for it to end, and the service cannot see when the request came: only the client knows
@@ -152,8 +155,11 @@ function findErrorMessage(body: unknown): string | null {
  */
 function findSilentInferenceWait(headers: Headers, sentAtMs: number): SilentInferenceWait | null {
   const metric = readServerTiming(headers).find(({ name }) => name === SILENT_INFERENCE_METRIC);
-  const lastedMs = readDecimal(metric?.parameters.get('dur'));
-  const startedAtMs = readDecimal(metric?.parameters.get('started-at'));
+  if (metric === undefined) {
+    return null;
+  }
+  const lastedMs = readDecimal(metric.parameters.get('dur'));
+  const startedAtMs = readDecimal(metric.parameters.get('started-at'));
   if (lastedMs === null || startedAtMs === null) {
     return null;
   }
@@ -161,5 +167,6 @@ function findSilentInferenceWait(headers: Headers, sentAtMs: number): SilentInfe
   return {
     waitedMs: Math.min(Math.round(lastedMs), Math.max(0, waitedMs)),
     lastedMs: Math.round(lastedMs),
+    failed: metric.parameters.get('desc') === FAILED_DESCRIPTION,
   };
 }

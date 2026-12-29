@@ -68,7 +68,7 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 32, lastedMs: 61 },
+      silentInference: { waitedMs: 32, lastedMs: 61, failed: false },
     });
   });
 
@@ -79,7 +79,7 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 0, lastedMs: 61 },
+      silentInference: { waitedMs: 0, lastedMs: 61, failed: false },
     });
   });
 
@@ -90,7 +90,44 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 61, lastedMs: 61 },
+      silentInference: { waitedMs: 61, lastedMs: 61, failed: false },
+    });
+  });
+
+  it('tells that the silent inference that the request waited for failed', async () => {
+    // As the first test: it began 29.8 ms before the request, and failed 61.4 ms after it began.
+    const service = await startServiceTelling(
+      'silent-inference;dur=61.4;started-at=9970.2;desc="failed"',
+    );
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: { waitedMs: 32, lastedMs: 61, failed: true },
+    });
+  });
+
+  it('tells that a silent inference failed, and that the request waited for none of it, when it failed before the request', async () => {
+    const service = await startServiceTelling(
+      'silent-inference;dur=61.4;started-at=9800.0;desc="failed"',
+    );
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: { waitedMs: 0, lastedMs: 61, failed: true },
+    });
+  });
+
+  it('takes no other description for a failure', async () => {
+    const service = await startServiceTelling(
+      'silent-inference;desc="slow";dur=61.4;started-at=9970.2',
+    );
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: { waitedMs: 32, lastedMs: 61, failed: false },
     });
   });
 
@@ -102,7 +139,7 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 32, lastedMs: 61 },
+      silentInference: { waitedMs: 32, lastedMs: 61, failed: false },
     });
   });
 
