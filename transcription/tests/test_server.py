@@ -1,4 +1,5 @@
-"""The API over HTTP, with a fake engine: what a transcription tells of the silent inferences.
+"""The API over HTTP, on an engine that does nothing: what a transcription tells of the silent
+inferences.
 
 The server runs on a free port of the loopback interface, as the service does, and the tests are
 its clients. They time what they send against the wall clock, which the service shares with them.
@@ -10,50 +11,52 @@ import threading
 import time
 import unittest
 from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest import mock
+
+from parakeet_mlx import BaseParakeet
 
 from beni_transcription.engine import Engine, Transcript
 from beni_transcription.server import (
     HOST,
     POLL_SECONDS,
     SERVER_TIMING_HEADER,
+    SILENT_INFERENCE_METRIC,
     TRANSCRIPTIONS_PATH,
     WARM_PATH,
     TranscriptionServer,
 )
+from beni_transcription.warm_period import SilentInference
 
 BOUNDARY = "beni-test-boundary"
 # How long a test waits for the server, which it never does when all goes well.
 TIMEOUT_SECONDS = 10
-# How long a fake silent inference lasts, unless the test holds it.
+# How long a silent inference lasts, unless the test holds it.
 INFERENCE_SECONDS = 0.02
 # A pause that puts two moments of a test far enough apart for the time that the header gives, to a
 # tenth of a millisecond, to tell which came first.
 PAUSE_SECONDS = 0.05
+TRANSCRIPT = Transcript(text="bonjour", audio_seconds=1.0, decode_ms=1, inference_ms=1)
 
 
-class FakeEngine(Engine):
-    """Transcribes "bonjour", whatever it hears. Its silent inferences are told apart by events."""
+class SilentInferences:
+    """What the engine's silent inferences do in a test, and the events that tell where they are."""
 
     def __init__(self) -> None:
-        # The real engine loads a model here.
-        self.inferences = 0
-        self.inference_began = threading.Event()
-        self.inference_ended = threading.Event()
-        # When set, a silent inference lasts until the test sets inference_may_end.
-        self.hold_inferences = False
-        self.inference_may_end = threading.Event()
+        self.began = threading.Event()
+        self.ended = threading.Event()
+        # When set, a silent inference lasts until the test sets may_end.
+        self.hold = False
+        self.may_end = threading.Event()
 
-    def transcribe(self, audio: bytes, language: str | None) -> Transcript:
-        return Transcript(text="bonjour", audio_seconds=1.0, decode_ms=1, inference_ms=1)
-
-    def infer_silence(self, seconds: float) -> None:
-        self.inferences += 1
-        self.inference_began.set()
-        if self.hold_inferences:
-            self.inference_may_end.wait(TIMEOUT_SECONDS)
+    def __call__(self, seconds: float) -> None:
+        self.began.set()
+        if self.hold:
+            self.may_end.wait(TIMEOUT_SECONDS)
         else:
             time.sleep(INFERENCE_SECONDS)
-        self.inference_ended.set()
+        self.ended.set()
 
 
 @dataclass(frozen=True)
@@ -63,22 +66,15 @@ class Answer:
     server_timing: str | None
 
 
-@dataclass(frozen=True)
-class TimedInference:
-    """A silent inference as a response tells of it, in seconds."""
-
-    started_at: float
-    seconds: float
-
-    @property
-    def ended_at(self) -> float:
-        return self.started_at + self.seconds
-
-
 class SilentInferenceTellingTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.engine = FakeEngine()
-        self.server = TranscriptionServer(self.engine, 0)
+        self.silent_inferences = SilentInferences()
+        engine = make_engine()
+        self._patch(engine, "transcribe", return_value=TRANSCRIPT)
+        self.infer_silence = self._patch(
+            engine, "infer_silence", side_effect=self.silent_inferences
+        )
+        self.server = TranscriptionServer(engine, 0)
         self.port: int = self.server.server_address[1]
         thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": POLL_SECONDS}
@@ -92,18 +88,18 @@ class SilentInferenceTellingTest(unittest.TestCase):
         self.assertEqual(answer.status, 200)
         self.assertEqual(answer.body, {"text": "bonjour"})
         self.assertIsNone(answer.server_timing)
-        self.assertEqual(self.engine.inferences, 0)
+        self.infer_silence.assert_not_called()
 
     def test_tells_the_silent_inference_that_a_request_came_during(self) -> None:
-        self.engine.hold_inferences = True
+        self.silent_inferences.hold = True
         self._open_warm_period()
-        self.assertTrue(self.engine.inference_began.wait(TIMEOUT_SECONDS))
+        self.assertTrue(self.silent_inferences.began.wait(TIMEOUT_SECONDS))
         time.sleep(PAUSE_SECONDS)
         # The server is busy with the silent inference, so the request waits to be taken.
         sent_at = time.time()
         connection = self._send_transcription()
         time.sleep(PAUSE_SECONDS)
-        self.engine.inference_may_end.set()
+        self.silent_inferences.may_end.set()
 
         answer = read_answer(connection)
 
@@ -115,12 +111,12 @@ class SilentInferenceTellingTest(unittest.TestCase):
         # It began before the request was sent, and the test held it for the two pauses at least,
         # the second of them after the request.
         self.assertLessEqual(inference.started_at, sent_at)
-        self.assertGreaterEqual(inference.ended_at, sent_at + PAUSE_SECONDS / 2)
+        self.assertGreaterEqual(ended_at(inference), sent_at + PAUSE_SECONDS / 2)
         self.assertGreaterEqual(inference.seconds, 2 * PAUSE_SECONDS - 0.01)
 
     def test_tells_the_silent_inference_that_a_request_came_after(self) -> None:
         self._open_warm_period()
-        self.assertTrue(self.engine.inference_ended.wait(TIMEOUT_SECONDS))
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
         time.sleep(PAUSE_SECONDS)
         sent_at = time.time()
 
@@ -131,7 +127,7 @@ class SilentInferenceTellingTest(unittest.TestCase):
         self.assertEqual(answer.body, {"text": "bonjour"})
         self.assertIsNotNone(inference)
         assert inference is not None
-        self.assertLessEqual(inference.ended_at, sent_at)
+        self.assertLessEqual(ended_at(inference), sent_at)
         # In seconds: the header gives milliseconds.
         self.assertGreaterEqual(inference.seconds, INFERENCE_SECONDS)
         self.assertLess(inference.seconds, TIMEOUT_SECONDS)
@@ -140,7 +136,7 @@ class SilentInferenceTellingTest(unittest.TestCase):
         self,
     ) -> None:
         self._open_warm_period()
-        self.assertTrue(self.engine.inference_ended.wait(TIMEOUT_SECONDS))
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
         time.sleep(PAUSE_SECONDS)
 
         first = read_answer(self._send_transcription())
@@ -149,8 +145,14 @@ class SilentInferenceTellingTest(unittest.TestCase):
         self.assertIsNotNone(first.server_timing)
         self.assertIsNone(second.server_timing)
 
+    def _patch(self, engine: Engine, method: str, **behavior: Any) -> mock.MagicMock:
+        """Replaces a method of the engine until the end of the test, and returns the mock."""
+        patch = mock.patch.object(engine, method, **behavior)
+        self.addCleanup(patch.stop)
+        return cast(mock.MagicMock, patch.start())
+
     def _stop_server(self, thread: threading.Thread) -> None:
-        self.engine.inference_may_end.set()
+        self.silent_inferences.may_end.set()
         self.server.shutdown()
         thread.join()
         self.server.server_close()
@@ -175,8 +177,18 @@ class SilentInferenceTellingTest(unittest.TestCase):
         return connection
 
 
+def make_engine() -> Engine:
+    """A real engine around a stand-in for the model, as test_load_engine.py has one.
+
+    The tests replace the two methods that the server calls, so that nothing asks the stand-in for
+    more than the sample rate that the engine reads as it is made.
+    """
+    model = SimpleNamespace(preprocessor_config=SimpleNamespace(sample_rate=16_000))
+    return Engine(cast(BaseParakeet, model), {})
+
+
 def make_form() -> bytes:
-    """A form with a file that the fake engine does not read."""
+    """A form with a file that the engine, which does nothing, does not read."""
     return (
         f"--{BOUNDARY}\r\n"
         'Content-Disposition: form-data; name="file"; filename="question.wav"\r\n'
@@ -195,7 +207,7 @@ def read_answer(connection: http.client.HTTPConnection) -> Answer:
     return Answer(response.status, body, server_timing)
 
 
-def read_silent_inference(server_timing: str | None) -> TimedInference | None:
+def read_silent_inference(server_timing: str | None) -> SilentInference | None:
     """What the header tells of a silent inference, or None when it tells of none.
 
     The header gives milliseconds, and the start since the epoch: this gives seconds, as the wall
@@ -204,12 +216,16 @@ def read_silent_inference(server_timing: str | None) -> TimedInference | None:
     if server_timing is None:
         return None
     metric, *parameters = server_timing.split(";")
-    if metric != "silent-inference":
+    if metric != SILENT_INFERENCE_METRIC:
         raise AssertionError(f"the header tells of {metric!r}, not of a silent inference")
     values = {name: value for name, _, value in (part.partition("=") for part in parameters)}
-    return TimedInference(
+    return SilentInference(
         started_at=float(values["started-at"]) / 1000, seconds=float(values["dur"]) / 1000
     )
+
+
+def ended_at(inference: SilentInference) -> float:
+    return inference.started_at + inference.seconds
 
 
 if __name__ == "__main__":
