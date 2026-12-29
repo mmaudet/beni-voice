@@ -7,6 +7,7 @@ MLX, so that serve can set what MLX reads before it imports the engine.
 import argparse
 import builtins
 import contextlib
+import importlib
 import io
 import logging
 import os
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import unittest
 from collections.abc import Iterator
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 from unittest import mock
@@ -188,22 +190,36 @@ class ServeWiredLimitTest(unittest.TestCase):
         serve.assert_not_called()
 
 
+def imports_mlx(module: str) -> bool:
+    """Whether importing a module imports MLX: MLX, parakeet-mlx, or what imports them."""
+    return module in MODULES_THAT_IMPORT_MLX or module.split(".")[0] in ("mlx", "parakeet_mlx")
+
+
 @contextlib.contextmanager
 def imports_noted_with_the_refresh_in_the_environment() -> Iterator[list[tuple[str, str | None]]]:
     """Notes each import that runs: its module, and what the environment holds for MLX's refresh.
 
-    The tests imported MLX long ago, so no import here starts its device. What decides whether a
-    fresh process of the service starts MLX with the refresh is what its environment holds as it
-    imports the engine or the server, which import MLX: that is what this notes.
+    It notes the import statements and the calls of importlib.import_module. The tests imported
+    MLX long ago, so no import here starts its device. What decides whether a fresh process of the
+    service starts MLX with the refresh is what its environment holds as the first import of MLX,
+    or of what imports it, runs: that is what this notes.
     """
     noted: list[tuple[str, str | None]] = []
     real_import = builtins.__import__
+    real_import_module = importlib.import_module
 
     def note_and_import(name: str, *args: Any, **kwargs: Any) -> ModuleType:
         noted.append((name, os.environ.get(RESIDENCY_REFRESH_VARIABLE)))
         return real_import(name, *args, **kwargs)
 
-    with mock.patch.object(builtins, "__import__", note_and_import):
+    def note_and_import_module(name: str, package: str | None = None) -> ModuleType:
+        noted.append((name, os.environ.get(RESIDENCY_REFRESH_VARIABLE)))
+        return real_import_module(name, package)
+
+    with (
+        mock.patch.object(builtins, "__import__", note_and_import),
+        mock.patch.object(importlib, "import_module", note_and_import_module),
+    ):
         yield noted
 
 
@@ -245,16 +261,18 @@ class ServeResidencyRefreshTest(unittest.TestCase):
 
                 self.assertEqual(os.environ.get(RESIDENCY_REFRESH_VARIABLE), held)
 
-    def test_sets_the_variable_before_it_imports_the_engine_and_the_server_which_import_mlx(
-        self,
-    ) -> None:
+    def test_sets_the_variable_before_anything_imports_mlx(self) -> None:
         with imports_noted_with_the_refresh_in_the_environment() as imports:
             serve_with_nothing_loaded("--wired-limit-gib", "4", "--residency-refresh-ms", "1000")
 
-        held_at_import = [held for name, held in imports if name in MODULES_THAT_IMPORT_MLX]
-        imported = {name for name, _ in imports if name in MODULES_THAT_IMPORT_MLX}
-        self.assertEqual(imported, MODULES_THAT_IMPORT_MLX)
-        self.assertEqual(set(held_at_import), {"1000"})
+        mlx_imports = [(name, held) for name, held in imports if imports_mlx(name)]
+        # The engine and the server are what serve imports, and what imports MLX in a fresh
+        # process: a run that did not import them would check nothing.
+        self.assertEqual(
+            {name for name, _ in mlx_imports} & MODULES_THAT_IMPORT_MLX, MODULES_THAT_IMPORT_MLX
+        )
+        before_the_variable = [name for name, held in mlx_imports if held != "1000"]
+        self.assertEqual(before_the_variable, [], "imports of MLX that ran before it was set")
 
     def test_is_refused_without_a_wired_limit_before_it_sets_anything_or_loads_the_model(
         self,
@@ -280,9 +298,12 @@ class ServeResidencyRefreshTest(unittest.TestCase):
 
 class ImportingTheCommandLineTest(unittest.TestCase):
     def test_imports_no_mlx_which_starts_its_device_as_it_is_imported(self) -> None:
-        # In a process of its own: this one imported MLX long ago, as the tests in it need it.
+        # In a process of its own: this one imported MLX long ago, as the tests in it need it. It
+        # looks for the package where this process found it, however the package is installed.
+        source = Path(cli.__file__).parent.parent
         code = (
             "import sys\n"
+            f"sys.path.insert(0, {str(source)!r})\n"
             "import beni_transcription.cli\n"
             "print(sorted(name for name in sys.modules if name.split('.')[0] == 'mlx'))\n"
         )
