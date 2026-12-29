@@ -57,10 +57,7 @@ def _serve(args: argparse.Namespace) -> None:
 
     started = time.perf_counter()
     try:
-        engine = load_engine(
-            wired_limit_bytes(args.wired_limit_gib),
-            residency_refresh_ms=args.residency_refresh_ms,
-        )
+        engine = load_engine(args.wired_limit_bytes, residency_refresh_ms=args.residency_refresh_ms)
     except ModelNotDownloadedError:
         sys.exit(
             f"The model {MODEL_ID} is not in the local cache. "
@@ -124,20 +121,25 @@ def _parse_args() -> argparse.Namespace:
         default=0,
         metavar="N",
         help=(
-            "needs --wired-limit-gib: set MLX's residency refresh to N ms before MLX starts its "
-            "device, so that a thread of MLX asks the Mac again, every N ms, to keep resident the "
-            "memory that MLX wired, at the cost of waking that thread that often; "
-            "the default, 0, sets none"
+            "needs a wired limit above 0 bytes from --wired-limit-gib: set MLX's residency refresh "
+            "to N ms before MLX starts its device, so that a thread of MLX asks the Mac again, "
+            "every N ms, to keep resident the memory that MLX wired, at the cost of waking that "
+            "thread that often; the default, 0, sets none"
         ),
     )
     commands.add_parser(
         "download", help="download the model into the local Hugging Face cache (needs network)"
     )
     args = parser.parse_args()
-    if args.command == "serve" and args.residency_refresh_ms > 0 and args.wired_limit_gib == 0:
-        serve_command.error(
-            f"--residency-refresh-ms {args.residency_refresh_ms} is refused without "
-            "--wired-limit-gib: MLX's refresh thread asks again for residency only for the "
-            "memory that MLX wired, so with no wired limit it would do nothing"
-        )
+    if args.command == "serve":
+        # The wired limit that counts is the one in whole bytes, which is what the engine gets: a
+        # number of GiB that rounds to 0 bytes sets none, and so it is for the refusal below.
+        args.wired_limit_bytes = wired_limit_bytes(args.wired_limit_gib)
+        if args.residency_refresh_ms > 0 and args.wired_limit_bytes == 0:
+            serve_command.error(
+                f"--residency-refresh-ms {args.residency_refresh_ms} is refused without a wired "
+                "limit above 0 bytes, which --wired-limit-gib gives: MLX's refresh thread asks "
+                "again for residency only for the memory that MLX wired, so with no wired limit "
+                "it would do nothing"
+            )
     return args

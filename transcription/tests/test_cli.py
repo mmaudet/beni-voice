@@ -82,6 +82,21 @@ class ServeCommandTest(unittest.TestCase):
     def test_takes_the_wired_limit_in_gib(self) -> None:
         self.assertEqual(parse_serve_arguments("--wired-limit-gib", "3.5").wired_limit_gib, 3.5)
 
+    def test_works_out_the_wired_limit_in_whole_bytes_once(self) -> None:
+        for arguments, expected_bytes in (
+            ((), 0),
+            (("--wired-limit-gib", "0"), 0),
+            (("--wired-limit-gib", "3.5"), 3_758_096_384),
+            # A byte is 9.3e-10 GiB: a limit of under half a byte rounds to none, one of a byte
+            # and a little more rounds to one.
+            (("--wired-limit-gib", "1e-10"), 0),
+            (("--wired-limit-gib", "1e-9"), 1),
+        ):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(
+                    parse_serve_arguments(*arguments).wired_limit_bytes, expected_bytes
+                )
+
     def test_refuses_a_wired_limit_that_is_not_a_number_of_gib_or_is_below_zero(self) -> None:
         for text in ("-1", "-0.5", "many", "", "nan", "inf", "-inf"):
             with self.subTest(text=text):
@@ -116,7 +131,8 @@ class ServeCommandTest(unittest.TestCase):
                 self.assertIn("--residency-refresh-ms", stderr.getvalue())
 
     def test_refuses_a_residency_refresh_without_a_wired_limit_as_it_would_do_nothing(self) -> None:
-        for arguments in ((), ("--wired-limit-gib", "0")):
+        # The last limit is under half a byte, which rounds to 0 bytes: none, whatever it reads.
+        for arguments in ((), ("--wired-limit-gib", "0"), ("--wired-limit-gib", "1e-10")):
             with self.subTest(arguments=arguments):
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
@@ -124,10 +140,17 @@ class ServeCommandTest(unittest.TestCase):
 
                 self.assertEqual(refused.exception.code, 2)
                 self.assertIn(
-                    "--residency-refresh-ms 1000 is refused without --wired-limit-gib",
+                    "--residency-refresh-ms 1000 is refused without a wired limit above 0 bytes",
                     stderr.getvalue(),
                 )
                 self.assertIn("with no wired limit it would do nothing", stderr.getvalue())
+
+    def test_takes_a_residency_refresh_with_a_wired_limit_of_one_byte_which_is_one(self) -> None:
+        arguments = parse_serve_arguments(
+            "--wired-limit-gib", "1e-9", "--residency-refresh-ms", "1000"
+        )
+
+        self.assertEqual(arguments.residency_refresh_ms, 1000)
 
     def test_takes_a_residency_refresh_of_0_without_a_wired_limit_as_it_sets_none(self) -> None:
         arguments = parse_serve_arguments("--residency-refresh-ms", "0")
@@ -239,20 +262,23 @@ class ServeResidencyRefreshTest(unittest.TestCase):
     def test_is_refused_without_a_wired_limit_before_it_sets_anything_or_loads_the_model(
         self,
     ) -> None:
-        with (
-            ffmpeg_found_and_logging_left_alone(),
-            mock.patch.object(engine, "load_engine") as load_engine,
-            mock.patch.object(server, "serve") as serve,
-            serve_command_line("--residency-refresh-ms", "1000"),
-            contextlib.redirect_stderr(io.StringIO()),
-            self.assertRaises(SystemExit) as refused,
-        ):
-            cli.main()
+        # The second has a limit that rounds to 0 bytes, which sets none, so it is refused too.
+        for limit in ((), ("--wired-limit-gib", "1e-10")):
+            with (
+                self.subTest(limit=limit),
+                ffmpeg_found_and_logging_left_alone(),
+                mock.patch.object(engine, "load_engine") as load_engine,
+                mock.patch.object(server, "serve") as serve,
+                serve_command_line(*limit, "--residency-refresh-ms", "1000"),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as refused,
+            ):
+                cli.main()
 
-        self.assertEqual(refused.exception.code, 2)
-        self.assertNotIn(RESIDENCY_REFRESH_VARIABLE, os.environ)
-        load_engine.assert_not_called()
-        serve.assert_not_called()
+            self.assertEqual(refused.exception.code, 2)
+            self.assertNotIn(RESIDENCY_REFRESH_VARIABLE, os.environ)
+            load_engine.assert_not_called()
+            serve.assert_not_called()
 
 
 class ImportingTheCommandLineTest(unittest.TestCase):
