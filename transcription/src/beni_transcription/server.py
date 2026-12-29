@@ -3,7 +3,7 @@
 import json
 import logging
 import socket
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from beni_transcription.engine import MODEL_ID, AudioError, Engine, Transcript
 from beni_transcription.form import FormError, parse_multipart_form
+from beni_transcription.memory import MemoryCounters, read_memory_counters
 from beni_transcription.warm_period import WARM_PERIOD_SECONDS, SilentInference, WarmPeriod
 
 HOST = "127.0.0.1"
@@ -37,10 +38,19 @@ POLL_SECONDS = 0.1
 # client run on one Mac and share that clock to the millisecond, where the monotonic clocks of two
 # processes have no common origin. The duration is measured on the monotonic clock. Server-Timing
 # is the header for what a server spent on a request, so any other client ignores it, and its
-# grammar leaves room for a parameter of our own, started-at. The body stays what OpenAI's API
-# answers.
+# grammar leaves room for parameters of our own, started-at among them. The body stays what OpenAI's
+# API answers.
+#
+# A response also tells how much memory came back while the silent inference ran, and while the
+# service took the request and transcribed it, since a Mac that is short of memory compresses and
+# swaps out what nothing has touched for a while, and the first inference after an idle spell may
+# have to read the model back (#226). The silent inference's figures are more parameters of its
+# metric, and the request's are those of a metric of its own, transcription. Their names are those
+# of the counters of memory.py with dashes. A figure that the system does not give is left out, and
+# so is a transcription metric that would hold none.
 SERVER_TIMING_HEADER = "Server-Timing"
 SILENT_INFERENCE_METRIC = "silent-inference"
+TRANSCRIPTION_METRIC = "transcription"
 FAILED_DESCRIPTION = "failed"
 # The upload limit of OpenAI's transcription API, far above any spoken question.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -64,13 +74,38 @@ class RequestError(Exception):
         self.message = message
 
 
+def format_memory_parameters(memory: MemoryCounters) -> list[str]:
+    """The parameters of a Server-Timing metric for the figures that the system gave."""
+    return [f"{name.replace('_', '-')}={value}" for name, value in memory.given().items()]
+
+
 def format_silent_inference(inference: SilentInference) -> str:
     """The Server-Timing metric of a silent inference, in milliseconds to a tenth."""
-    metric = (
-        f"{SILENT_INFERENCE_METRIC};dur={inference.seconds * 1000:.1f}"
-        f";started-at={inference.started_at * 1000:.1f}"
-    )
-    return f'{metric};desc="{FAILED_DESCRIPTION}"' if inference.failed else metric
+    parameters = [
+        f"dur={inference.seconds * 1000:.1f}",
+        f"started-at={inference.started_at * 1000:.1f}",
+        *format_memory_parameters(inference.memory),
+    ]
+    if inference.failed:
+        parameters.append(f'desc="{FAILED_DESCRIPTION}"')
+    return ";".join([SILENT_INFERENCE_METRIC, *parameters])
+
+
+def format_transcription(memory: MemoryCounters) -> str | None:
+    """The Server-Timing metric of a transcription, or None when the system gave no figure."""
+    parameters = format_memory_parameters(memory)
+    return ";".join([TRANSCRIPTION_METRIC, *parameters]) if parameters else None
+
+
+def make_timing_headers(
+    silent_inference: SilentInference | None, memory: MemoryCounters
+) -> dict[str, str]:
+    """The headers that tell of a transcription: none when there is nothing to tell."""
+    metrics = [] if silent_inference is None else [format_silent_inference(silent_inference)]
+    transcription = format_transcription(memory)
+    if transcription is not None:
+        metrics.append(transcription)
+    return {SERVER_TIMING_HEADER: ", ".join(metrics)} if metrics else {}
 
 
 class TranscriptionHandler(BaseHTTPRequestHandler):
@@ -87,9 +122,11 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         *,
         engine: Engine,
         warm_period: WarmPeriod,
+        read_memory: Callable[[], MemoryCounters],
     ) -> None:
         self._engine = engine
         self._warm_period = warm_period
+        self._read_memory = read_memory
         super().__init__(request, client_address, server)
 
     def do_GET(self) -> None:
@@ -106,6 +143,9 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         if self._route() != TRANSCRIPTIONS_PATH:
             self._send_json_error(HTTPStatus.NOT_FOUND, "not found")
             return
+        # What came back is counted from the moment the service takes the request to the moment it
+        # has transcribed it, as a silent inference's is from its start to its end.
+        memory_before = self._read_memory()
         try:
             transcript = self._transcribe(self._read_form())
         except RequestError as error:
@@ -116,21 +156,23 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             logger.exception("transcription failed")
             self._send_json_error(HTTPStatus.INTERNAL_SERVER_ERROR, "transcription failed")
             return
+        memory = self._read_memory().since(memory_before)
         logger.info(
-            "transcribed audio_s=%.2f decode_ms=%d inference_ms=%d",
-            transcript.audio_seconds,
-            transcript.decode_ms,
-            transcript.inference_ms,
+            "transcribed %s",
+            " ".join(
+                [
+                    f"audio_s={transcript.audio_seconds:.2f}",
+                    f"decode_ms={transcript.decode_ms}",
+                    f"inference_ms={transcript.inference_ms}",
+                    *memory.log_fields(),
+                ]
+            ),
         )
-        # Only a response that carries a transcript takes it: a request that is refused leaves it
-        # for the next one.
+        # Only a response that carries a transcript takes the silent inference: a request that is
+        # refused leaves it for the next one.
         silent_inference = self._warm_period.take_last_inference()
-        timing = (
-            {}
-            if silent_inference is None
-            else {SERVER_TIMING_HEADER: format_silent_inference(silent_inference)}
-        )
-        self._send_json(HTTPStatus.OK, {"text": transcript.text}, timing)
+        timing_headers = make_timing_headers(silent_inference, memory)
+        self._send_json(HTTPStatus.OK, {"text": transcript.text}, timing_headers)
 
     def log_message(self, format: str, *args: object) -> None:
         logger.info("%s %s", self.address_string(), format % args)
@@ -203,9 +245,19 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
 class TranscriptionServer(HTTPServer):
     """Serves the API one request at a time, and runs the silent inferences between requests."""
 
-    def __init__(self, engine: Engine, port: int) -> None:
-        self._warm_period = WarmPeriod(engine.infer_silence)
-        handler = partial(TranscriptionHandler, engine=engine, warm_period=self._warm_period)
+    def __init__(
+        self,
+        engine: Engine,
+        port: int,
+        read_memory: Callable[[], MemoryCounters] = read_memory_counters,
+    ) -> None:
+        self._warm_period = WarmPeriod(engine.infer_silence, read_memory=read_memory)
+        handler = partial(
+            TranscriptionHandler,
+            engine=engine,
+            warm_period=self._warm_period,
+            read_memory=read_memory,
+        )
         super().__init__((HOST, port), handler)
 
     def service_actions(self) -> None:

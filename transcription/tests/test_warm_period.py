@@ -1,7 +1,8 @@
-"""Warm periods, driven by a fake clock and a fake silent inference."""
+"""Warm periods, driven by a fake clock, a fake silent inference and fake memory counters."""
 
 import unittest
 
+from beni_transcription.memory import MemoryCounters
 from beni_transcription.warm_period import (
     SILENCE_SECONDS,
     SILENT_INFERENCE_INTERVAL_SECONDS,
@@ -17,6 +18,12 @@ POLL_STEP_SECONDS = 0.125
 INFERENCE_SECONDS = 0.0625
 # The wall clock reads the fake clock plus this, so that a time taken from the wrong one is far off.
 WALL_CLOCK_OFFSET = 1_700_000_000.0
+# What comes back to the process and to the Mac while each fake silent inference runs, and what
+# other processes move in each step of a poll, which is no part of a silent inference.
+COMES_BACK = MemoryCounters(
+    process_page_ins=2, process_minor_faults=300, host_swap_ins=5, host_decompressions=40
+)
+OTHERS_MOVE = 1_000
 
 
 class FakeClock:
@@ -27,9 +34,35 @@ class FakeClock:
         return self.now
 
 
+class FakeMemory:
+    """Memory counters that only go up, as the test moves them, and that the system may not give."""
+
+    def __init__(self) -> None:
+        self.page_ins = 0
+        self.minor_faults = 0
+        self.swap_ins = 0
+        self.decompressions = 0
+        self.gives_the_hosts_counters = True
+
+    def bring_back(self, memory: MemoryCounters) -> None:
+        self.page_ins += memory.process_page_ins or 0
+        self.minor_faults += memory.process_minor_faults or 0
+        self.swap_ins += memory.host_swap_ins or 0
+        self.decompressions += memory.host_decompressions or 0
+
+    def __call__(self) -> MemoryCounters:
+        return MemoryCounters(
+            process_page_ins=self.page_ins,
+            process_minor_faults=self.minor_faults,
+            host_swap_ins=self.swap_ins if self.gives_the_hosts_counters else None,
+            host_decompressions=self.decompressions if self.gives_the_hosts_counters else None,
+        )
+
+
 class WarmPeriodTest(unittest.TestCase):
     def setUp(self) -> None:
         self.clock = FakeClock()
+        self.memory = FakeMemory()
         self.silences: list[float] = []
         # What the wall clock read as each silent inference began.
         self.wall_clock_starts: list[float] = []
@@ -37,7 +70,10 @@ class WarmPeriodTest(unittest.TestCase):
         self.attempts = 0
         self.failure: Exception | None = None
         self.warm_period = WarmPeriod(
-            self._infer_silence, clock=self.clock, wall_clock=self._read_wall_clock
+            self._infer_silence,
+            clock=self.clock,
+            wall_clock=self._read_wall_clock,
+            read_memory=self.memory,
         )
 
     def test_runs_no_silent_inference_outside_a_warm_period(self) -> None:
@@ -104,7 +140,9 @@ class WarmPeriodTest(unittest.TestCase):
         self.assertGreater(len(self.wall_clock_starts), 1)
         self.assertEqual(
             last_inference,
-            SilentInference(self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=False),
+            SilentInference(
+                self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=False, memory=COMES_BACK
+            ),
         )
 
     def test_hands_over_a_silent_inference_once(self) -> None:
@@ -135,7 +173,9 @@ class WarmPeriodTest(unittest.TestCase):
 
         self.assertEqual(
             last_inference,
-            SilentInference(self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=False),
+            SilentInference(
+                self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=False, memory=COMES_BACK
+            ),
         )
 
     def test_hands_over_a_silent_inference_that_failed_rather_than_the_one_before_it(self) -> None:
@@ -148,10 +188,13 @@ class WarmPeriodTest(unittest.TestCase):
 
         failed_inference = self.warm_period.take_last_inference()
 
-        # Its duration is the time until it failed, and its period has ended.
+        # Its duration is the time until it failed, and what came back is what came back until
+        # then. Its period has ended.
         self.assertEqual(
             failed_inference,
-            SilentInference(self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=True),
+            SilentInference(
+                self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=True, memory=COMES_BACK
+            ),
         )
         self.assertEqual(self._poll_for(5), 0)
 
@@ -172,6 +215,67 @@ class WarmPeriodTest(unittest.TestCase):
         assert last_inference is not None
         self.assertFalse(last_inference.failed)
 
+    def test_counts_only_what_came_back_while_the_silent_inference_ran(self) -> None:
+        self.warm_period.open()
+        # Other processes swap in pages in every step, before and after each silent inference.
+        self._poll_for(2)
+
+        last_inference = self.warm_period.take_last_inference()
+
+        assert last_inference is not None
+        self.assertEqual(last_inference.memory, COMES_BACK)
+
+    def test_leaves_out_the_counters_that_the_system_does_not_give(self) -> None:
+        self.memory.gives_the_hosts_counters = False
+        self.warm_period.open()
+        self._poll_for(1)
+
+        last_inference = self.warm_period.take_last_inference()
+
+        assert last_inference is not None
+        self.assertEqual(
+            last_inference.memory,
+            MemoryCounters(
+                process_page_ins=2,
+                process_minor_faults=300,
+                host_swap_ins=None,
+                host_decompressions=None,
+            ),
+        )
+
+    def test_logs_what_came_back_while_each_silent_inference_ran(self) -> None:
+        self.inference_seconds = 0.125
+        self.warm_period.open()
+
+        with self.assertLogs("beni_transcription.warm_period", level="INFO") as logs:
+            inferences = self._poll_for(1)
+
+        lines = [record.getMessage() for record in logs.records]
+        self.assertGreater(inferences, 1)
+        self.assertEqual(
+            lines.count(
+                "silent inference lasted_ms=125 process_page_ins=2 process_minor_faults=300"
+                " host_swap_ins=5 host_decompressions=40"
+            ),
+            inferences,
+        )
+
+    def test_logs_what_came_back_until_a_silent_inference_failed(self) -> None:
+        self.inference_seconds = 0.125
+        self.failure = RuntimeError("the GPU failed")
+        self.warm_period.open()
+
+        with self.assertLogs("beni_transcription.warm_period", level="ERROR") as logs:
+            self._poll_for(1)
+
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "silent inference failed lasted_ms=125 process_page_ins=2"
+                " process_minor_faults=300 host_swap_ins=5 host_decompressions=40"
+            ],
+        )
+
     def _read_wall_clock(self) -> float:
         return WALL_CLOCK_OFFSET + self.clock.now
 
@@ -179,6 +283,7 @@ class WarmPeriodTest(unittest.TestCase):
         self.attempts += 1
         self.wall_clock_starts.append(self._read_wall_clock())
         self.clock.now += self.inference_seconds
+        self.memory.bring_back(COMES_BACK)
         if self.failure is not None:
             raise self.failure
         self.silences.append(seconds)
@@ -188,6 +293,10 @@ class WarmPeriodTest(unittest.TestCase):
         before = len(self.silences)
         for _ in range(round(seconds / POLL_STEP_SECONDS)):
             self.clock.now += POLL_STEP_SECONDS
+            # Other processes swap pages in, in every step, with or without a silent inference.
+            self.memory.bring_back(
+                MemoryCounters(OTHERS_MOVE, OTHERS_MOVE, OTHERS_MOVE, OTHERS_MOVE)
+            )
             self.warm_period.run_due_inference()
         return len(self.silences) - before
 

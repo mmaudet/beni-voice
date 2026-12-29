@@ -15,6 +15,7 @@ import {
   describeCommandTurn,
   describeLoad,
   describeLogsWithoutText,
+  describeMemoryBroughtBack,
   describeSilentInferenceWait,
   fetchSayVoices,
   findLatePieces,
@@ -886,25 +887,89 @@ describe('the load that a notice gives', () => {
 
 describe('the silent inference that a transcription met, as the notice words it', () => {
   it('gives the wait and the duration of the silent inference that the request waited for', () => {
-    expect(describeSilentInferenceWait({ waitedMs: 41, lastedMs: 63, failed: false })).toBe(
-      'waited 41 ms for the last silent inference, which lasted 63 ms',
-    );
+    expect(
+      describeSilentInferenceWait({
+        waitedMs: 41,
+        lastedMs: 63,
+        failed: false,
+        memoryBroughtBack: null,
+      }),
+    ).toBe('waited 41 ms for the last silent inference, which lasted 63 ms');
   });
 
   it('gives a wait of 0 ms for a request that came after the silent inference', () => {
-    expect(describeSilentInferenceWait({ waitedMs: 0, lastedMs: 63, failed: false })).toBe(
-      'waited 0 ms for the last silent inference, which lasted 63 ms',
-    );
+    expect(
+      describeSilentInferenceWait({
+        waitedMs: 0,
+        lastedMs: 63,
+        failed: false,
+        memoryBroughtBack: null,
+      }),
+    ).toBe('waited 0 ms for the last silent inference, which lasted 63 ms');
   });
 
   it('says that the silent inference failed, and after how long, when it did', () => {
-    expect(describeSilentInferenceWait({ waitedMs: 3500, lastedMs: 5577, failed: true })).toBe(
-      'waited 3500 ms for the last silent inference, which failed after 5577 ms',
-    );
+    expect(
+      describeSilentInferenceWait({
+        waitedMs: 3500,
+        lastedMs: 5577,
+        failed: true,
+        memoryBroughtBack: null,
+      }),
+    ).toBe('waited 3500 ms for the last silent inference, which failed after 5577 ms');
   });
 
   it('says that the service told of none when it told of none', () => {
     expect(describeSilentInferenceWait(null)).toBe('the service told of no silent inference');
+  });
+});
+
+describe('the memory that came back, as the notice words it', () => {
+  it('gives each figure by the name that the service logs it under', () => {
+    expect(
+      describeMemoryBroughtBack({
+        processPageIns: 3,
+        processMinorFaults: 310,
+        hostSwapIns: 1200,
+        hostDecompressions: 40_210,
+      }),
+    ).toBe(
+      'process_page_ins=3 process_minor_faults=310 host_swap_ins=1200 host_decompressions=40210',
+    );
+  });
+
+  it('gives a figure of 0, which is a figure', () => {
+    expect(
+      describeMemoryBroughtBack({
+        processPageIns: 0,
+        processMinorFaults: 9,
+        hostSwapIns: 0,
+        hostDecompressions: 380,
+      }),
+    ).toBe('process_page_ins=0 process_minor_faults=9 host_swap_ins=0 host_decompressions=380');
+  });
+
+  it('leaves out a figure that the service did not give', () => {
+    expect(
+      describeMemoryBroughtBack({
+        processPageIns: null,
+        processMinorFaults: 9,
+        hostSwapIns: null,
+        hostDecompressions: 380,
+      }),
+    ).toBe('process_minor_faults=9 host_decompressions=380');
+  });
+
+  it('says that the service gave none when it gave none', () => {
+    expect(describeMemoryBroughtBack(null)).toBe('none given');
+    expect(
+      describeMemoryBroughtBack({
+        processPageIns: null,
+        processMinorFaults: null,
+        hostSwapIns: null,
+        hostDecompressions: null,
+      }),
+    ).toBe('none given');
   });
 });
 

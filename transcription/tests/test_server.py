@@ -1,8 +1,10 @@
 """The API over HTTP, on an engine that does nothing: what a transcription tells of the silent
-inferences.
+inferences, and of the memory that came back.
 
 The server runs on a free port of the loopback interface, as the service does, and the tests are
 its clients. They time what they send against the wall clock, which the service shares with them.
+The memory counters are the test's: it moves them by what comes back while a silent inference runs
+and while a request is taken, and by what other processes move meanwhile.
 """
 
 import http.client
@@ -19,12 +21,14 @@ from parakeet_mlx import BaseParakeet
 
 from beni_transcription import warm_period
 from beni_transcription.engine import AudioError, Engine, Transcript
+from beni_transcription.memory import MemoryCounters
 from beni_transcription.server import (
     FAILED_DESCRIPTION,
     HOST,
     POLL_SECONDS,
     SERVER_TIMING_HEADER,
     SILENT_INFERENCE_METRIC,
+    TRANSCRIPTION_METRIC,
     TRANSCRIPTIONS_PATH,
     WARM_PATH,
     TranscriptionServer,
@@ -43,12 +47,59 @@ PAUSE_SECONDS = 0.05
 # runs before the period ends at its time limit.
 SHORT_WARM_PERIOD_SECONDS = 0.4
 TRANSCRIPT = Transcript(text="bonjour", audio_seconds=1.0, decode_ms=1, inference_ms=1)
+# What comes back to the process and to the Mac while a silent inference runs, and while a request
+# is taken and transcribed: figures that differ, so that a figure given for the other stands out.
+DURING_A_SILENT_INFERENCE = MemoryCounters(
+    process_page_ins=2, process_minor_faults=300, host_swap_ins=5, host_decompressions=40
+)
+DURING_A_REQUEST = MemoryCounters(
+    process_page_ins=0, process_minor_faults=11, host_swap_ins=0, host_decompressions=9
+)
+# What other processes move, outside both.
+OTHERS_MOVE = MemoryCounters(
+    process_page_ins=1_000,
+    process_minor_faults=1_000,
+    host_swap_ins=1_000,
+    host_decompressions=1_000,
+)
+# The parameters of the header that tell of memory, and the counters that each tells of.
+MEMORY_PARAMETERS = {
+    "process-page-ins": "process_page_ins",
+    "process-minor-faults": "process_minor_faults",
+    "host-swap-ins": "host_swap_ins",
+    "host-decompressions": "host_decompressions",
+}
+ALL_COUNTERS = frozenset(MEMORY_PARAMETERS.values())
+
+
+class Memory:
+    """The memory counters of a test: they only go up, and the system may not give some."""
+
+    def __init__(self, gives: frozenset[str] = ALL_COUNTERS) -> None:
+        self._lock = threading.Lock()
+        self._figures = dict.fromkeys(ALL_COUNTERS, 0)
+        self.gives = gives
+
+    def bring_back(self, memory: MemoryCounters) -> None:
+        with self._lock:
+            for name, count in memory.given().items():
+                self._figures[name] += count
+
+    def __call__(self) -> MemoryCounters:
+        with self._lock:
+            return MemoryCounters(
+                **{
+                    name: self._figures[name] if name in self.gives else None
+                    for name in self._figures
+                }
+            )
 
 
 class SilentInferences:
     """What the engine's silent inferences do in a test, and the events that tell where they are."""
 
-    def __init__(self) -> None:
+    def __init__(self, memory: Memory) -> None:
+        self._memory = memory
         self.began = threading.Event()
         self.ended = threading.Event()
         # When set, a silent inference lasts until the test sets may_end.
@@ -63,6 +114,7 @@ class SilentInferences:
             self.may_end.wait(TIMEOUT_SECONDS)
         else:
             time.sleep(INFERENCE_SECONDS)
+        self._memory.bring_back(DURING_A_SILENT_INFERENCE)
         self.ended.set()
         if self.failure is not None:
             raise self.failure
@@ -77,13 +129,14 @@ class Answer:
 
 class SilentInferenceTellingTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.silent_inferences = SilentInferences()
+        self.memory = Memory()
+        self.silent_inferences = SilentInferences(self.memory)
         engine = make_engine()
-        self.transcribe = self._patch(engine, "transcribe", return_value=TRANSCRIPT)
+        self.transcribe = self._patch(engine, "transcribe", side_effect=self._transcribe)
         self.infer_silence = self._patch(
             engine, "infer_silence", side_effect=self.silent_inferences
         )
-        self.server = TranscriptionServer(engine, 0)
+        self.server = TranscriptionServer(engine, 0, read_memory=self.memory)
         self.port: int = self.server.server_address[1]
         thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": POLL_SECONDS}
@@ -96,7 +149,7 @@ class SilentInferenceTellingTest(unittest.TestCase):
 
         self.assertEqual(answer.status, 200)
         self.assertEqual(answer.body, {"text": "bonjour"})
-        self.assertIsNone(answer.server_timing)
+        self.assertIsNone(read_silent_inference(answer.server_timing))
         self.infer_silence.assert_not_called()
 
     def test_tells_the_silent_inference_that_a_request_came_during(self) -> None:
@@ -111,6 +164,7 @@ class SilentInferenceTellingTest(unittest.TestCase):
         self.assertIsNotNone(inference)
         assert inference is not None
         self.assertFalse(inference.failed)
+        self.assertEqual(inference.memory, DURING_A_SILENT_INFERENCE)
         # It began before the request was sent, and the test held it for the two pauses at least,
         # the second of them after the request.
         self.assertLessEqual(inference.started_at, sent_at)
@@ -134,6 +188,8 @@ class SilentInferenceTellingTest(unittest.TestCase):
         self.assertIn(f'desc="{FAILED_DESCRIPTION}"', answer.server_timing)
         assert inference is not None
         self.assertTrue(inference.failed)
+        # What came back until it failed is told with it.
+        self.assertEqual(inference.memory, DURING_A_SILENT_INFERENCE)
         # The time until it failed is the time that the request waited behind it, and more.
         self.assertLessEqual(inference.started_at, sent_at)
         self.assertGreaterEqual(ended_at(inference), sent_at + PAUSE_SECONDS / 2)
@@ -152,6 +208,7 @@ class SilentInferenceTellingTest(unittest.TestCase):
         self.assertEqual(answer.body, {"text": "bonjour"})
         self.assertIsNotNone(inference)
         assert inference is not None
+        self.assertEqual(inference.memory, DURING_A_SILENT_INFERENCE)
         self.assertLessEqual(ended_at(inference), sent_at)
         # In seconds: the header gives milliseconds.
         self.assertGreaterEqual(inference.seconds, INFERENCE_SECONDS)
@@ -191,8 +248,8 @@ class SilentInferenceTellingTest(unittest.TestCase):
         first = read_answer(self._send_transcription())
         second = read_answer(self._send_transcription())
 
-        self.assertIsNotNone(first.server_timing)
-        self.assertIsNone(second.server_timing)
+        self.assertIsNotNone(read_silent_inference(first.server_timing))
+        self.assertIsNone(read_silent_inference(second.server_timing))
 
     def test_a_request_that_is_refused_leaves_the_silent_inference_for_the_next_one(self) -> None:
         # The first request ends the warm period, and the engine refuses its audio.
@@ -207,9 +264,108 @@ class SilentInferenceTellingTest(unittest.TestCase):
         self.assertEqual(refused.status, 400)
         self.assertIsNone(refused.server_timing)
         self.assertEqual(accepted.status, 200)
-        self.assertIsNotNone(accepted.server_timing)
+        self.assertIsNotNone(read_silent_inference(accepted.server_timing))
         # Only one ran, so what the second request is told of is the one that the first waited for.
         self.infer_silence.assert_called_once()
+
+    def test_tells_the_memory_that_came_back_during_the_silent_inference_and_the_request(
+        self,
+    ) -> None:
+        self.memory.bring_back(OTHERS_MOVE)
+        self._open_warm_period()
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
+        time.sleep(PAUSE_SECONDS)
+        self.memory.bring_back(OTHERS_MOVE)
+
+        answer = read_answer(self._send_transcription())
+
+        # What others moved, before the silent inference and between it and the request, is in
+        # neither figure, and each is that of its own.
+        metrics = read_metrics(answer.server_timing)
+        self.assertEqual(
+            memory_parameters(metrics[SILENT_INFERENCE_METRIC]),
+            figures_of(DURING_A_SILENT_INFERENCE),
+        )
+        self.assertEqual(
+            memory_parameters(metrics[TRANSCRIPTION_METRIC]), figures_of(DURING_A_REQUEST)
+        )
+        # The names, and their order, are what the client reads.
+        assert answer.server_timing is not None
+        self.assertIn(
+            "transcription;process-page-ins=0;process-minor-faults=11;host-swap-ins=0"
+            ";host-decompressions=9",
+            answer.server_timing,
+        )
+
+    def test_does_not_count_the_memory_of_a_silent_inference_that_a_request_waited_for_as_its_own(
+        self,
+    ) -> None:
+        _, connection = self._send_while_a_silent_inference_is_held()
+        self.silent_inferences.may_end.set()
+
+        answer = read_answer(connection)
+
+        # The request is taken once the silent inference is over: what came back during that
+        # silent inference came back before the service took the request.
+        metrics = read_metrics(answer.server_timing)
+        self.assertEqual(
+            memory_parameters(metrics[SILENT_INFERENCE_METRIC]),
+            figures_of(DURING_A_SILENT_INFERENCE),
+        )
+        self.assertEqual(
+            memory_parameters(metrics[TRANSCRIPTION_METRIC]), figures_of(DURING_A_REQUEST)
+        )
+
+    def test_leaves_out_the_figures_that_the_system_does_not_give(self) -> None:
+        self.memory.gives = frozenset({"process_page_ins", "process_minor_faults"})
+        self._open_warm_period()
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
+        time.sleep(PAUSE_SECONDS)
+
+        with self.assertLogs("beni_transcription.server", level="INFO") as logs:
+            answer = read_answer(self._send_transcription())
+
+        metrics = read_metrics(answer.server_timing)
+        for metric in (SILENT_INFERENCE_METRIC, TRANSCRIPTION_METRIC):
+            self.assertEqual(
+                set(memory_parameters(metrics[metric])),
+                {"process-page-ins", "process-minor-faults"},
+            )
+        self.assertIn(
+            "transcribed audio_s=1.00 decode_ms=1 inference_ms=1 process_page_ins=0"
+            " process_minor_faults=11",
+            [record.getMessage() for record in logs.records],
+        )
+
+    def test_tells_of_no_transcription_metric_when_the_system_gives_no_figure(self) -> None:
+        self.memory.gives = frozenset()
+        self._open_warm_period()
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
+        time.sleep(PAUSE_SECONDS)
+
+        after_a_silent_inference = read_answer(self._send_transcription())
+        after_none = read_answer(self._send_transcription())
+
+        # The silent inference is told of with its start and its duration, and with no figure.
+        metrics = read_metrics(after_a_silent_inference.server_timing)
+        self.assertEqual(set(metrics), {SILENT_INFERENCE_METRIC})
+        self.assertEqual(memory_parameters(metrics[SILENT_INFERENCE_METRIC]), {})
+        self.assertIsNone(after_none.server_timing)
+
+    def test_logs_what_came_back_while_the_request_was_taken(self) -> None:
+        with self.assertLogs("beni_transcription.server", level="INFO") as logs:
+            read_answer(self._send_transcription())
+
+        self.assertIn(
+            "transcribed audio_s=1.00 decode_ms=1 inference_ms=1 process_page_ins=0"
+            " process_minor_faults=11 host_swap_ins=0 host_decompressions=9",
+            [record.getMessage() for record in logs.records],
+        )
+
+    def _transcribe(self, audio: bytes, language: str | None) -> Transcript:
+        """What the engine does with a request: memory comes back, and the transcript is told."""
+        self.memory.bring_back(DURING_A_REQUEST)
+        return TRANSCRIPT
 
     def _patch(self, engine: Engine, method: str, **behavior: Any) -> mock.MagicMock:
         """Replaces a method of the engine until the end of the test, and returns the mock."""
@@ -291,22 +447,50 @@ def read_answer(connection: http.client.HTTPConnection) -> Answer:
     return Answer(response.status, body, server_timing)
 
 
+def read_metrics(server_timing: str | None) -> dict[str, dict[str, str]]:
+    """The metrics that the header tells of, each with its parameters, by name."""
+    if server_timing is None:
+        return {}
+    metrics: dict[str, dict[str, str]] = {}
+    for metric in server_timing.split(", "):
+        name, *parameters = metric.split(";")
+        metrics[name] = {
+            key: value for key, _, value in (part.partition("=") for part in parameters)
+        }
+    return metrics
+
+
+def memory_parameters(parameters: dict[str, str]) -> dict[str, str]:
+    """The parameters of a metric that tell of memory."""
+    return {name: value for name, value in parameters.items() if name in MEMORY_PARAMETERS}
+
+
+def figures_of(memory: MemoryCounters) -> dict[str, str]:
+    """The parameters that tell of the memory, as the header writes them."""
+    return {
+        parameter: str(getattr(memory, counter)) for parameter, counter in MEMORY_PARAMETERS.items()
+    }
+
+
 def read_silent_inference(server_timing: str | None) -> SilentInference | None:
     """What the header tells of a silent inference, or None when it tells of none.
 
     The header gives milliseconds, and the start since the epoch: this gives seconds, as the wall
     clock of Python does.
     """
-    if server_timing is None:
+    parameters = read_metrics(server_timing).get(SILENT_INFERENCE_METRIC)
+    if parameters is None:
         return None
-    metric, *parameters = server_timing.split(";")
-    if metric != SILENT_INFERENCE_METRIC:
-        raise AssertionError(f"the header tells of {metric!r}, not of a silent inference")
-    values = {name: value for name, _, value in (part.partition("=") for part in parameters)}
     return SilentInference(
-        started_at=float(values["started-at"]) / 1000,
-        seconds=float(values["dur"]) / 1000,
-        failed=values.get("desc") == f'"{FAILED_DESCRIPTION}"',
+        started_at=float(parameters["started-at"]) / 1000,
+        seconds=float(parameters["dur"]) / 1000,
+        failed=parameters.get("desc") == f'"{FAILED_DESCRIPTION}"',
+        memory=MemoryCounters(
+            **{
+                counter: int(parameters[parameter]) if parameter in parameters else None
+                for parameter, counter in MEMORY_PARAMETERS.items()
+            }
+        ),
     )
 
 

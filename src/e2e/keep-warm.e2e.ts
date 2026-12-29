@@ -11,11 +11,17 @@ import { makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import { computeDurationMs } from '../conversation/durations.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { SilentInferenceWait, Transcriber, TurnEvent } from '../conversation/ports.ts';
+import type {
+  MemoryBroughtBack,
+  SilentInferenceWait,
+  Transcriber,
+  TurnEvent,
+} from '../conversation/ports.ts';
 import {
   ALWAYS_SPEAKING,
   computeMedian,
   describeLoad,
+  describeMemoryBroughtBack,
   describeSilentInferenceWait,
   ECHO_BRAIN,
   fetchTestConfig,
@@ -43,10 +49,13 @@ import {
 // inferences that the service runs while a warm period is open: how long the request waited for
 // the one that was running as it came, how long that lasted, and the machine's load as the turn
 // ended. The service takes one request at a time, so such a request waits for the inference to end.
-// These figures are there to tell why a turn was slow, and decide nothing: the test still fails
-// only on the median of the slowdowns. Each turn's line is also written to stderr as soon as the
-// turn is measured, so that a run that exceeds the test's time limit, and so gives no notice, still
-// shows the turns that it measured.
+// It gives as well the pages of memory that came back, as the service counted them, while that
+// silent inference ran, while the question was transcribed and while the same audio was transcribed
+// again: a Mac that is short of memory may have compressed or swapped out the model's during the
+// pause (#226). These figures are there to tell why a turn was slow, and decide nothing: the test
+// still fails only on the median of the slowdowns. Each turn's line is also written to stderr as
+// soon as the turn is measured, so that a run that exceeds the test's time limit, and so gives no
+// notice, still shows the turns that it measured.
 
 const IDLE_MS = 15_000;
 /**
@@ -88,11 +97,22 @@ interface TranscriptionRequest {
    * it.
    */
   silentInferenceWait: SilentInferenceWait | null;
+  /**
+   * What came back while the service took the request and transcribed it, as it told of it once it
+   * has answered: null until then, and for a service that told of none. The conversation never
+   * reads it.
+   */
+  memoryBroughtBack: MemoryBroughtBack | null;
 }
 
-/** How long a transcription took, or why it failed. */
+/** How long a transcription took and what memory came back, or why it failed. */
 type TimedTranscription =
-  { readonly ok: true; readonly ms: number } | { readonly ok: false; readonly error: string };
+  | {
+      readonly ok: true;
+      readonly ms: number;
+      readonly memoryBroughtBack: MemoryBroughtBack | null;
+    }
+  | { readonly ok: false; readonly error: string };
 
 /** A question asked after a pause: its transcription time, then that of the same request again. */
 interface TurnTimes {
@@ -100,6 +120,8 @@ interface TurnTimes {
   readonly again: TimedTranscription;
   /** How long the question's transcription waited for a silent inference of the service. */
   readonly silentInferenceWait: SilentInferenceWait | null;
+  /** What came back while the service took the question's request and transcribed it. */
+  readonly memoryBroughtBack: MemoryBroughtBack | null;
   /** The machine's load average over the last minute, as the turn ended. */
   readonly loadAverage: number | null;
 }
@@ -148,11 +170,17 @@ describe('questions asked after a pause', () => {
         const observedTranscriber: Transcriber = {
           keepWarm: keepWarmObserver.observe(() => transcriber.keepWarm()),
           transcribe: async (wav, language) => {
-            const request: TranscriptionRequest = { wav, language, silentInferenceWait: null };
+            const request: TranscriptionRequest = {
+              wav,
+              language,
+              silentInferenceWait: null,
+              memoryBroughtBack: null,
+            };
             sent.push(request);
             const transcription = await transcriber.transcribe(wav, language);
             if (transcription.ok) {
               request.silentInferenceWait = transcription.silentInference;
+              request.memoryBroughtBack = transcription.memoryBroughtBack;
             }
             return transcription;
           },
@@ -202,6 +230,7 @@ describe('questions asked after a pause', () => {
               afterPauseMs: findTranscriptionMs(shown.slice(shownBefore)),
               again: await fetchTimedTranscription(transcriber, request),
               silentInferenceWait: request?.silentInferenceWait ?? null,
+              memoryBroughtBack: request?.memoryBroughtBack ?? null,
               loadAverage,
             };
             // Written as soon as it is measured, as the other end-to-end tests write what they find
@@ -295,7 +324,9 @@ async function fetchTimedTranscription(
   const started = SYSTEM_CLOCK.now();
   const transcription = await transcriber.transcribe(request.wav, request.language);
   const ms = computeDurationMs(started, SYSTEM_CLOCK.now());
-  return transcription.ok ? { ok: true, ms } : { ok: false, error: transcription.error };
+  return transcription.ok
+    ? { ok: true, ms, memoryBroughtBack: transcription.memoryBroughtBack }
+    : { ok: false, error: transcription.error };
 }
 
 /**
@@ -309,10 +340,14 @@ function computeSlowdownMs(turn: TurnTimes): number | null {
 /**
  * A turn as the notice and the failures tell it: its number, its time after the pause, then that
  * of the same audio again, and in brackets whether its warm period opened, what its transcription
- * met of the service's silent inferences, and the load as it ended, as
+ * met of the service's silent inferences, the memory that came back while the silent inference
+ * ran, while the question was transcribed and while the same audio was transcribed again, and the
+ * load as the turn ended, as
  * "turn 2: 120 ms then 95 ms (warm period opened; waited 41 ms for the last silent inference,
- * which lasted 63 ms; load average 13.2)". A turn that was not done, as it threw, has no times:
- * "turn 3: not measured (warm period unknown: no answer yet)".
+ * which lasted 63 ms; memory during that silent inference: process_page_ins=0
+ * process_minor_faults=310 host_swap_ins=12 host_decompressions=40210; memory during the question's
+ * transcription: ...; memory during the same audio again: ...; load average 13.2)". A turn that was
+ * not done, as it threw, has no times: "turn 3: not measured (warm period unknown: no answer yet)".
  */
 function describeTurn(index: number, turn: Turn): string {
   const name = `turn ${String(index + 1)}`;
@@ -320,12 +355,26 @@ function describeTurn(index: number, turn: Turn): string {
   if (turn.times === null) {
     return `${name}: not measured (${warmPeriod})`;
   }
-  const { afterPauseMs, again, silentInferenceWait, loadAverage } = turn.times;
+  const { afterPauseMs, again, silentInferenceWait, memoryBroughtBack, loadAverage } = turn.times;
   const afterPause = afterPauseMs === null ? 'no time' : `${String(afterPauseMs)} ms`;
   const againTime = again.ok ? `${String(again.ms)} ms` : `failed (${again.error})`;
-  const waitDescription = describeSilentInferenceWait(silentInferenceWait);
-  return (
-    `${name}: ${afterPause} then ${againTime} ` +
-    `(${warmPeriod}; ${waitDescription}; ${describeLoad(loadAverage)})`
-  );
+  const details = [
+    warmPeriod,
+    describeSilentInferenceWait(silentInferenceWait),
+    // The silent inference has memory figures only when the service told of it.
+    ...(silentInferenceWait === null
+      ? []
+      : [
+          `memory during that silent inference: ${describeMemoryBroughtBack(silentInferenceWait.memoryBroughtBack)}`,
+        ]),
+    `memory during the question's transcription: ${describeMemoryBroughtBack(memoryBroughtBack)}`,
+    // The transcription again has memory figures only when it succeeded.
+    ...(again.ok
+      ? [
+          `memory during the same audio again: ${describeMemoryBroughtBack(again.memoryBroughtBack)}`,
+        ]
+      : []),
+    describeLoad(loadAverage),
+  ];
+  return `${name}: ${afterPause} then ${againTime} (${details.join('; ')})`;
 }

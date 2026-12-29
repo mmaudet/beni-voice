@@ -32,10 +32,12 @@ import { joinBytes } from '../audio/join-bytes.ts';
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import { Conversation, type ConversationSettings } from '../conversation/conversation.ts';
+import { makeTranscription } from '../conversation/fake-transcriptions.ts';
 import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type {
   Brain,
   Logger,
+  MemoryBroughtBack,
   Phase,
   Recorder,
   SilentInferenceWait,
@@ -600,7 +602,7 @@ export function makeTextConversation(parts: TextConversationParts): TextConversa
       voiceDetector: ALWAYS_SPEAKING,
       transcriber: {
         keepWarm: () => Promise.resolve({ ok: true, opened: false }),
-        transcribe: () => Promise.resolve({ ok: true, text: parts.text, silentInference: null }),
+        transcribe: () => Promise.resolve(makeTranscription(parts.text)),
       },
       brain: parts.brain,
       voices: parts.voices,
@@ -904,6 +906,29 @@ export function describeSilentInferenceWait(wait: SilentInferenceWait | null): s
     `waited ${String(wait.waitedMs)} ms for the last silent inference, ` +
     `which ${outcome} ${String(wait.lastedMs)} ms`
   );
+}
+
+/**
+ * The pages of memory that came back while the service ran something, as a notice words them, with
+ * the names that the service's log gives them: "process_page_ins=3 process_minor_faults=310
+ * host_swap_ins=1200 host_decompressions=40210". A figure that the service did not give is left
+ * out, as it is in the log, and a 0 is a figure. "none given" says that the service gave none, as
+ * an older service gives none.
+ */
+export function describeMemoryBroughtBack(memory: MemoryBroughtBack | null): string {
+  if (memory === null) {
+    return 'none given';
+  }
+  const figures = [
+    ['process_page_ins', memory.processPageIns],
+    ['process_minor_faults', memory.processMinorFaults],
+    ['host_swap_ins', memory.hostSwapIns],
+    ['host_decompressions', memory.hostDecompressions],
+  ] as const;
+  const given = figures.flatMap(([name, count]) =>
+    count === null ? [] : [`${name}=${String(count)}`],
+  );
+  return given.length === 0 ? 'none given' : given.join(' ');
 }
 
 /**
