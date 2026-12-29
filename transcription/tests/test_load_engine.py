@@ -29,7 +29,8 @@ MAC_DEVICE_INFO = {
     "memory_size": 25_769_803_776,
 }
 WIRED_LIMIT_BYTES = 4 * BYTES_PER_GIB
-# What MLX says that it holds once the model is warm: 1.30 GiB.
+# Made up for the test, not a measurement: what the fake of mx.get_active_memory reports once the
+# model is warm, which the log words as 1.30 GiB.
 ACTIVE_MEMORY_BYTES = 1_400_000_000
 
 
