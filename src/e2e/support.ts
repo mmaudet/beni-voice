@@ -32,6 +32,7 @@ import { joinBytes } from '../audio/join-bytes.ts';
 import { computeWavAudioMs, encodeWav, findWavPcm } from '../audio/wav.ts';
 import { type Config, fetchConfig } from '../config.ts';
 import { Conversation, type ConversationSettings } from '../conversation/conversation.ts';
+import { makeTranscription } from '../conversation/fake-transcriptions.ts';
 import type { SessionLanguage, VoicesByLanguage } from '../conversation/language.ts';
 import type {
   Brain,
@@ -601,13 +602,7 @@ export function makeTextConversation(parts: TextConversationParts): TextConversa
       voiceDetector: ALWAYS_SPEAKING,
       transcriber: {
         keepWarm: () => Promise.resolve({ ok: true, opened: false }),
-        transcribe: () =>
-          Promise.resolve({
-            ok: true,
-            text: parts.text,
-            silentInference: null,
-            memoryBroughtBack: null,
-          }),
+        transcribe: () => Promise.resolve(makeTranscription(parts.text)),
       },
       brain: parts.brain,
       voices: parts.voices,

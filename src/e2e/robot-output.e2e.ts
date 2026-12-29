@@ -14,6 +14,7 @@ import { joinBytes } from '../audio/join-bytes.ts';
 import { encodeWav, WAV_HEADER_BYTES } from '../audio/wav.ts';
 import { type Config, makeConversationSettings } from '../config.ts';
 import { Conversation, type ConversationPorts } from '../conversation/conversation.ts';
+import { makeTranscription } from '../conversation/fake-transcriptions.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import { SPOKEN_MESSAGES } from '../conversation/messages.ts';
 import { NAME_MARGIN_MS } from '../conversation/own-name.ts';
@@ -1945,13 +1946,7 @@ function runATurnOnTheRobot(
         voices,
         transcriber: {
           keepWarm: () => Promise.resolve({ ok: true, opened: false }),
-          transcribe: () =>
-            Promise.resolve({
-              ok: true,
-              text: QUESTION,
-              silentInference: null,
-              memoryBroughtBack: null,
-            }),
+          transcribe: () => Promise.resolve(makeTranscription(QUESTION)),
         },
       },
       { streaming: true },
