@@ -148,7 +148,7 @@ describe('questions asked after a pause', () => {
             sent.push(request);
             const transcription = await transcriber.transcribe(wav, language);
             if (transcription.ok) {
-              request.silentInference = transcription.silentInference ?? null;
+              request.silentInference = transcription.silentInference;
             }
             return transcription;
           },

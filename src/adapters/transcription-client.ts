@@ -93,10 +93,11 @@ export function makeTranscriptionClient(options: TranscriptionClientOptions): Tr
       if (!hasText(answer.body)) {
         return { ok: false, error: 'the transcription service sent a response without text' };
       }
-      const silentInference = findSilentInferenceWait(answer.headers, sentAtMs);
-      return silentInference === null
-        ? { ok: true, text: answer.body.text }
-        : { ok: true, text: answer.body.text, silentInference };
+      return {
+        ok: true,
+        text: answer.body.text,
+        silentInference: findSilentInferenceWait(answer.headers, sentAtMs),
+      };
     },
   };
 }

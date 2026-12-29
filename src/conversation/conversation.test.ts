@@ -1103,7 +1103,13 @@ function setUp(script: Script = {}): Beni {
           beni.transcribed.push({ wav, language });
           await script.transcriptionGate;
           clock.advance(script.durations?.transcription ?? 0);
-          return script.transcription ?? { ok: true, text: questions.shift() ?? 'Bonjour Beni' };
+          return (
+            script.transcription ?? {
+              ok: true,
+              text: questions.shift() ?? 'Bonjour Beni',
+              silentInference: null,
+            }
+          );
         },
       },
       brain: makeChatBrain(
@@ -1357,7 +1363,7 @@ function readWav(wav: Uint8Array): {
 describe('an answer', () => {
   it("is the chat model's reply to what Beni heard, in the voice of the session language", async () => {
     const beni = setUp({
-      transcription: { ok: true, text: 'Qui es-tu ?' },
+      transcription: { ok: true, text: 'Qui es-tu ?', silentInference: null },
       chatReplies: [{ ok: true, text: ' Je suis Beni, votre assistant vocal. ' }],
     });
 
@@ -1382,7 +1388,10 @@ describe('an answer', () => {
   });
 
   it('is asked for with the persona of the session language', async () => {
-    const beni = setUp({ language: 'en', transcription: { ok: true, text: 'Who are you?' } });
+    const beni = setUp({
+      language: 'en',
+      transcription: { ok: true, text: 'Who are you?', silentInference: null },
+    });
 
     await askAQuestion(beni);
 
@@ -3587,7 +3596,7 @@ describe('a chat model that fails', () => {
 
 describe('a question Beni did not understand', () => {
   it.each(['', '   ', '...'])('says so in French when the transcript is %j', async (text) => {
-    const beni = setUp({ transcription: { ok: true, text } });
+    const beni = setUp({ transcription: { ok: true, text, silentInference: null } });
 
     await askAQuestion(beni);
 
@@ -3599,7 +3608,10 @@ describe('a question Beni did not understand', () => {
   });
 
   it('says so in English in an English session', async () => {
-    const beni = setUp({ language: 'en', transcription: { ok: true, text: '' } });
+    const beni = setUp({
+      language: 'en',
+      transcription: { ok: true, text: '', silentInference: null },
+    });
 
     await askAQuestion(beni);
 
@@ -3696,7 +3708,9 @@ describe('stage timings', () => {
       chatReplies: [{ ok: false, error: 'HTTP 503' }],
       durations: { thinking: 8000 },
     });
-    const notUnderstood = setUp({ transcription: { ok: true, text: '' } });
+    const notUnderstood = setUp({
+      transcription: { ok: true, text: '', silentInference: null },
+    });
 
     await askAQuestion(failed);
     await askAQuestion(notUnderstood);
@@ -3763,7 +3777,7 @@ describe('stage timings', () => {
   });
 
   it('time no call to the model when Beni did not understand the question', async () => {
-    const beni = setUp({ transcription: { ok: true, text: '' } });
+    const beni = setUp({ transcription: { ok: true, text: '', silentInference: null } });
 
     await askAQuestion(beni);
 
@@ -3976,7 +3990,7 @@ describe('quitting during an answer', () => {
 describe('stopping a turn with the talk key', () => {
   it('silences Beni at once as it speaks, cancels the voice, and says that the turn stopped', async () => {
     const beni = setUp({
-      transcription: { ok: true, text: 'Raconte-moi une histoire.' },
+      transcription: { ok: true, text: 'Raconte-moi une histoire.', silentInference: null },
       chatReplies: [{ ok: true, text: 'Il était une fois un robot.' }],
       voices: [
         {
@@ -4500,7 +4514,7 @@ describe('the robot output target', () => {
   it('speaks through the robot, with LEDs for each phase', async () => {
     const beni = setUp({
       output: 'robot',
-      transcription: { ok: true, text: 'Quelle heure est-il ?' },
+      transcription: { ok: true, text: 'Quelle heure est-il ?', silentInference: null },
     });
 
     await askAQuestion(beni);
@@ -4554,7 +4568,7 @@ describe('the robot output target', () => {
     // nebi's body cannot say so: it renders the audio first, and only playing it can be cut.
     const beni = setUp({
       output: 'robot',
-      transcription: { ok: true, text: 'Quelle heure est-il ?' },
+      transcription: { ok: true, text: 'Quelle heure est-il ?', silentInference: null },
       robot: { rendersAudio: false, cutsTheSpeechOf: 'Quelle heure est-il ?' },
     });
 
@@ -4568,7 +4582,7 @@ describe('the robot output target', () => {
   it("reports in the terminal a speech cut on the robot before its end, and keeps the time of its first audio, which is when the audio was handed to the robot's body", async () => {
     const beni = setUp({
       output: 'robot',
-      transcription: { ok: true, text: 'Quelle heure est-il ?' },
+      transcription: { ok: true, text: 'Quelle heure est-il ?', silentInference: null },
       durations: { stop: 40, transcription: 420, thinking: 650, synthesis: 310, playback: 1800 },
       robot: { cutsTheSpeechOf: 'Quelle heure est-il ?' },
     });
@@ -4851,7 +4865,7 @@ describe("the robot output target, with a speaker of its own: Beni's voice as it
     const beni = setUp({
       output: 'robot',
       robot: { speaker: {} },
-      transcription: { ok: true, text: 'Quelle heure est-il ?' },
+      transcription: { ok: true, text: 'Quelle heure est-il ?', silentInference: null },
     });
 
     await askAQuestion(beni);
@@ -5185,7 +5199,7 @@ describe("the robot output target, with a speaker of its own: Beni's voice as it
     const beni = setUp({
       output: 'robot',
       robot: { speaker: { takeMs: 40, cutsTheSpeechOf: 'Quelle heure est-il ?' } },
-      transcription: { ok: true, text: 'Quelle heure est-il ?' },
+      transcription: { ok: true, text: 'Quelle heure est-il ?', silentInference: null },
       durations: { stop: 40, transcription: 420, thinking: 650, synthesis: 310, playback: 1800 },
     });
 
@@ -5375,7 +5389,7 @@ describe("the robot's speaker: stopping the turn", () => {
     const beni = setUp({
       output: 'robot',
       robot: { speaker: { stopGate: quiet.promise } },
-      transcription: { ok: true, text: 'Raconte-moi une histoire.' },
+      transcription: { ok: true, text: 'Raconte-moi une histoire.', silentInference: null },
       chatReplies: [{ ok: true, text: 'Il était une fois un robot.' }],
       voices: [
         {
@@ -6008,7 +6022,7 @@ describe('phases', () => {
   });
 
   it('skip thinking when Beni did not understand', async () => {
-    const beni = setUp({ transcription: { ok: true, text: '' } });
+    const beni = setUp({ transcription: { ok: true, text: '', silentInference: null } });
 
     await askAQuestion(beni);
 
@@ -6431,7 +6445,7 @@ describe('the silence that ends what Beni says', () => {
       const beni = setUp({
         output,
         voices: [VOICE_WITH_A_SILENT_END],
-        transcription: { ok: true, text: '' },
+        transcription: { ok: true, text: '', silentInference: null },
       });
 
       await askAQuestion(beni);
@@ -6697,7 +6711,7 @@ describe('the log of how a question ended', () => {
 describe('logs', () => {
   it('carry the phases, durations and outcome of a turn, never what was said', async () => {
     const beni = setUp({
-      transcription: { ok: true, text: 'Quel temps fait-il à Paris ?' },
+      transcription: { ok: true, text: 'Quel temps fait-il à Paris ?', silentInference: null },
       chatReplies: [{ ok: true, text: 'Il pleut sur Lyon.' }],
       durations: { transcription: 420, thinking: 650, synthesis: 310 },
     });
@@ -6800,7 +6814,7 @@ describe('logs', () => {
   });
 
   it('carry no time of the model when Beni did not understand the question, as it made no call', async () => {
-    const beni = setUp({ transcription: { ok: true, text: '' } });
+    const beni = setUp({ transcription: { ok: true, text: '', silentInference: null } });
 
     await askAQuestion(beni);
 
@@ -7187,7 +7201,7 @@ describe('hands-free listening: the wake word', () => {
   it('logs that it woke, which is all it logs of the phrase: no audio, no frame, no text', async () => {
     const beni = setUp({
       wakeWord: {},
-      transcription: { ok: true, text: 'Quel temps fait-il à Paris ?' },
+      transcription: { ok: true, text: 'Quel temps fait-il à Paris ?', silentInference: null },
     });
 
     await wakeBeniAndAsk(beni);

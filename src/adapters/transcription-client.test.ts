@@ -109,13 +109,21 @@ describe('learning from a transcription how long it waited for a silent inferenc
   it('gives only the transcript when the service sends no Server-Timing header', async () => {
     const service = await startFakeHttpServer({ status: 200, body: { text: TRANSCRIPT } });
 
-    expect(await transcribe(service.url)).toStrictEqual({ ok: true, text: TRANSCRIPT });
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: null,
+    });
   });
 
   it('gives only the transcript when the service tells of other things than a silent inference', async () => {
     const service = await startServiceTelling('total;dur=120.5, cache;desc="hit"');
 
-    expect(await transcribe(service.url)).toStrictEqual({ ok: true, text: TRANSCRIPT });
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: null,
+    });
   });
 
   it.each([
@@ -127,7 +135,11 @@ describe('learning from a transcription how long it waited for a silent inferenc
   ])('gives only the transcript when the metric has %s', async (_, header) => {
     const service = await startServiceTelling(header);
 
-    expect(await transcribe(service.url)).toStrictEqual({ ok: true, text: TRANSCRIPT });
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: null,
+    });
   });
 
   function startServiceTelling(serverTiming: string): Promise<FakeHttpServer> {

@@ -213,10 +213,10 @@ export type Transcription =
       readonly ok: true;
       readonly text: string;
       /**
-       * Only for a service that tells of its silent inferences, and of one that ran for this
-       * request. For a test to read: no part of the conversation does.
+       * Null for a service that tells of no silent inference, such as an older one, and when none
+       * ran before this request. For a test to read: no part of the conversation does.
        */
-      readonly silentInference?: SilentInferenceWait;
+      readonly silentInference: SilentInferenceWait | null;
     }
   | { readonly ok: false; readonly error: string };
 
