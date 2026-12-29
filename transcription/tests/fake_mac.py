@@ -1,4 +1,9 @@
-"""The Mac that the tests of the engine and of the command line fake."""
+"""The Mac that the tests of the engine and of the command line fake.
+
+The tests import this module by its plain name. That works when they run as the README says,
+with `python -m unittest discover -s tests`, which puts this directory on the path. It does not
+work with `python -m unittest tests.test_cli`.
+"""
 
 # What the Mac of the tests, an M4 Pro of 24 GiB, tells mx.device_info() that it lets MLX wire. Its
 # memory is more, so that a limit read from the wrong key would let more through.
