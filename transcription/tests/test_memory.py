@@ -194,9 +194,9 @@ class SystemMemoryCountersTest(unittest.TestCase):
     def test_the_structure_that_the_kernel_fills_is_the_size_of_revision_one(self) -> None:
         # The kernel writes the integers that the call is given, and the call is given what the
         # structure holds: this is what makes the layout the header's, and the counters read right.
-        self.assertEqual(
-            ctypes.sizeof(VmStatistics64), VM_STATISTICS64_REV1_COUNT * ctypes.sizeof(ctypes.c_int)
-        )
+        # 152 bytes are the 38 integers of HOST_VM_INFO64_REV1_COUNT in <mach/host_info.h>, which
+        # end where swapped_count begins.
+        self.assertEqual(ctypes.sizeof(VmStatistics64), 152)
 
     def test_gives_the_four_counters_and_none_goes_down_between_two_readings(self) -> None:
         first = read_memory_counters()
