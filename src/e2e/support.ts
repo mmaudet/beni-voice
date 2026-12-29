@@ -38,6 +38,7 @@ import type {
   Logger,
   Phase,
   Recorder,
+  SilentInferenceWait,
   Speaker,
   Stage,
   TurnEvent,
@@ -877,6 +878,22 @@ export function hasInOrder(text: string, first: string, second: string): boolean
 /** The machine's load, which explains a timing that a test finds off. */
 export function describeLoad(): string {
   return `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`;
+}
+
+/**
+ * What a transcription met of the service's silent inferences, as a notice words it: "waited 41 ms
+ * for the last silent inference, which lasted 63 ms", where a request that came after that silent
+ * inference waited 0 ms, or "the service told of no silent inference", as it does when none ran
+ * before the request, and as an older service always does.
+ */
+export function describeSilentInferenceWait(wait: SilentInferenceWait | null): string {
+  if (wait === null) {
+    return 'the service told of no silent inference';
+  }
+  return (
+    `waited ${String(wait.waitedMs)} ms for the last silent inference, ` +
+    `which lasted ${String(wait.lastedMs)} ms`
+  );
 }
 
 /**

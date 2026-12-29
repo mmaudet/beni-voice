@@ -14,6 +14,7 @@ import {
   describeCommandOutput,
   describeCommandTurn,
   describeLogsWithoutText,
+  describeSilentInferenceWait,
   fetchSayVoices,
   findLatePieces,
   hasInOrder,
@@ -865,6 +866,24 @@ describe('the turns that the observer of the requests for a warm period tells ap
     observer.beginTurn();
 
     await expect(observer.observe(() => Promise.reject(failure))()).rejects.toBe(failure);
+  });
+});
+
+describe('the silent inference that a transcription met, as the notice words it', () => {
+  it('gives the wait and the duration of the silent inference that the request waited for', () => {
+    expect(describeSilentInferenceWait({ waitedMs: 41, lastedMs: 63 })).toBe(
+      'waited 41 ms for the last silent inference, which lasted 63 ms',
+    );
+  });
+
+  it('gives a wait of 0 ms for a request that came after the silent inference', () => {
+    expect(describeSilentInferenceWait({ waitedMs: 0, lastedMs: 63 })).toBe(
+      'waited 0 ms for the last silent inference, which lasted 63 ms',
+    );
+  });
+
+  it('says that the service told of none when it told of none', () => {
+    expect(describeSilentInferenceWait(null)).toBe('the service told of no silent inference');
   });
 });
 
