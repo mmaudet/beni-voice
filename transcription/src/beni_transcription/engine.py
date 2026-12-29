@@ -136,16 +136,7 @@ def load_engine(wired_limit_bytes: int = 0) -> Engine:
     Raises WiredLimitTooHighError, before it sets or loads anything, when this Mac does not allow
     the wired limit.
     """
-    if wired_limit_bytes > 0:
-        allowed_bytes = _largest_wired_limit_bytes()
-        if wired_limit_bytes > allowed_bytes:
-            raise WiredLimitTooHighError(wired_limit_bytes, allowed_bytes)
-        mx.set_wired_limit(wired_limit_bytes)
-        logger.info(
-            "MLX wired limit set to %s, of the %s that this Mac allows",
-            _describe_bytes(wired_limit_bytes),
-            _describe_bytes(allowed_bytes),
-        )
+    wired_limit = _set_wired_limit(wired_limit_bytes)
     mx.set_cache_limit(CACHE_LIMIT_BYTES)
     # Given a directory, from_pretrained reads local files; given a model id, it would query the
     # Hugging Face Hub on every start.
@@ -157,9 +148,7 @@ def load_engine(wired_limit_bytes: int = 0) -> Engine:
     logger.info(
         "MLX holds %s of active memory once the model is warm, with %s",
         _describe_bytes(mx.get_active_memory()),
-        f"a wired limit of {_describe_bytes(wired_limit_bytes)}"
-        if wired_limit_bytes > 0
-        else "no wired limit",
+        wired_limit,
     )
     return engine
 
@@ -168,6 +157,28 @@ def download_model() -> None:
     """Fetches the model into the local Hugging Face cache."""
     for name in MODEL_FILES:
         hf_hub_download(MODEL_ID, name, revision=MODEL_REVISION)
+
+
+def _set_wired_limit(wired_limit_bytes: int) -> str:
+    """Sets MLX's wired limit when one is asked for, and words it for the log.
+
+    A limit above 0 is checked against what this Mac lets MLX wire, set and logged, and reads "a
+    wired limit of <size>". 0 sets none and reads "no wired limit".
+
+    Raises WiredLimitTooHighError, before it sets anything, when this Mac does not allow the limit.
+    """
+    if wired_limit_bytes <= 0:
+        return "no wired limit"
+    allowed_bytes = _largest_wired_limit_bytes()
+    if wired_limit_bytes > allowed_bytes:
+        raise WiredLimitTooHighError(wired_limit_bytes, allowed_bytes)
+    mx.set_wired_limit(wired_limit_bytes)
+    logger.info(
+        "MLX wired limit set to %s, of the %s that this Mac allows",
+        _describe_bytes(wired_limit_bytes),
+        _describe_bytes(allowed_bytes),
+    )
+    return f"a wired limit of {_describe_bytes(wired_limit_bytes)}"
 
 
 def _largest_wired_limit_bytes() -> int:
