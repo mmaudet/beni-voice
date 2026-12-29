@@ -96,15 +96,19 @@ class ServeCommandTest(unittest.TestCase):
                     parse_serve_arguments(*arguments).wired_limit_bytes, expected_bytes
                 )
 
+    def refusal_of(self, *arguments: str) -> str:
+        """What the command line writes to stderr as it refuses `serve <arguments>` with exit 2."""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
+            parse_serve_arguments(*arguments)
+
+        self.assertEqual(refused.exception.code, 2)
+        return stderr.getvalue()
+
     def test_refuses_a_wired_limit_that_is_not_a_number_of_gib_or_is_below_zero(self) -> None:
         for text in ("-1", "-0.5", "many", "", "nan", "inf", "-inf"):
             with self.subTest(text=text):
-                stderr = io.StringIO()
-                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
-                    parse_serve_arguments("--wired-limit-gib", text)
-
-                self.assertEqual(refused.exception.code, 2)
-                self.assertIn("--wired-limit-gib", stderr.getvalue())
+                self.assertIn("--wired-limit-gib", self.refusal_of("--wired-limit-gib", text))
 
     def test_asks_for_no_residency_refresh_by_default(self) -> None:
         self.assertEqual(parse_serve_arguments().residency_refresh_ms, 0)
@@ -119,30 +123,26 @@ class ServeCommandTest(unittest.TestCase):
                 self.assertEqual(arguments.residency_refresh_ms, expected_ms)
 
     def test_refuses_a_residency_refresh_that_mlx_cannot_read_as_milliseconds(self) -> None:
-        # MLX reads the interval with atoi into a C int, so one past the largest int would wrap.
+        # MLX reads the interval with atoi into a C int (get_env in mlx/config.cpp at v0.32.5), so
+        # one past the largest int wraps: on macOS 27.3, on 2026-12-29, atoi turned 2147483648
+        # into -2147483648.
         for text in ("-1", "-1000", "0.5", "1e3", "many", "", "nan", "inf", "2147483648"):
             with self.subTest(text=text):
-                stderr = io.StringIO()
-                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
-                    parse_serve_arguments("--wired-limit-gib", "4", "--residency-refresh-ms", text)
+                refusal = self.refusal_of("--wired-limit-gib", "4", "--residency-refresh-ms", text)
 
-                self.assertEqual(refused.exception.code, 2)
-                self.assertIn("--residency-refresh-ms", stderr.getvalue())
+                self.assertIn("--residency-refresh-ms", refusal)
 
     def test_refuses_a_residency_refresh_without_a_wired_limit_as_it_would_do_nothing(self) -> None:
         # The last limit is under half a byte, which rounds to 0 bytes: none, whatever it reads.
         for arguments in ((), ("--wired-limit-gib", "0"), ("--wired-limit-gib", "1e-10")):
             with self.subTest(arguments=arguments):
-                stderr = io.StringIO()
-                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as refused:
-                    parse_serve_arguments(*arguments, "--residency-refresh-ms", "1000")
+                refusal = self.refusal_of(*arguments, "--residency-refresh-ms", "1000")
 
-                self.assertEqual(refused.exception.code, 2)
                 self.assertIn(
                     "--residency-refresh-ms 1000 is refused without a wired limit above 0 bytes",
-                    stderr.getvalue(),
+                    refusal,
                 )
-                self.assertIn("with no wired limit it would do nothing", stderr.getvalue())
+                self.assertIn("with no wired limit it would do nothing", refusal)
 
     def test_takes_a_residency_refresh_with_a_wired_limit_of_one_byte_which_is_one(self) -> None:
         arguments = parse_serve_arguments(
