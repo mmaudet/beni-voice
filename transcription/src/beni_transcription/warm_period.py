@@ -23,13 +23,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SilentInference:
-    """A silent inference that ran: when it began, and how long it lasted."""
+    """A silent inference that ran: when it began, how long it lasted, and whether it failed."""
 
     # Seconds since the epoch, on the wall clock: the one reading of time that this process shares
     # with the clients of the service, which run on the same Mac.
     started_at: float
-    # Measured on the monotonic clock, which does not jump as the wall clock may.
+    # Measured on the monotonic clock, which does not jump as the wall clock may. For a silent
+    # inference that failed, the time until it did.
     seconds: float
+    failed: bool
 
 
 class WarmPeriod:
@@ -37,7 +39,8 @@ class WarmPeriod:
 
     Its owner calls run_due_inference between requests, on the thread that serves them, so that a
     silent inference never runs at the same time as a transcription, and a request that comes
-    during one is taken once it is over.
+    during one is taken once it is over. The last silent inference that ran waits for the next
+    request to take it, with take_last_inference, whichever way its period ended.
     """
 
     def __init__(
@@ -60,21 +63,24 @@ class WarmPeriod:
             logger.info("warm period opened for %d s", WARM_PERIOD_SECONDS)
         self._ends_at = self._clock() + WARM_PERIOD_SECONDS
 
-    def end(self, reason: EndReason) -> SilentInference | None:
-        """Ends the open warm period, if there is one, and returns the last silent inference of it.
-
-        Returns None when no period was open, or when none ran in it. The last silent inference is
-        handed over once, with the period that it belongs to: the next request is told of none. A
-        silent inference that fails ends its period without being kept, so a request that was
-        waiting for it is told of none either.
-        """
-        last_inference = self._last_inference
+    def end(self, reason: EndReason) -> None:
+        """Ends the open warm period, if there is one."""
         if self._ends_at is not None:
             logger.info(
                 "warm period ended by %s after %d silent inferences", reason, self._inferences
             )
         self._ends_at = None
         self._inferences = 0
+
+    def take_last_inference(self) -> SilentInference | None:
+        """Hands over the last silent inference that ran, once, or None when none ran since.
+
+        A request tells of it, as it may have waited for it. It stays whether it succeeded or
+        failed, and whether its period ended with a request, with its time limit or with that
+        failure: a request that comes after a period that ended at its time limit takes it all the
+        same, and its start and duration show that the request did not wait for it.
+        """
+        last_inference = self._last_inference
         self._last_inference = None
         return last_inference
 
@@ -96,7 +102,8 @@ class WarmPeriod:
         except Exception:
             # A silent inference only saves time: failing one must not stop the service.
             logger.exception("silent inference failed")
+            self._last_inference = SilentInference(started_at, self._clock() - now, failed=True)
             self.end("a failed silent inference")
             return
-        self._last_inference = SilentInference(started_at, self._clock() - now)
+        self._last_inference = SilentInference(started_at, self._clock() - now, failed=False)
         self._inferences += 1

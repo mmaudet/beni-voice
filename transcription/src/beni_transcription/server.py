@@ -23,10 +23,15 @@ POLL_SECONDS = 0.1
 # What a transcription tells of the silent inference that it may have waited for. The service takes
 # one request at a time and runs its silent inferences between requests, so a request that comes
 # during one is taken only once it is over, and the service cannot see when the request came. The
-# client knows when it sent it. So a response tells the last silent inference of the warm period
-# that the request ended, when it began and how long it lasted, and the client works out how much
-# of it came after the request was sent. A response tells of none when no warm period was open, or
-# when no silent inference ran in it.
+# client knows when it sent it. So a response tells of the last silent inference that ran before
+# the request, when it began and how long it lasted, and the client works out how much of it came
+# after the request was sent. That is the whole of it when the request waited for it, and none of it
+# when it was over before the request was sent, as it is for one that ran in a warm period that
+# ended at its time limit, so the figures need no case for that.
+#
+# A silent inference that failed is told of too, with desc="failed", whichever way its period ended:
+# it is the slow ones that matter, and a silent inference that is slow may well fail in the end. A
+# response tells of each silent inference once, and of none when none ran since the last one told.
 #
 # The start is a time of the wall clock, in milliseconds since the epoch, as the service and its
 # client run on one Mac and share that clock to the millisecond, where the monotonic clocks of two
@@ -36,6 +41,7 @@ POLL_SECONDS = 0.1
 # answers.
 SERVER_TIMING_HEADER = "Server-Timing"
 SILENT_INFERENCE_METRIC = "silent-inference"
+FAILED_DESCRIPTION = "failed"
 # The upload limit of OpenAI's transcription API, far above any spoken question.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # The 25 languages of parakeet-tdt-0.6b-v3, from its model card. The model detects the spoken
@@ -60,10 +66,11 @@ class RequestError(Exception):
 
 def format_silent_inference(inference: SilentInference) -> str:
     """The Server-Timing metric of a silent inference, in milliseconds to a tenth."""
-    return (
+    metric = (
         f"{SILENT_INFERENCE_METRIC};dur={inference.seconds * 1000:.1f}"
         f";started-at={inference.started_at * 1000:.1f}"
     )
+    return f'{metric};desc="{FAILED_DESCRIPTION}"' if inference.failed else metric
 
 
 class TranscriptionHandler(BaseHTTPRequestHandler):
@@ -100,7 +107,7 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             self._send_json_error(HTTPStatus.NOT_FOUND, "not found")
             return
         try:
-            transcript, silent_inference = self._transcribe(self._read_form())
+            transcript = self._transcribe(self._read_form())
         except RequestError as error:
             logger.info("rejected status=%d reason=%s", error.status, error.message)
             self._send_json_error(error.status, error.message)
@@ -115,6 +122,9 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             transcript.decode_ms,
             transcript.inference_ms,
         )
+        # Only a response that carries a transcript takes it: a request that is refused leaves it
+        # for the next one.
+        silent_inference = self._warm_period.take_last_inference()
         timing = (
             {}
             if silent_inference is None
@@ -142,11 +152,7 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         except FormError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
 
-    def _transcribe(self, form: Mapping[str, bytes]) -> tuple[Transcript, SilentInference | None]:
-        """Transcribes the audio, and returns with the transcript the silent inference to tell of.
-
-        That is the last one of the warm period that the request ends (see SERVER_TIMING_HEADER).
-        """
+    def _transcribe(self, form: Mapping[str, bytes]) -> Transcript:
         audio = form.get("file")
         if audio is None:
             raise RequestError(HTTPStatus.BAD_REQUEST, "the form needs a file field with the audio")
@@ -162,9 +168,9 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         response_format = form.get("response_format", b"json").decode("utf-8", "replace")
         if response_format != "json":
             raise RequestError(HTTPStatus.BAD_REQUEST, "only the json response format is supported")
-        silent_inference = self._warm_period.end("a transcription request")
+        self._warm_period.end("a transcription request")
         try:
-            return self._engine.transcribe(audio, primary_language or None), silent_inference
+            return self._engine.transcribe(audio, primary_language or None)
         except AudioError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
 

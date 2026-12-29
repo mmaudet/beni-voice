@@ -85,61 +85,102 @@ class WarmPeriodTest(unittest.TestCase):
 
         self.assertEqual(self.attempts, 1)
 
-    def test_tells_of_no_silent_inference_when_none_ran_in_the_period_it_ends(self) -> None:
-        self.assertIsNone(self.warm_period.end("a transcription request"))
+    def test_hands_over_none_when_no_silent_inference_ran(self) -> None:
+        self.assertIsNone(self.warm_period.take_last_inference())
 
         self.warm_period.open()
 
-        self.assertIsNone(self.warm_period.end("a transcription request"))
+        self.assertIsNone(self.warm_period.take_last_inference())
 
-    def test_tells_of_the_last_silent_inference_of_the_period_it_ends(self) -> None:
+    def test_hands_over_the_last_silent_inference_that_ran(self) -> None:
         self.inference_seconds = INFERENCE_SECONDS
         self.warm_period.open()
         self._poll_for(2)
 
-        last_inference = self.warm_period.end("a transcription request")
+        last_inference = self.warm_period.take_last_inference()
 
         # More than one ran, so this is the last: its start is read on the wall clock, and its
         # duration on the clock that does not jump.
         self.assertGreater(len(self.wall_clock_starts), 1)
         self.assertEqual(
-            last_inference, SilentInference(self.wall_clock_starts[-1], INFERENCE_SECONDS)
+            last_inference,
+            SilentInference(self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=False),
         )
 
-    def test_tells_of_a_silent_inference_once(self) -> None:
+    def test_hands_over_a_silent_inference_once(self) -> None:
         self.warm_period.open()
         self._poll_for(1)
-        self.assertIsNotNone(self.warm_period.end("a transcription request"))
+        self.assertIsNotNone(self.warm_period.take_last_inference())
 
-        self.assertIsNone(self.warm_period.end("a transcription request"))
+        self.assertIsNone(self.warm_period.take_last_inference())
 
+    def test_ending_the_period_with_a_request_leaves_the_last_silent_inference_to_be_taken(
+        self,
+    ) -> None:
         self.warm_period.open()
-        self.assertIsNone(self.warm_period.end("a transcription request"))
+        self._poll_for(1)
 
-    def test_tells_of_none_once_the_period_has_ended_at_its_time_limit(self) -> None:
+        self.warm_period.end("a transcription request")
+
+        self.assertIsNotNone(self.warm_period.take_last_inference())
+
+    def test_hands_over_the_last_silent_inference_once_the_period_has_ended_at_its_time_limit(
+        self,
+    ) -> None:
+        self.inference_seconds = INFERENCE_SECONDS
         self.warm_period.open()
         self._poll_for(WARM_PERIOD_SECONDS + 5)
 
-        self.assertIsNone(self.warm_period.end("a transcription request"))
+        last_inference = self.warm_period.take_last_inference()
 
-    def test_tells_of_none_once_a_silent_inference_has_failed(self) -> None:
+        self.assertEqual(
+            last_inference,
+            SilentInference(self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=False),
+        )
+
+    def test_hands_over_a_silent_inference_that_failed_rather_than_the_one_before_it(self) -> None:
+        self.inference_seconds = INFERENCE_SECONDS
         self.warm_period.open()
         self._poll_for(1)
         self.failure = RuntimeError("the GPU failed")
         with self.assertLogs("beni_transcription.warm_period", level="ERROR"):
             self._poll_for(1)
 
-        self.assertIsNone(self.warm_period.end("a transcription request"))
+        failed_inference = self.warm_period.take_last_inference()
+
+        # Its duration is the time until it failed, and its period has ended.
+        self.assertEqual(
+            failed_inference,
+            SilentInference(self.wall_clock_starts[-1], INFERENCE_SECONDS, failed=True),
+        )
+        self.assertEqual(self._poll_for(5), 0)
+
+    def test_hands_over_a_later_silent_inference_that_succeeded_rather_than_a_failed_one(
+        self,
+    ) -> None:
+        self.failure = RuntimeError("the GPU failed")
+        self.warm_period.open()
+        with self.assertLogs("beni_transcription.warm_period", level="ERROR"):
+            self._poll_for(1)
+        self.failure = None
+        self.warm_period.open()
+        self._poll_for(1)
+
+        last_inference = self.warm_period.take_last_inference()
+
+        self.assertIsNotNone(last_inference)
+        assert last_inference is not None
+        self.assertFalse(last_inference.failed)
 
     def _read_wall_clock(self) -> float:
         return WALL_CLOCK_OFFSET + self.clock.now
 
     def _infer_silence(self, seconds: float) -> None:
         self.attempts += 1
-        if self.failure is not None:
-            raise self.failure
         self.wall_clock_starts.append(self._read_wall_clock())
         self.clock.now += self.inference_seconds
+        if self.failure is not None:
+            raise self.failure
         self.silences.append(seconds)
 
     def _poll_for(self, seconds: float) -> int:
