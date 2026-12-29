@@ -7,16 +7,6 @@ import shutil
 import sys
 import time
 
-from beni_transcription.engine import (
-    BYTES_PER_GIB,
-    MODEL_ID,
-    ModelNotDownloadedError,
-    WiredLimitTooHighError,
-    download_model,
-    load_engine,
-)
-from beni_transcription.server import HOST, serve
-
 # Off the 8765 that nebi's CLI daemon takes by default, which `nebi up`, `nebi say` and
 # `nebi eyes` start, and off the 8790 of mcp-twake-ai's gateway, through which Beni reads Twake.
 DEFAULT_PORT = 8775
@@ -24,17 +14,40 @@ DEFAULT_PORT = 8775
 logger = logging.getLogger(__name__)
 
 
+# The commands import the engine and the server themselves, and this module does not at its top,
+# because the engine imports MLX, and MLX starts its Metal device as mlx.core is imported. Reading
+# the command line, as --help does, then starts nothing, and a command can set what MLX reads from
+# the environment as its device starts before it imports them.
 def main() -> None:
     args = _parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     if args.command == "download":
-        download_model()
-        logger.info("model %s is in the local cache", MODEL_ID)
-        return
+        _download_model()
+    else:
+        _serve(args)
+
+
+def _download_model() -> None:
+    from beni_transcription.engine import MODEL_ID, download_model
+
+    download_model()
+    logger.info("model %s is in the local cache", MODEL_ID)
+
+
+def _serve(args: argparse.Namespace) -> None:
     if shutil.which("ffmpeg") is None:
         sys.exit("ffmpeg is required to decode audio; install it with: brew install ffmpeg")
+    from beni_transcription.engine import (
+        BYTES_PER_GIB,
+        MODEL_ID,
+        ModelNotDownloadedError,
+        WiredLimitTooHighError,
+        load_engine,
+    )
+    from beni_transcription.server import HOST, serve
+
     started = time.perf_counter()
     try:
         engine = load_engine(round(args.wired_limit_gib * BYTES_PER_GIB))

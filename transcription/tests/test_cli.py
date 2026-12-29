@@ -5,6 +5,7 @@ import contextlib
 import io
 import logging
 import shutil
+import subprocess
 import sys
 import unittest
 from collections.abc import Iterator
@@ -13,7 +14,7 @@ from unittest import mock
 import mlx.core as mx
 from fake_mac import MAC_DEVICE_INFO, REFUSAL_OF_20_GIB
 
-from beni_transcription import cli, engine
+from beni_transcription import cli, engine, server
 
 
 @contextlib.contextmanager
@@ -74,8 +75,8 @@ class ServeWiredLimitTest(unittest.TestCase):
             with (
                 self.subTest(arguments=arguments),
                 ffmpeg_found_and_logging_left_alone(),
-                mock.patch.object(cli, "load_engine") as load_engine,
-                mock.patch.object(cli, "serve"),
+                mock.patch.object(engine, "load_engine") as load_engine,
+                mock.patch.object(server, "serve"),
                 serve_command_line(*arguments),
             ):
                 cli.main()
@@ -89,7 +90,7 @@ class ServeWiredLimitTest(unittest.TestCase):
             ffmpeg_found_and_logging_left_alone(),
             mock.patch.object(mx, "device_info", return_value=MAC_DEVICE_INFO),
             mock.patch.object(engine, "from_pretrained") as from_pretrained,
-            mock.patch.object(cli, "serve") as serve,
+            mock.patch.object(server, "serve") as serve,
             serve_command_line("--wired-limit-gib", "20"),
             self.assertRaises(SystemExit) as refused,
         ):
@@ -100,6 +101,22 @@ class ServeWiredLimitTest(unittest.TestCase):
         )
         from_pretrained.assert_not_called()
         serve.assert_not_called()
+
+
+class ImportingTheCommandLineTest(unittest.TestCase):
+    def test_imports_no_mlx_which_starts_its_device_as_it_is_imported(self) -> None:
+        # In a process of its own: this one imported MLX long ago, as the tests in it need it.
+        code = (
+            "import sys\n"
+            "import beni_transcription.cli\n"
+            "print(sorted(name for name in sys.modules if name.split('.')[0] == 'mlx'))\n"
+        )
+
+        imported = subprocess.run(
+            [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+        )
+
+        self.assertEqual(imported.stdout.strip(), "[]")
 
 
 if __name__ == "__main__":
