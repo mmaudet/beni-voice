@@ -195,8 +195,35 @@ export interface Recording {
   discard(): Promise<void>;
 }
 
+/**
+ * How long a transcription request waited for the silent inference that the service was running as
+ * the request came, how long that silent inference lasted, and whether it failed. The service runs
+ * one between requests, about every half second, while a warm period is open (see the
+ * transcription service in the README).
+ */
+export interface SilentInferenceWait {
+  /** In milliseconds. 0 when the request came after the silent inference was over. */
+  readonly waitedMs: number;
+  /**
+   * In milliseconds. The last silent inference that the service ran before it took the request,
+   * from its start to its end, or to the failure when it failed.
+   */
+  readonly lastedMs: number;
+  /** True when that silent inference failed, which ended the service's warm period. */
+  readonly failed: boolean;
+}
+
 export type Transcription =
-  { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string };
+  | {
+      readonly ok: true;
+      readonly text: string;
+      /**
+       * Null for a service that tells of no silent inference, such as an older one, and when none
+       * ran before this request. For a test to read: no part of the conversation does.
+       */
+      readonly silentInference: SilentInferenceWait | null;
+    }
+  | { readonly ok: false; readonly error: string };
 
 /** opened is false when the service has no warm periods, as a replacement service may not. */
 export type WarmPeriod =

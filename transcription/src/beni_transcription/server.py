@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from beni_transcription.engine import MODEL_ID, AudioError, Engine, Transcript
 from beni_transcription.form import FormError, parse_multipart_form
-from beni_transcription.warm_period import WARM_PERIOD_SECONDS, WarmPeriod
+from beni_transcription.warm_period import WARM_PERIOD_SECONDS, SilentInference, WarmPeriod
 
 HOST = "127.0.0.1"
 HEALTH_PATH = "/health"
@@ -20,6 +20,28 @@ TRANSCRIPTIONS_PATH = "/v1/audio/transcriptions"
 WARM_PATH = "/warm"
 # How long the server waits for a request before it checks whether a silent inference is due.
 POLL_SECONDS = 0.1
+# What a transcription tells of the silent inference that it may have waited for. The service takes
+# one request at a time and runs its silent inferences between requests, so a request that comes
+# during one is taken only once it is over, and the service cannot see when the request came. The
+# client knows when it sent it. So a response tells of the last silent inference that ran before
+# the request, when it began and how long it lasted, and the client works out how much of it came
+# after the request was sent. That is the whole of it when the request waited for it, and none of it
+# when it was over before the request was sent, as it is for one that ran in a warm period that
+# ended at its time limit, so the figures need no case for that.
+#
+# A silent inference that failed is told of too, with desc="failed", whichever way its period ended:
+# it is the slow ones that matter, and a silent inference that is slow may well fail in the end. A
+# response tells of each silent inference once, and of none when none ran since the last one told.
+#
+# The start is a time of the wall clock, in milliseconds since the epoch, as the service and its
+# client run on one Mac and share that clock to the millisecond, where the monotonic clocks of two
+# processes have no common origin. The duration is measured on the monotonic clock. Server-Timing
+# is the header for what a server spent on a request, so any other client ignores it, and its
+# grammar leaves room for a parameter of our own, started-at. The body stays what OpenAI's API
+# answers.
+SERVER_TIMING_HEADER = "Server-Timing"
+SILENT_INFERENCE_METRIC = "silent-inference"
+FAILED_DESCRIPTION = "failed"
 # The upload limit of OpenAI's transcription API, far above any spoken question.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # The 25 languages of parakeet-tdt-0.6b-v3, from its model card. The model detects the spoken
@@ -40,6 +62,15 @@ class RequestError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+def format_silent_inference(inference: SilentInference) -> str:
+    """The Server-Timing metric of a silent inference, in milliseconds to a tenth."""
+    metric = (
+        f"{SILENT_INFERENCE_METRIC};dur={inference.seconds * 1000:.1f}"
+        f";started-at={inference.started_at * 1000:.1f}"
+    )
+    return f'{metric};desc="{FAILED_DESCRIPTION}"' if inference.failed else metric
 
 
 class TranscriptionHandler(BaseHTTPRequestHandler):
@@ -91,7 +122,15 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             transcript.decode_ms,
             transcript.inference_ms,
         )
-        self._send_json(HTTPStatus.OK, {"text": transcript.text})
+        # Only a response that carries a transcript takes it: a request that is refused leaves it
+        # for the next one.
+        silent_inference = self._warm_period.take_last_inference()
+        timing = (
+            {}
+            if silent_inference is None
+            else {SERVER_TIMING_HEADER: format_silent_inference(silent_inference)}
+        )
+        self._send_json(HTTPStatus.OK, {"text": transcript.text}, timing)
 
     def log_message(self, format: str, *args: object) -> None:
         logger.info("%s %s", self.address_string(), format % args)
@@ -141,11 +180,18 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
     def _send_json_error(self, status: HTTPStatus, message: str) -> None:
         self._send_json(status, {"error": {"message": message}})
 
-    def _send_json(self, status: HTTPStatus, payload: Mapping[str, object]) -> None:
+    def _send_json(
+        self,
+        status: HTTPStatus,
+        payload: Mapping[str, object],
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         # The server handles one connection at a time, so an idle kept-alive client would block
         # every other request.
         self.send_header("Connection", "close")

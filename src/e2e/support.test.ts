@@ -13,7 +13,9 @@ import {
   computeMedian,
   describeCommandOutput,
   describeCommandTurn,
+  describeLoad,
   describeLogsWithoutText,
+  describeSilentInferenceWait,
   fetchSayVoices,
   findLatePieces,
   hasInOrder,
@@ -865,6 +867,44 @@ describe('the turns that the observer of the requests for a warm period tells ap
     observer.beginTurn();
 
     await expect(observer.observe(() => Promise.reject(failure))()).rejects.toBe(failure);
+  });
+});
+
+describe('the load that a notice gives', () => {
+  it('gives the load average that it is given, to a tenth', () => {
+    expect(describeLoad(13.24)).toBe('load average 13.2');
+  });
+
+  it('says that the load is unknown when the system gives none', () => {
+    expect(describeLoad(null)).toBe('load average unknown');
+  });
+
+  it('gives the load as it is now when it is given none', () => {
+    expect(describeLoad()).toMatch(/^load average \d+\.\d$/u);
+  });
+});
+
+describe('the silent inference that a transcription met, as the notice words it', () => {
+  it('gives the wait and the duration of the silent inference that the request waited for', () => {
+    expect(describeSilentInferenceWait({ waitedMs: 41, lastedMs: 63, failed: false })).toBe(
+      'waited 41 ms for the last silent inference, which lasted 63 ms',
+    );
+  });
+
+  it('gives a wait of 0 ms for a request that came after the silent inference', () => {
+    expect(describeSilentInferenceWait({ waitedMs: 0, lastedMs: 63, failed: false })).toBe(
+      'waited 0 ms for the last silent inference, which lasted 63 ms',
+    );
+  });
+
+  it('says that the silent inference failed, and after how long, when it did', () => {
+    expect(describeSilentInferenceWait({ waitedMs: 3500, lastedMs: 5577, failed: true })).toBe(
+      'waited 3500 ms for the last silent inference, which failed after 5577 ms',
+    );
+  });
+
+  it('says that the service told of none when it told of none', () => {
+    expect(describeSilentInferenceWait(null)).toBe('the service told of no silent inference');
   });
 });
 

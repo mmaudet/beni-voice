@@ -1,5 +1,7 @@
 import { describeError } from './errors.ts';
 
+const DECIMAL_NUMBER = /^\d+(?:\.\d+)?$/;
+
 /** A service's answer, whatever its HTTP status, or why there was none. */
 export type ServiceAnswer =
   | {
@@ -58,4 +60,74 @@ export async function readJson(response: Response): Promise<unknown> {
   } catch {
     return null;
   }
+}
+
+/** A metric of a Server-Timing header: its name, and its parameters by name, without quotes. */
+export interface ServerTimingMetric {
+  readonly name: string;
+  readonly parameters: ReadonlyMap<string, string>;
+}
+
+/**
+ * The metrics of the response's Server-Timing header, in the order given, or none when it has no
+ * such header. A parameter that a metric gives twice has the value of its first.
+ */
+export function readServerTiming(headers: Headers): readonly ServerTimingMetric[] {
+  const header = headers.get('server-timing');
+  if (header === null) {
+    return [];
+  }
+  return splitOutsideQuotes(header, ',').flatMap((metric) => {
+    const [name = '', ...parameters] = splitOutsideQuotes(metric, ';').map((part) => part.trim());
+    return name === '' ? [] : [{ name, parameters: readParameters(parameters) }];
+  });
+}
+
+/** A number as Server-Timing writes a duration, whole or with decimals, or null if it is not one. */
+export function readDecimal(text: string | undefined): number | null {
+  return text !== undefined && DECIMAL_NUMBER.test(text) ? Number(text) : null;
+}
+
+function readParameters(parameters: readonly string[]): ReadonlyMap<string, string> {
+  const read = new Map<string, string>();
+  for (const parameter of parameters) {
+    const equals = parameter.indexOf('=');
+    const name = parameter.slice(0, equals).trim();
+    if (equals !== -1 && !read.has(name)) {
+      read.set(name, unquote(parameter.slice(equals + 1).trim()));
+    }
+  }
+  return read;
+}
+
+/** The text of a quoted string, with its escapes read, or a token as it is. */
+function unquote(value: string): string {
+  return value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+    ? value.slice(1, -1).replaceAll(/\\(.)/gu, '$1')
+    : value;
+}
+
+/** Splits where the separator is outside a quoted string, in which a backslash escapes a character. */
+function splitOutsideQuotes(text: string, separator: string): string[] {
+  const parts: string[] = [];
+  let part = '';
+  let quoted = false;
+  let escaped = false;
+  for (const character of text) {
+    if (character === separator && !quoted) {
+      parts.push(part);
+      part = '';
+      continue;
+    }
+    part += character;
+    if (escaped) {
+      escaped = false;
+    } else if (quoted && character === '\\') {
+      escaped = true;
+    } else if (character === '"') {
+      quoted = !quoted;
+    }
+  }
+  parts.push(part);
+  return parts;
 }

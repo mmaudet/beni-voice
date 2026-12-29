@@ -38,6 +38,7 @@ import type {
   Logger,
   Phase,
   Recorder,
+  SilentInferenceWait,
   Speaker,
   Stage,
   TurnEvent,
@@ -599,7 +600,7 @@ export function makeTextConversation(parts: TextConversationParts): TextConversa
       voiceDetector: ALWAYS_SPEAKING,
       transcriber: {
         keepWarm: () => Promise.resolve({ ok: true, opened: false }),
-        transcribe: () => Promise.resolve({ ok: true, text: parts.text }),
+        transcribe: () => Promise.resolve({ ok: true, text: parts.text, silentInference: null }),
       },
       brain: parts.brain,
       voices: parts.voices,
@@ -874,9 +875,35 @@ export function hasInOrder(text: string, first: string, second: string): boolean
   return at !== -1 && text.includes(second, at + first.length);
 }
 
-/** The machine's load, which explains a timing that a test finds off. */
-export function describeLoad(): string {
-  return `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`;
+/** The machine's load average over the last minute, or null when the system does not give it. */
+export function readLoadAverage(): number | null {
+  return loadavg()[0] ?? null;
+}
+
+/**
+ * The machine's load, which explains a timing that a test finds off: the one that is given, as a
+ * test that keeps it for later reads it first, or else the load as it is now.
+ */
+export function describeLoad(loadAverage: number | null = readLoadAverage()): string {
+  return `load average ${loadAverage?.toFixed(1) ?? 'unknown'}`;
+}
+
+/**
+ * What a transcription met of the service's silent inferences, as a notice words it: "waited 41 ms
+ * for the last silent inference, which lasted 63 ms", where a request that came after that silent
+ * inference waited 0 ms, "... which failed after 63 ms" when it failed, or "the service told of no
+ * silent inference", as it does when none ran before the request, and as an older service always
+ * does.
+ */
+export function describeSilentInferenceWait(wait: SilentInferenceWait | null): string {
+  if (wait === null) {
+    return 'the service told of no silent inference';
+  }
+  const outcome = wait.failed ? 'failed after' : 'lasted';
+  return (
+    `waited ${String(wait.waitedMs)} ms for the last silent inference, ` +
+    `which ${outcome} ${String(wait.lastedMs)} ms`
+  );
 }
 
 /**

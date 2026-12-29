@@ -1,6 +1,5 @@
 import { rmSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
-import { loadavg } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
@@ -12,16 +11,19 @@ import { makeConversationSettings } from '../config.ts';
 import { Conversation } from '../conversation/conversation.ts';
 import { computeDurationMs } from '../conversation/durations.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { Transcriber, TurnEvent } from '../conversation/ports.ts';
+import type { SilentInferenceWait, Transcriber, TurnEvent } from '../conversation/ports.ts';
 import {
   ALWAYS_SPEAKING,
   computeMedian,
+  describeLoad,
+  describeSilentInferenceWait,
   ECHO_BRAIN,
   fetchTestConfig,
   type KeepWarmTurn,
   makeKeepWarmObserver,
   makeReplayRecorder,
   makeTestTempDir,
+  readLoadAverage,
   SILENT_SPEAKER,
 } from './support.ts';
 
@@ -36,6 +38,15 @@ import {
 // messages say, turn by turn, whether the warm period opened and, if not, why: a failure then
 // tells a service that was not kept warm from a slow machine. A request that failed does not fail
 // the test by itself, only the median does.
+//
+// The notice also gives, turn by turn, what the question's transcription met of the silent
+// inferences that the service runs while a warm period is open: how long the request waited for
+// the one that was running as it came, how long that lasted, and the machine's load as the turn
+// ended. The service takes one request at a time, so such a request waits for the inference to end.
+// These figures are there to tell why a turn was slow, and decide nothing: the test still fails
+// only on the median of the slowdowns. Each turn's line is also written to stderr as soon as the
+// turn is measured, so that a run that exceeds the test's time limit, and so gives no notice, still
+// shows the turns that it measured.
 
 const IDLE_MS = 15_000;
 /**
@@ -67,10 +78,16 @@ const QUESTIONS: readonly { text: string; speakingMs: number; keyWords: readonly
 ];
 const SPEAKING_MS = QUESTIONS.reduce((total, question) => total + question.speakingMs, 0);
 
-/** A request to the transcription service, as the conversation sent it. */
+/** A request to the transcription service, as the conversation sent it, and what it came to. */
 interface TranscriptionRequest {
   readonly wav: Uint8Array;
   readonly language: SessionLanguage;
+  /**
+   * How long the request waited for a silent inference, as the service told of it once it has
+   * answered: null until then, and for a service that told of none. The conversation never reads
+   * it.
+   */
+  silentInferenceWait: SilentInferenceWait | null;
 }
 
 /** How long a transcription took, or why it failed. */
@@ -81,6 +98,10 @@ type TimedTranscription =
 interface TurnTimes {
   readonly afterPauseMs: number | null;
   readonly again: TimedTranscription;
+  /** How long the question's transcription waited for a silent inference of the service. */
+  readonly silentInferenceWait: SilentInferenceWait | null;
+  /** The machine's load average over the last minute, as the turn ended. */
+  readonly loadAverage: number | null;
 }
 
 /**
@@ -126,9 +147,14 @@ describe('questions asked after a pause', () => {
         const keepWarmObserver = makeKeepWarmObserver();
         const observedTranscriber: Transcriber = {
           keepWarm: keepWarmObserver.observe(() => transcriber.keepWarm()),
-          transcribe: (wav, language) => {
-            sent.push({ wav, language });
-            return transcriber.transcribe(wav, language);
+          transcribe: async (wav, language) => {
+            const request: TranscriptionRequest = { wav, language, silentInferenceWait: null };
+            sent.push(request);
+            const transcription = await transcriber.transcribe(wav, language);
+            if (transcription.ok) {
+              request.silentInferenceWait = transcription.silentInference;
+            }
+            return transcription;
           },
         };
         const shown: TurnEvent[] = [];
@@ -158,7 +184,7 @@ describe('questions asked after a pause', () => {
         // for a warm period may come after its turn's transcription (see makeKeepWarmObserver).
         let turnDescriptions: string[];
         try {
-          for (const question of QUESTIONS) {
+          for (const [index, question] of QUESTIONS.entries()) {
             const shownBefore = shown.length;
             const sentBefore = sent.length;
             await sleep(IDLE_MS);
@@ -170,13 +196,20 @@ describe('questions asked after a pause', () => {
             await sleep(question.speakingMs);
             // The turn has ended once this resolves, its transcription included.
             await conversation.pushToTalk();
+            const loadAverage = readLoadAverage();
+            const request = sent.slice(sentBefore).at(-1) ?? null;
             turn.times = {
               afterPauseMs: findTranscriptionMs(shown.slice(shownBefore)),
-              again: await fetchTimedTranscription(
-                transcriber,
-                sent.slice(sentBefore).at(-1) ?? null,
-              ),
+              again: await fetchTimedTranscription(transcriber, request),
+              silentInferenceWait: request?.silentInferenceWait ?? null,
+              loadAverage,
             };
+            // Written as soon as it is measured, as the other end-to-end tests write what they find
+            // (see own-source.ts), so that a run that exceeds the test's time limit, which gives no
+            // notice, still shows the turns that it measured. The answer to the turn's request for
+            // a warm period may not have come yet: its words then say so, and the notice, which
+            // reads it once the turns are over, may tell more.
+            process.stderr.write(`${describeTurn(index, turn)}\n`);
           }
         } finally {
           // Other work on the Mac slows the GPU down, so the load tells a slow turn apart from a
@@ -186,8 +219,7 @@ describe('questions asked after a pause', () => {
           turnDescriptions = turns.map((turn, index) => describeTurn(index, turn));
           await annotate(
             `transcription after each pause, then of the same audio again at once: ` +
-              `${turnDescriptions.join('; ') || 'no turn'}; ` +
-              `load average ${loadavg()[0]?.toFixed(1) ?? 'unknown'}`,
+              `${turnDescriptions.join('; ') || 'no turn'}; ${describeLoad()}`,
           );
         }
         expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
@@ -276,9 +308,11 @@ function computeSlowdownMs(turn: TurnTimes): number | null {
 
 /**
  * A turn as the notice and the failures tell it: its number, its time after the pause, then that
- * of the same audio again, and whether its warm period opened, as
- * "turn 2: 120 ms then 95 ms (warm period opened)". A turn that was not done, as it threw, has no
- * times: "turn 3: not measured (warm period unknown: no answer yet)".
+ * of the same audio again, and in brackets whether its warm period opened, what its transcription
+ * met of the service's silent inferences, and the load as it ended, as
+ * "turn 2: 120 ms then 95 ms (warm period opened; waited 41 ms for the last silent inference,
+ * which lasted 63 ms; load average 13.2)". A turn that was not done, as it threw, has no times:
+ * "turn 3: not measured (warm period unknown: no answer yet)".
  */
 function describeTurn(index: number, turn: Turn): string {
   const name = `turn ${String(index + 1)}`;
@@ -286,8 +320,12 @@ function describeTurn(index: number, turn: Turn): string {
   if (turn.times === null) {
     return `${name}: not measured (${warmPeriod})`;
   }
-  const { afterPauseMs, again } = turn.times;
+  const { afterPauseMs, again, silentInferenceWait, loadAverage } = turn.times;
   const afterPause = afterPauseMs === null ? 'no time' : `${String(afterPauseMs)} ms`;
   const againTime = again.ok ? `${String(again.ms)} ms` : `failed (${again.error})`;
-  return `${name}: ${afterPause} then ${againTime} (${warmPeriod})`;
+  const waitDescription = describeSilentInferenceWait(silentInferenceWait);
+  return (
+    `${name}: ${afterPause} then ${againTime} ` +
+    `(${warmPeriod}; ${waitDescription}; ${describeLoad(loadAverage)})`
+  );
 }

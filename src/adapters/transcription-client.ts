@@ -1,7 +1,20 @@
+import { computeDurationMs } from '../conversation/durations.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
-import type { Transcriber, Transcription, WarmPeriod } from '../conversation/ports.ts';
+import type {
+  SilentInferenceWait,
+  Transcriber,
+  Transcription,
+  WarmPeriod,
+} from '../conversation/ports.ts';
 import { describeError } from '../errors.ts';
-import { fetchServiceAnswer, isSuccess, makeServiceUrl, type ServiceAnswer } from '../http.ts';
+import {
+  fetchServiceAnswer,
+  isSuccess,
+  makeServiceUrl,
+  readDecimal,
+  readServerTiming,
+  type ServiceAnswer,
+} from '../http.ts';
 
 const HEALTH_TIMEOUT_MS = 2_000;
 // The service opens its warm period and answers at once.
@@ -11,12 +24,23 @@ const KEEP_WARM_TIMEOUT_MS = 2_000;
 const TRANSCRIPTION_TIMEOUT_MS = 30_000;
 // What a service without the warm route answers, such as another OpenAI-compatible one.
 const NO_WARM_ROUTE_STATUSES: ReadonlySet<number> = new Set([404, 405]);
+// The metric of the Server-Timing header in which the service tells of the last silent inference
+// that it ran: `dur`, how many milliseconds it lasted, `started-at`, when it began, in milliseconds
+// since the epoch, and `desc="failed"` when it failed (see the transcription service in the
+// README).
+const SILENT_INFERENCE_METRIC = 'silent-inference';
+const FAILED_DESCRIPTION = 'failed';
 
 export interface TranscriptionClientOptions {
   /** Base URL of a service with an OpenAI-compatible transcription endpoint. */
   readonly url: string;
   /** Aborting it cancels any request. */
   readonly signal: AbortSignal;
+  /**
+   * The time it is, in milliseconds since the epoch, as a transcription request is sent: the
+   * wall clock's, which the service reads too. The tests fix it.
+   */
+  readonly now?: () => number;
 }
 
 export type ServiceHealth = { readonly ok: true } | { readonly ok: false; readonly error: string };
@@ -24,6 +48,7 @@ export type ServiceHealth = { readonly ok: true } | { readonly ok: false; readon
 export function makeTranscriptionClient(options: TranscriptionClientOptions): Transcriber {
   const transcriptionsEndpoint = makeServiceUrl(options.url, 'v1/audio/transcriptions');
   const warmEndpoint = makeServiceUrl(options.url, 'warm');
+  const now = options.now ?? (() => Date.now());
 
   /** Posts to the service and reads its JSON answer, unless the session ends or time runs out. */
   const fetchAnswer = (
@@ -59,6 +84,7 @@ export function makeTranscriptionClient(options: TranscriptionClientOptions): Tr
       const form = new FormData();
       form.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'question.wav');
       form.append('language', language);
+      const sentAtMs = now();
       const answer = await fetchAnswer(transcriptionsEndpoint, form, TRANSCRIPTION_TIMEOUT_MS);
       if (!answer.ok) {
         return answer;
@@ -69,7 +95,11 @@ export function makeTranscriptionClient(options: TranscriptionClientOptions): Tr
       if (!hasText(answer.body)) {
         return { ok: false, error: 'the transcription service sent a response without text' };
       }
-      return { ok: true, text: answer.body.text };
+      return {
+        ok: true,
+        text: answer.body.text,
+        silentInference: findSilentInferenceWait(answer.headers, sentAtMs),
+      };
     },
   };
 }
@@ -107,4 +137,36 @@ function findErrorMessage(body: unknown): string | null {
     return null;
   }
   return typeof error.message === 'string' ? error.message : null;
+}
+
+/**
+ * Works out how long the request waited for the silent inference that the service tells of, and
+ * whether it failed, or null when the service tells of none, as an older service or another one
+ * does not.
+ *
+ * The service takes one request at a time, so a request that comes during a silent inference
+ * waits for it to end, and the service cannot see when the request came: only the client knows
+ * when it sent it. The two read one wall clock, to the millisecond, as they run on one Mac (the
+ * service listens on its loopback interface only), where the monotonic clocks of two processes
+ * have no common origin. The wait is the part of the silent inference that came after the request
+ * was sent: none when it was over by then, all of it when it began after, as the service was busy
+ * with another request, and what is left of it otherwise. It counts the milliseconds that the
+ * client takes to put the request on the wire, and it is that of the last silent inference only.
+ */
+function findSilentInferenceWait(headers: Headers, sentAtMs: number): SilentInferenceWait | null {
+  const metric = readServerTiming(headers).find(({ name }) => name === SILENT_INFERENCE_METRIC);
+  if (metric === undefined) {
+    return null;
+  }
+  const lastedMs = readDecimal(metric.parameters.get('dur'));
+  const startedAtMs = readDecimal(metric.parameters.get('started-at'));
+  if (lastedMs === null || startedAtMs === null) {
+    return null;
+  }
+  const waitedMs = computeDurationMs(sentAtMs, startedAtMs + lastedMs);
+  return {
+    waitedMs: Math.min(Math.round(lastedMs), Math.max(0, waitedMs)),
+    lastedMs: Math.round(lastedMs),
+    failed: metric.parameters.get('desc') === FAILED_DESCRIPTION,
+  };
 }
