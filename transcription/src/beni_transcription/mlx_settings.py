@@ -9,6 +9,14 @@ import os
 
 BYTES_PER_GIB = 1024**3
 
+# What `serve` asks of MLX when the command line says nothing (#226). The size fits the model,
+# mlx-community/parakeet-tdt-0.6b-v3: it is what MLX holds once that model is warm, rounded up to
+# the next hundredth of a GiB. The startup log compares that figure with the limit, so it shows when
+# the size no longer fits. The refresh goes with the limit and is 0 without one, as it would do
+# nothing. The comparison that chose both is on #232.
+DEFAULT_WIRED_LIMIT_GIB = 1.20
+DEFAULT_RESIDENCY_REFRESH_MS = 1000
+
 # The variable that MLX reads, as its Metal device starts, for how often its refresh thread asks the
 # Mac again to keep resident what MLX wired. MLX reads it with atoi into an int (get_env in
 # mlx/config.cpp at v0.32.5), so its largest value is that of a 32-bit int: on macOS 27.3, on
