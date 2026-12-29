@@ -151,8 +151,6 @@ class LoadEngineTest(unittest.TestCase):
         with faked_loading(), self.assertRaises(WiredLimitTooHighError) as refused:
             load_engine(20 * BYTES_PER_GIB)
 
-        self.assertEqual(refused.exception.asked_bytes, 20 * BYTES_PER_GIB)
-        self.assertEqual(refused.exception.allowed_bytes, MACS_LIMIT_BYTES)
         self.assertEqual(
             str(refused.exception),
             "20.00 GiB (21474836480 bytes) is more than the 17.76 GiB (19069665280 bytes) "

@@ -61,8 +61,6 @@ class WiredLimitTooHighError(Exception):
             f"{_describe_bytes(asked_bytes)} is more than the {_describe_bytes(allowed_bytes)} "
             "that this Mac lets MLX wire"
         )
-        self.asked_bytes = asked_bytes
-        self.allowed_bytes = allowed_bytes
 
 
 @dataclass(frozen=True)
