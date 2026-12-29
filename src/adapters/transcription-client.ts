@@ -166,7 +166,7 @@ function findSilentInferenceWait(
   sentAtMs: number,
 ): SilentInferenceWait | null {
   const parameters = findParameters(metrics, SILENT_INFERENCE_METRIC);
-  if (parameters === undefined) {
+  if (parameters === null) {
     return null;
   }
   const lastedMs = readDecimal(parameters.get('dur'));
@@ -189,9 +189,9 @@ function findSilentInferenceWait(
  * not count memory sends none.
  */
 function findMemoryBroughtBack(
-  parameters: ReadonlyMap<string, string> | undefined,
+  parameters: ReadonlyMap<string, string> | null,
 ): MemoryBroughtBack | null {
-  if (parameters === undefined) {
+  if (parameters === null) {
     return null;
   }
   const memory: MemoryBroughtBack = {
@@ -203,10 +203,10 @@ function findMemoryBroughtBack(
   return Object.values(memory).some((figure) => figure !== null) ? memory : null;
 }
 
-/** The parameters of the first metric of that name, or undefined when the service sent none. */
+/** The parameters of the first metric of that name, or null when the service sent none. */
 function findParameters(
   metrics: readonly ServerTimingMetric[],
   name: string,
-): ReadonlyMap<string, string> | undefined {
-  return metrics.find((metric) => metric.name === name)?.parameters;
+): ReadonlyMap<string, string> | null {
+  return metrics.find((metric) => metric.name === name)?.parameters ?? null;
 }
