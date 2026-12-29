@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import mlx.core as mx
+from fake_mac import MAC_DEVICE_INFO, MACS_LIMIT_BYTES, REFUSAL_OF_20_GIB
 
 from beni_transcription import engine
 from beni_transcription.engine import (
@@ -21,13 +22,6 @@ from beni_transcription.engine import (
 )
 
 MODEL_DIR = Path("/models/parakeet")
-# What the Mac of the tests, an M4 Pro of 24 GiB, tells mx.device_info() that it lets MLX wire. Its
-# memory is more, so that a limit read from the wrong key would let more through.
-MACS_LIMIT_BYTES = 19_069_665_280
-MAC_DEVICE_INFO = {
-    "max_recommended_working_set_size": MACS_LIMIT_BYTES,
-    "memory_size": 25_769_803_776,
-}
 WIRED_LIMIT_BYTES = 4 * BYTES_PER_GIB
 # Made up for the test, not a measurement: what the fake of mx.get_active_memory reports once the
 # model is warm, which the log words as 1.30 GiB.
@@ -151,11 +145,7 @@ class LoadEngineTest(unittest.TestCase):
         with faked_loading(), self.assertRaises(WiredLimitTooHighError) as refused:
             load_engine(20 * BYTES_PER_GIB)
 
-        self.assertEqual(
-            str(refused.exception),
-            "20.00 GiB (21474836480 bytes) is more than the 17.76 GiB (19069665280 bytes) "
-            "that this Mac lets MLX wire",
-        )
+        self.assertEqual(str(refused.exception), REFUSAL_OF_20_GIB)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from unittest import mock
 
 import mlx.core as mx
+from fake_mac import MAC_DEVICE_INFO, REFUSAL_OF_20_GIB
 
 from beni_transcription import cli, engine
 
@@ -80,10 +81,9 @@ class ServeWiredLimitTest(unittest.TestCase):
     def test_exits_with_the_macs_limit_before_it_loads_the_model_when_the_mac_refuses(self) -> None:
         # The engine is the real one, up to the refusal: only what the Mac says, the model's
         # loader and the server are faked.
-        mac = {"max_recommended_working_set_size": 19_069_665_280, "memory_size": 25_769_803_776}
         with (
             ffmpeg_found_and_logging_left_alone(),
-            mock.patch.object(mx, "device_info", return_value=mac),
+            mock.patch.object(mx, "device_info", return_value=MAC_DEVICE_INFO),
             mock.patch.object(engine, "from_pretrained") as from_pretrained,
             mock.patch.object(cli, "serve") as serve,
             mock.patch.object(
@@ -94,9 +94,7 @@ class ServeWiredLimitTest(unittest.TestCase):
             cli.main()
 
         self.assertEqual(
-            refused.exception.code,
-            "--wired-limit-gib 20 is refused: 20.00 GiB (21474836480 bytes) is more than the "
-            "17.76 GiB (19069665280 bytes) that this Mac lets MLX wire.",
+            refused.exception.code, f"--wired-limit-gib 20 is refused: {REFUSAL_OF_20_GIB}."
         )
         from_pretrained.assert_not_called()
         serve.assert_not_called()
