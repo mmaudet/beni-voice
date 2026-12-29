@@ -952,7 +952,7 @@ The memory figures above show the Mac decompressing and swapping in pages while 
   - MLX wires a buffer when it allocates one, not when it hands one back from its cache: it adds the new buffer to a residency set if the wired total stays within the limit, and leaves it out otherwise. Raising the limit later wires the buffers that now fit.
   - A buffer that goes back to the cache stays wired until the cache lets it go, when the cache is over its limit or when the service empties it.
   - Arrays that MLX makes around memory that its caller owns are not wired. Whether the model's weights are among them was not checked, and the memory that MLX holds, in the log, counts them either way.
-  - MLX's own comment says that macOS can drop residency after the GPU has been idle despite a standing request, and MLX has a thread that asks again every `MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS` milliseconds, off by default. The service sets no such variable, so a limit alone may not keep the model resident through an idle spell. That was not tested.
+  - MLX has a refresh thread, which `resident.cpp` at tag v0.32.5 shows to start only when `MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS` is above 0 as the Metal device starts, so it is off by default. Every that many milliseconds, it asks again for residency, but only for the sets that hold wired buffers (`if (s.size != 0)`), so it does nothing without a wired limit. The comment above that call says that "macOS can drop residency after GPU idle despite a standing request", where the installed header `resident.h` speaks of a set that "loses residency under GPU memory pressure". The service sets no such variable, so a limit alone may not keep the model resident through an idle spell. That was not tested.
 
 ### Checks
 
