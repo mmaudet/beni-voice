@@ -3,21 +3,19 @@
 import argparse
 import logging
 import math
-import os
 import shutil
 import sys
 import time
 
+from beni_transcription.mlx_settings import (
+    MAX_RESIDENCY_REFRESH_MS,
+    set_residency_refresh,
+    wired_limit_bytes,
+)
+
 # Off the 8765 that nebi's CLI daemon takes by default, which `nebi up`, `nebi say` and
 # `nebi eyes` start, and off the 8790 of mcp-twake-ai's gateway, through which Beni reads Twake.
 DEFAULT_PORT = 8775
-
-# The variable that MLX reads, as its Metal device starts, for how often its refresh thread asks the
-# Mac again to keep resident what MLX wired. MLX reads it with atoi into a C int, so its largest
-# value is that of a 32-bit int: on macOS, atoi turns a larger one into another number, 2147483648
-# into -2147483648 and 4294967297 into 1.
-RESIDENCY_REFRESH_VARIABLE = "MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS"
-MAX_RESIDENCY_REFRESH_MS = 2**31 - 1
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +46,8 @@ def _serve(args: argparse.Namespace) -> None:
     if shutil.which("ffmpeg") is None:
         sys.exit("ffmpeg is required to decode audio; install it with: brew install ffmpeg")
     # Before the imports below, which import MLX: it reads the interval as its device starts.
-    _set_residency_refresh(args.residency_refresh_ms)
+    set_residency_refresh(args.residency_refresh_ms)
     from beni_transcription.engine import (
-        BYTES_PER_GIB,
         MODEL_ID,
         ModelNotDownloadedError,
         WiredLimitTooHighError,
@@ -61,7 +58,7 @@ def _serve(args: argparse.Namespace) -> None:
     started = time.perf_counter()
     try:
         engine = load_engine(
-            round(args.wired_limit_gib * BYTES_PER_GIB),
+            wired_limit_bytes(args.wired_limit_gib),
             residency_refresh_ms=args.residency_refresh_ms,
         )
     except ModelNotDownloadedError:
@@ -76,16 +73,6 @@ def _serve(args: argparse.Namespace) -> None:
         serve(engine, args.port)
     except OSError as error:
         sys.exit(f"Cannot listen on {HOST}:{args.port}: {error.strerror}")
-
-
-def _set_residency_refresh(milliseconds: int) -> None:
-    """Sets how often MLX's refresh thread asks again for residency, when a refresh is asked for.
-
-    0 sets nothing and leaves the environment as it is. MLX reads the interval once, as its Metal
-    device starts, which is as mlx.core is imported, so this must run before anything imports it.
-    """
-    if milliseconds > 0:
-        os.environ[RESIDENCY_REFRESH_VARIABLE] = str(milliseconds)
 
 
 def _parse_gibibytes(text: str) -> float:

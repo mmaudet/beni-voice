@@ -15,12 +15,8 @@ import mlx.core as mx
 from fake_mac import MAC_DEVICE_INFO, MACS_LIMIT_BYTES, REFUSAL_OF_20_GIB
 
 from beni_transcription import engine
-from beni_transcription.engine import (
-    BYTES_PER_GIB,
-    CACHE_LIMIT_BYTES,
-    WiredLimitTooHighError,
-    load_engine,
-)
+from beni_transcription.engine import CACHE_LIMIT_BYTES, WiredLimitTooHighError, load_engine
+from beni_transcription.mlx_settings import BYTES_PER_GIB
 
 MODEL_DIR = Path("/models/parakeet")
 WIRED_LIMIT_BYTES = 4 * BYTES_PER_GIB

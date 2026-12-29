@@ -17,6 +17,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError
 from parakeet_mlx import AlignedResult, BaseParakeet, from_pretrained
 from parakeet_mlx.audio import get_logmel
 
+from beni_transcription.mlx_settings import BYTES_PER_GIB
 from beni_transcription.primer import Primer, render_primers
 
 MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
@@ -28,7 +29,6 @@ MODEL_FILES = ("config.json", "model.safetensors")
 MAX_AUDIO_SECONDS = 120
 # A clip this short cannot hold a word, and the model fails on clips of a few samples.
 MIN_SPEECH_SECONDS = 0.1
-BYTES_PER_GIB = 1024**3
 
 # MLX keeps the buffers that it frees, to hand them out again, up to a cache limit that is by
 # default as high as its memory limit: 22.8 GiB on a Mac of 24 GiB. Measured on 2026-12-18 in a
