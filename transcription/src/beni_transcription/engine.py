@@ -1,6 +1,7 @@
 """Speech-to-text with parakeet-mlx, run locally on Apple silicon."""
 
 import io
+import logging
 import subprocess
 import time
 import wave
@@ -40,6 +41,8 @@ BYTES_PER_GIB = 1024**3
 # question of 18 s, 1.82 GiB, where 1 GiB cannot hold both. MLX reclaims what goes over the limit
 # as it allocates: after questions of growing length up to one of 27 s, the cache held 2 GiB.
 CACHE_LIMIT_BYTES = 2 * BYTES_PER_GIB
+
+logger = logging.getLogger(__name__)
 
 
 class ModelNotDownloadedError(Exception):
@@ -140,6 +143,11 @@ def load_engine(wired_limit_bytes: int = 0) -> Engine:
         if wired_limit_bytes > allowed_bytes:
             raise WiredLimitTooHighError(wired_limit_bytes, allowed_bytes)
         mx.set_wired_limit(wired_limit_bytes)
+        logger.info(
+            "MLX wired limit set to %s, of the %s that this Mac allows",
+            _describe_bytes(wired_limit_bytes),
+            _describe_bytes(allowed_bytes),
+        )
     mx.set_cache_limit(CACHE_LIMIT_BYTES)
     # Given a directory, from_pretrained reads local files; given a model id, it would query the
     # Hugging Face Hub on every start.
@@ -147,6 +155,14 @@ def load_engine(wired_limit_bytes: int = 0) -> Engine:
     engine = Engine(model, render_primers(model.preprocessor_config.sample_rate))
     engine.warm_up()
     mx.clear_cache()
+    # What a wired limit has to hold for the model to stay resident, which the log tells.
+    logger.info(
+        "MLX holds %s of active memory once the model is warm, with %s",
+        _describe_bytes(mx.get_active_memory()),
+        f"a wired limit of {_describe_bytes(wired_limit_bytes)}"
+        if wired_limit_bytes > 0
+        else "no wired limit",
+    )
     return engine
 
 

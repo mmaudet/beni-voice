@@ -29,6 +29,8 @@ MAC_DEVICE_INFO = {
     "memory_size": 25_769_803_776,
 }
 WIRED_LIMIT_BYTES = 4 * BYTES_PER_GIB
+# What MLX says that it holds once the model is warm: 1.30 GiB.
+ACTIVE_MEMORY_BYTES = 1_400_000_000
 
 
 @contextlib.contextmanager
@@ -36,7 +38,8 @@ def faked_loading() -> Iterator[mock.Mock]:
     """Fakes what loading calls: MLX, the model's directory and loader, the primers, the warm-up.
 
     Nothing loads and nothing runs on the GPU, as `say` would render the primers. The manager that
-    it yields records, in their order, the calls of the five fakes that set a limit, load or warm.
+    it yields records, in their order, the calls of the six fakes that set a limit, load, warm or
+    read what MLX holds.
     """
     model = SimpleNamespace(preprocessor_config=SimpleNamespace(sample_rate=16_000))
     manager = mock.Mock()
@@ -45,6 +48,9 @@ def faked_loading() -> Iterator[mock.Mock]:
         mock.patch.object(mx, "set_wired_limit") as set_wired_limit,
         mock.patch.object(mx, "set_cache_limit") as set_cache_limit,
         mock.patch.object(mx, "clear_cache") as clear_cache,
+        mock.patch.object(
+            mx, "get_active_memory", return_value=ACTIVE_MEMORY_BYTES
+        ) as get_active_memory,
         mock.patch.object(engine, "_cached_model_dir", return_value=MODEL_DIR),
         mock.patch.object(engine, "from_pretrained", return_value=model) as from_pretrained,
         mock.patch.object(engine, "render_primers", return_value={}),
@@ -55,6 +61,7 @@ def faked_loading() -> Iterator[mock.Mock]:
         manager.attach_mock(from_pretrained, "from_pretrained")
         manager.attach_mock(warm_up, "warm_up")
         manager.attach_mock(clear_cache, "clear_cache")
+        manager.attach_mock(get_active_memory, "get_active_memory")
         yield manager
 
 
@@ -72,6 +79,7 @@ class LoadEngineTest(unittest.TestCase):
                 mock.call.from_pretrained(mock.ANY),
                 mock.call.warm_up(),
                 mock.call.clear_cache(),
+                mock.call.get_active_memory(),
             ],
         )
 
@@ -94,6 +102,7 @@ class LoadEngineTest(unittest.TestCase):
                 mock.call.from_pretrained(mock.ANY),
                 mock.call.warm_up(),
                 mock.call.clear_cache(),
+                mock.call.get_active_memory(),
             ],
         )
 
@@ -102,6 +111,32 @@ class LoadEngineTest(unittest.TestCase):
             load_engine(MACS_LIMIT_BYTES)
 
         self.assertIn(mock.call.set_wired_limit(MACS_LIMIT_BYTES), manager.mock_calls)
+
+    def test_logs_the_wired_limit_that_it_set_and_the_memory_that_mlx_holds_once_warm(self) -> None:
+        with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:
+            load_engine(WIRED_LIMIT_BYTES)
+
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
+                "of the 17.76 GiB (19069665280 bytes) that this Mac allows",
+                "MLX holds 1.30 GiB (1400000000 bytes) of active memory once the model is warm, "
+                "with a wired limit of 4.00 GiB (4294967296 bytes)",
+            ],
+        )
+
+    def test_logs_the_memory_that_mlx_holds_once_warm_and_that_it_set_no_wired_limit(self) -> None:
+        with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:
+            load_engine()
+
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "MLX holds 1.30 GiB (1400000000 bytes) of active memory once the model is warm, "
+                "with no wired limit"
+            ],
+        )
 
     def test_refuses_a_wired_limit_a_byte_above_the_macs_before_it_sets_or_loads_anything(
         self,
