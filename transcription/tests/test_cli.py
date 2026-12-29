@@ -21,8 +21,12 @@ def parse_serve_arguments(*arguments: str) -> argparse.Namespace:
 
 
 @contextlib.contextmanager
-def faked_serve() -> Iterator[None]:
-    """Runs serve without ffmpeg, without logging set up for the test run, and on its own."""
+def ffmpeg_found_and_logging_left_alone() -> Iterator[None]:
+    """Fakes what main does before it loads the engine: it finds ffmpeg, and it sets up logging.
+
+    ffmpeg is found whether or not this Mac has it, and the root logger is left as the test run
+    has it.
+    """
     with (
         mock.patch.object(shutil, "which", return_value="/usr/bin/ffmpeg"),
         mock.patch.object(logging, "basicConfig"),
@@ -64,7 +68,7 @@ class ServeWiredLimitTest(unittest.TestCase):
         ):
             with (
                 self.subTest(arguments=arguments),
-                faked_serve(),
+                ffmpeg_found_and_logging_left_alone(),
                 mock.patch.object(cli, "load_engine") as load_engine,
                 mock.patch.object(cli, "serve"),
                 mock.patch.object(sys, "argv", ["beni-transcription", "serve", *arguments]),
@@ -78,7 +82,7 @@ class ServeWiredLimitTest(unittest.TestCase):
         # loader and the server are faked.
         mac = {"max_recommended_working_set_size": 19_069_665_280, "memory_size": 25_769_803_776}
         with (
-            faked_serve(),
+            ffmpeg_found_and_logging_left_alone(),
             mock.patch.object(mx, "device_info", return_value=mac),
             mock.patch.object(engine, "from_pretrained") as from_pretrained,
             mock.patch.object(cli, "serve") as serve,

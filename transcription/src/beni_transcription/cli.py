@@ -52,7 +52,7 @@ def main() -> None:
         sys.exit(f"Cannot listen on {HOST}:{args.port}: {error.strerror}")
 
 
-def _gibibytes(text: str) -> float:
+def _parse_gibibytes(text: str) -> float:
     """A number of GiB that is 0 or more, as the command line gives it."""
     try:
         gibibytes = float(text)
@@ -74,7 +74,7 @@ def _parse_args() -> argparse.Namespace:
     serve_command.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve_command.add_argument(
         "--wired-limit-gib",
-        type=_gibibytes,
+        type=_parse_gibibytes,
         default=0.0,
         metavar="N",
         help=(
