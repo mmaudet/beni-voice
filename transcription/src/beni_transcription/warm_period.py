@@ -25,8 +25,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SilentInference:
-    """A silent inference that ran: when it began, how long it lasted, whether it failed, and what
-    memory came back while it ran."""
+    """A silent inference that ran, or failed, with its start, its duration and its memory."""
 
     # Seconds since the epoch, on the wall clock: the one reading of time that this process shares
     # with the clients of the service, which run on the same Mac.
