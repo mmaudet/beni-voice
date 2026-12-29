@@ -126,17 +126,22 @@ class Engine:
         return self._model.generate(mel)[0]
 
 
-def load_engine(wired_limit_bytes: int = 0) -> Engine:
+def load_engine(wired_limit_bytes: int = 0, residency_refresh_ms: int = 0) -> Engine:
     """Loads the model offline from the local Hugging Face cache, renders the primers, warms up.
 
     MLX's cache is capped before the model loads, and emptied of what loading left in it once the
     model is warm. A wired limit above 0 is set before the model loads too, so that MLX keeps
     resident the memory that it allocates for the model; 0 sets none, as MLX does by default.
 
+    residency_refresh_ms is the interval that the caller set in the environment for MLX's residency
+    refresh, 0 when it set none. MLX reads it as its device starts, which is as mlx.core is
+    imported, so it is too late to set it here: the log tells it with the wired limit, and that is
+    all that this does with it.
+
     Raises WiredLimitTooHighError, before it sets or loads anything, when this Mac does not allow
     the wired limit.
     """
-    wired_limit = _set_wired_limit(wired_limit_bytes)
+    wired_limit = _set_wired_limit(wired_limit_bytes, residency_refresh_ms)
     mx.set_cache_limit(CACHE_LIMIT_BYTES)
     # Given a directory, from_pretrained reads local files; given a model id, it would query the
     # Hugging Face Hub on every start.
@@ -159,11 +164,12 @@ def download_model() -> None:
         hf_hub_download(MODEL_ID, name, revision=MODEL_REVISION)
 
 
-def _set_wired_limit(wired_limit_bytes: int) -> str:
+def _set_wired_limit(wired_limit_bytes: int, residency_refresh_ms: int) -> str:
     """Sets MLX's wired limit when one is asked for, and words it for the log.
 
-    A limit above 0 is checked against what this Mac lets MLX wire, set and logged, and reads "a
-    wired limit of <size>". 0 sets none and reads "no wired limit".
+    A limit above 0 is checked against what this Mac lets MLX wire, set and logged, with the
+    residency refresh that the caller set, and reads "a wired limit of <size>". 0 sets none and
+    reads "no wired limit".
 
     Raises WiredLimitTooHighError, before it sets anything, when this Mac does not allow the limit.
     """
@@ -174,11 +180,18 @@ def _set_wired_limit(wired_limit_bytes: int) -> str:
         raise WiredLimitTooHighError(wired_limit_bytes, allowed_bytes)
     mx.set_wired_limit(wired_limit_bytes)
     logger.info(
-        "MLX wired limit set to %s, of the %s that this Mac allows",
+        "MLX wired limit set to %s, of the %s that this Mac allows, with %s",
         _describe_bytes(wired_limit_bytes),
         _describe_bytes(allowed_bytes),
+        _describe_residency_refresh(residency_refresh_ms),
     )
     return f"a wired limit of {_describe_bytes(wired_limit_bytes)}"
+
+
+def _describe_residency_refresh(milliseconds: int) -> str:
+    if milliseconds <= 0:
+        return "no residency refresh set"
+    return f"a residency refresh every {milliseconds} ms"
 
 
 def _largest_wired_limit_bytes() -> int:

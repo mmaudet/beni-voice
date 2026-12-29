@@ -4,6 +4,7 @@ The limits are the cache's, always, and the wired limit, when it is asked for an
 """
 
 import contextlib
+import os
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
@@ -108,10 +109,34 @@ class LoadEngineTest(unittest.TestCase):
             [record.getMessage() for record in logs.records],
             [
                 "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
-                "of the 17.76 GiB (19069665280 bytes) that this Mac allows",
+                "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
+                "with no residency refresh set",
                 "MLX holds 1.30 GiB (1400000000 bytes) of active memory once the model is warm, "
                 "with a wired limit of 4.00 GiB (4294967296 bytes)",
             ],
+        )
+
+    def test_logs_the_residency_refresh_that_the_caller_set_with_the_wired_limit(self) -> None:
+        with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:
+            load_engine(WIRED_LIMIT_BYTES, residency_refresh_ms=1000)
+
+        self.assertEqual(
+            logs.records[0].getMessage(),
+            "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
+            "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
+            "with a residency refresh every 1000 ms",
+        )
+
+    def test_only_tells_the_residency_refresh_as_mlx_has_read_it_by_the_time_it_loads(self) -> None:
+        with mock.patch.dict(os.environ), faked_loading() as manager:
+            os.environ.pop("MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS", None)
+
+            load_engine(WIRED_LIMIT_BYTES, residency_refresh_ms=1000)
+
+            self.assertNotIn("MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS", os.environ)
+        self.assertEqual(
+            manager.mock_calls,
+            [mock.call.set_wired_limit(WIRED_LIMIT_BYTES), *CALLS_WITHOUT_A_WIRED_LIMIT],
         )
 
     def test_logs_the_memory_that_mlx_holds_once_warm_and_that_it_set_no_wired_limit(self) -> None:
