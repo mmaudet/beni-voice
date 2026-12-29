@@ -1,6 +1,7 @@
 """Speech-to-text with parakeet-mlx, run locally on Apple silicon."""
 
 import io
+import logging
 import subprocess
 import time
 import wave
@@ -27,6 +28,8 @@ MODEL_FILES = ("config.json", "model.safetensors")
 MAX_AUDIO_SECONDS = 120
 # A clip this short cannot hold a word, and the model fails on clips of a few samples.
 MIN_SPEECH_SECONDS = 0.1
+BYTES_PER_GIB = 1024**3
+
 # MLX keeps the buffers that it frees, to hand them out again, up to a cache limit that is by
 # default as high as its memory limit: 22.8 GiB on a Mac of 24 GiB. Measured on 2026-12-18 in a
 # process that ran the engine alone, with MLX's counters: with the default limit, loading the model
@@ -37,7 +40,9 @@ MIN_SPEECH_SECONDS = 0.1
 # So 2 GiB can hold the buffers of a warm period's silent inferences together with those of a
 # question of 18 s, 1.82 GiB, where 1 GiB cannot hold both. MLX reclaims what goes over the limit
 # as it allocates: after questions of growing length up to one of 27 s, the cache held 2 GiB.
-CACHE_LIMIT_BYTES = 2 * 1024**3
+CACHE_LIMIT_BYTES = 2 * BYTES_PER_GIB
+
+logger = logging.getLogger(__name__)
 
 
 class ModelNotDownloadedError(Exception):
@@ -46,6 +51,16 @@ class ModelNotDownloadedError(Exception):
 
 class AudioError(Exception):
     """The uploaded file is not audio that the service can transcribe."""
+
+
+class WiredLimitTooHighError(Exception):
+    """The wired limit asked for is above the one that this Mac lets MLX set."""
+
+    def __init__(self, asked_bytes: int, allowed_bytes: int) -> None:
+        super().__init__(
+            f"{_describe_bytes(asked_bytes)} is more than the {_describe_bytes(allowed_bytes)} "
+            "that this Mac lets MLX wire"
+        )
 
 
 @dataclass(frozen=True)
@@ -111,12 +126,17 @@ class Engine:
         return self._model.generate(mel)[0]
 
 
-def load_engine() -> Engine:
+def load_engine(wired_limit_bytes: int = 0) -> Engine:
     """Loads the model offline from the local Hugging Face cache, renders the primers, warms up.
 
     MLX's cache is capped before the model loads, and emptied of what loading left in it once the
-    model is warm.
+    model is warm. A wired limit above 0 is set before the model loads too, so that MLX keeps
+    resident the memory that it allocates for the model; 0 sets none, as MLX does by default.
+
+    Raises WiredLimitTooHighError, before it sets or loads anything, when this Mac does not allow
+    the wired limit.
     """
+    wired_limit = _set_wired_limit(wired_limit_bytes)
     mx.set_cache_limit(CACHE_LIMIT_BYTES)
     # Given a directory, from_pretrained reads local files; given a model id, it would query the
     # Hugging Face Hub on every start.
@@ -124,6 +144,12 @@ def load_engine() -> Engine:
     engine = Engine(model, render_primers(model.preprocessor_config.sample_rate))
     engine.warm_up()
     mx.clear_cache()
+    # What a wired limit has to hold for the model to stay resident, which the log tells.
+    logger.info(
+        "MLX holds %s of active memory once the model is warm, with %s",
+        _describe_bytes(mx.get_active_memory()),
+        wired_limit,
+    )
     return engine
 
 
@@ -131,6 +157,37 @@ def download_model() -> None:
     """Fetches the model into the local Hugging Face cache."""
     for name in MODEL_FILES:
         hf_hub_download(MODEL_ID, name, revision=MODEL_REVISION)
+
+
+def _set_wired_limit(wired_limit_bytes: int) -> str:
+    """Sets MLX's wired limit when one is asked for, and words it for the log.
+
+    A limit above 0 is checked against what this Mac lets MLX wire, set and logged, and reads "a
+    wired limit of <size>". 0 sets none and reads "no wired limit".
+
+    Raises WiredLimitTooHighError, before it sets anything, when this Mac does not allow the limit.
+    """
+    if wired_limit_bytes <= 0:
+        return "no wired limit"
+    allowed_bytes = _largest_wired_limit_bytes()
+    if wired_limit_bytes > allowed_bytes:
+        raise WiredLimitTooHighError(wired_limit_bytes, allowed_bytes)
+    mx.set_wired_limit(wired_limit_bytes)
+    logger.info(
+        "MLX wired limit set to %s, of the %s that this Mac allows",
+        _describe_bytes(wired_limit_bytes),
+        _describe_bytes(allowed_bytes),
+    )
+    return f"a wired limit of {_describe_bytes(wired_limit_bytes)}"
+
+
+def _largest_wired_limit_bytes() -> int:
+    """The most that this Mac lets MLX wire: the device's maximum recommended working set size."""
+    return int(mx.device_info()["max_recommended_working_set_size"])
+
+
+def _describe_bytes(size: int) -> str:
+    return f"{size / BYTES_PER_GIB:.2f} GiB ({size} bytes)"
 
 
 def _cached_model_dir() -> Path:
