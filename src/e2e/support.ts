@@ -600,7 +600,13 @@ export function makeTextConversation(parts: TextConversationParts): TextConversa
       voiceDetector: ALWAYS_SPEAKING,
       transcriber: {
         keepWarm: () => Promise.resolve({ ok: true, opened: false }),
-        transcribe: () => Promise.resolve({ ok: true, text: parts.text, silentInference: null }),
+        transcribe: () =>
+          Promise.resolve({
+            ok: true,
+            text: parts.text,
+            silentInference: null,
+            memoryBroughtBack: null,
+          }),
       },
       brain: parts.brain,
       voices: parts.voices,

@@ -886,21 +886,36 @@ describe('the load that a notice gives', () => {
 
 describe('the silent inference that a transcription met, as the notice words it', () => {
   it('gives the wait and the duration of the silent inference that the request waited for', () => {
-    expect(describeSilentInferenceWait({ waitedMs: 41, lastedMs: 63, failed: false })).toBe(
-      'waited 41 ms for the last silent inference, which lasted 63 ms',
-    );
+    expect(
+      describeSilentInferenceWait({
+        waitedMs: 41,
+        lastedMs: 63,
+        failed: false,
+        memoryBroughtBack: null,
+      }),
+    ).toBe('waited 41 ms for the last silent inference, which lasted 63 ms');
   });
 
   it('gives a wait of 0 ms for a request that came after the silent inference', () => {
-    expect(describeSilentInferenceWait({ waitedMs: 0, lastedMs: 63, failed: false })).toBe(
-      'waited 0 ms for the last silent inference, which lasted 63 ms',
-    );
+    expect(
+      describeSilentInferenceWait({
+        waitedMs: 0,
+        lastedMs: 63,
+        failed: false,
+        memoryBroughtBack: null,
+      }),
+    ).toBe('waited 0 ms for the last silent inference, which lasted 63 ms');
   });
 
   it('says that the silent inference failed, and after how long, when it did', () => {
-    expect(describeSilentInferenceWait({ waitedMs: 3500, lastedMs: 5577, failed: true })).toBe(
-      'waited 3500 ms for the last silent inference, which failed after 5577 ms',
-    );
+    expect(
+      describeSilentInferenceWait({
+        waitedMs: 3500,
+        lastedMs: 5577,
+        failed: true,
+        memoryBroughtBack: null,
+      }),
+    ).toBe('waited 3500 ms for the last silent inference, which failed after 5577 ms');
   });
 
   it('says that the service told of none when it told of none', () => {

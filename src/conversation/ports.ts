@@ -196,10 +196,28 @@ export interface Recording {
 }
 
 /**
+ * How many pages of memory came back while the transcription service ran something, as it counted
+ * them: pages that the Mac had compressed or swapped out while nothing used them, and that were
+ * used again. The first two are the service's own, the last two the Mac's, which counts for every
+ * process. Each is null when the service does not give it (see the transcription service in the
+ * README).
+ */
+export interface MemoryBroughtBack {
+  /** The service's faults that needed I/O, which read from the swap file or from a file. */
+  readonly processPageIns: number | null;
+  /** The service's faults that needed none, which is how pages that the Mac decompressed return. */
+  readonly processMinorFaults: number | null;
+  /** The pages that the Mac swapped in. */
+  readonly hostSwapIns: number | null;
+  /** The pages that the Mac decompressed. */
+  readonly hostDecompressions: number | null;
+}
+
+/**
  * How long a transcription request waited for the silent inference that the service was running as
- * the request came, how long that silent inference lasted, and whether it failed. The service runs
- * one between requests, about every half second, while a warm period is open (see the
- * transcription service in the README).
+ * the request came, how long that silent inference lasted, whether it failed, and what memory came
+ * back while it ran. The service runs one between requests, about every half second, while a warm
+ * period is open (see the transcription service in the README).
  */
 export interface SilentInferenceWait {
   /** In milliseconds. 0 when the request came after the silent inference was over. */
@@ -211,6 +229,8 @@ export interface SilentInferenceWait {
   readonly lastedMs: number;
   /** True when that silent inference failed, which ended the service's warm period. */
   readonly failed: boolean;
+  /** Null when the service gives none of the figures, as an older one does not. */
+  readonly memoryBroughtBack: MemoryBroughtBack | null;
 }
 
 export type Transcription =
@@ -222,6 +242,12 @@ export type Transcription =
        * ran before this request. For a test to read: no part of the conversation does.
        */
       readonly silentInference: SilentInferenceWait | null;
+      /**
+       * What came back while the service took this request and transcribed it, which holds nothing
+       * of the silent inference that the request waited for. Null when the service gives none of
+       * the figures. For a test to read: no part of the conversation does.
+       */
+      readonly memoryBroughtBack: MemoryBroughtBack | null;
     }
   | { readonly ok: false; readonly error: string };
 

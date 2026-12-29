@@ -99,6 +99,7 @@ export function makeTranscriptionClient(options: TranscriptionClientOptions): Tr
         ok: true,
         text: answer.body.text,
         silentInference: findSilentInferenceWait(answer.headers, sentAtMs),
+        memoryBroughtBack: null,
       };
     },
   };
@@ -168,5 +169,6 @@ function findSilentInferenceWait(headers: Headers, sentAtMs: number): SilentInfe
     waitedMs: Math.min(Math.round(lastedMs), Math.max(0, waitedMs)),
     lastedMs: Math.round(lastedMs),
     failed: metric.parameters.get('desc') === FAILED_DESCRIPTION,
+    memoryBroughtBack: null,
   };
 }

@@ -1945,7 +1945,13 @@ function runATurnOnTheRobot(
         voices,
         transcriber: {
           keepWarm: () => Promise.resolve({ ok: true, opened: false }),
-          transcribe: () => Promise.resolve({ ok: true, text: QUESTION, silentInference: null }),
+          transcribe: () =>
+            Promise.resolve({
+              ok: true,
+              text: QUESTION,
+              silentInference: null,
+              memoryBroughtBack: null,
+            }),
         },
       },
       { streaming: true },

@@ -68,7 +68,8 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 32, lastedMs: 61, failed: false },
+      silentInference: { waitedMs: 32, lastedMs: 61, failed: false, memoryBroughtBack: null },
+      memoryBroughtBack: null,
     });
   });
 
@@ -79,7 +80,8 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 0, lastedMs: 61, failed: false },
+      silentInference: { waitedMs: 0, lastedMs: 61, failed: false, memoryBroughtBack: null },
+      memoryBroughtBack: null,
     });
   });
 
@@ -90,7 +92,8 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 61, lastedMs: 61, failed: false },
+      silentInference: { waitedMs: 61, lastedMs: 61, failed: false, memoryBroughtBack: null },
+      memoryBroughtBack: null,
     });
   });
 
@@ -103,7 +106,8 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 32, lastedMs: 61, failed: true },
+      silentInference: { waitedMs: 32, lastedMs: 61, failed: true, memoryBroughtBack: null },
+      memoryBroughtBack: null,
     });
   });
 
@@ -115,7 +119,8 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 0, lastedMs: 61, failed: true },
+      silentInference: { waitedMs: 0, lastedMs: 61, failed: true, memoryBroughtBack: null },
+      memoryBroughtBack: null,
     });
   });
 
@@ -127,7 +132,8 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 32, lastedMs: 61, failed: false },
+      silentInference: { waitedMs: 32, lastedMs: 61, failed: false, memoryBroughtBack: null },
+      memoryBroughtBack: null,
     });
   });
 
@@ -139,7 +145,8 @@ describe('learning from a transcription how long it waited for a silent inferenc
     expect(await transcribe(service.url)).toStrictEqual({
       ok: true,
       text: TRANSCRIPT,
-      silentInference: { waitedMs: 32, lastedMs: 61, failed: false },
+      silentInference: { waitedMs: 32, lastedMs: 61, failed: false, memoryBroughtBack: null },
+      memoryBroughtBack: null,
     });
   });
 
@@ -150,6 +157,7 @@ describe('learning from a transcription how long it waited for a silent inferenc
       ok: true,
       text: TRANSCRIPT,
       silentInference: null,
+      memoryBroughtBack: null,
     });
   });
 
@@ -160,6 +168,7 @@ describe('learning from a transcription how long it waited for a silent inferenc
       ok: true,
       text: TRANSCRIPT,
       silentInference: null,
+      memoryBroughtBack: null,
     });
   });
 
@@ -176,6 +185,7 @@ describe('learning from a transcription how long it waited for a silent inferenc
       ok: true,
       text: TRANSCRIPT,
       silentInference: null,
+      memoryBroughtBack: null,
     });
   });
 
