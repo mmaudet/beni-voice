@@ -1,6 +1,11 @@
-"""load_engine caps MLX's cache before the model loads, and empties it once the model is warm."""
+"""load_engine sets MLX's limits before the model loads, and empties the cache once it is warm.
 
+The limits are the cache's, always, and the wired limit, when it is asked for and the Mac allows it.
+"""
+
+import contextlib
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -8,32 +13,56 @@ from unittest import mock
 import mlx.core as mx
 
 from beni_transcription import engine
-from beni_transcription.engine import CACHE_LIMIT_BYTES, load_engine
+from beni_transcription.engine import (
+    BYTES_PER_GIB,
+    CACHE_LIMIT_BYTES,
+    WiredLimitTooHighError,
+    load_engine,
+)
 
 MODEL_DIR = Path("/models/parakeet")
+# What the Mac of the tests, an M4 Pro of 24 GiB, tells mx.device_info() that it lets MLX wire. Its
+# memory is more, so that a limit read from the wrong key would let more through.
+MACS_LIMIT_BYTES = 19_069_665_280
+MAC_DEVICE_INFO = {
+    "max_recommended_working_set_size": MACS_LIMIT_BYTES,
+    "memory_size": 25_769_803_776,
+}
+WIRED_LIMIT_BYTES = 4 * BYTES_PER_GIB
+
+
+@contextlib.contextmanager
+def faked_loading() -> Iterator[mock.Mock]:
+    """Fakes what loading calls: MLX, the model's directory and loader, the primers, the warm-up.
+
+    Nothing loads and nothing runs on the GPU, as `say` would render the primers. The manager that
+    it yields records, in their order, the calls of the five fakes that set a limit, load or warm.
+    """
+    model = SimpleNamespace(preprocessor_config=SimpleNamespace(sample_rate=16_000))
+    manager = mock.Mock()
+    with (
+        mock.patch.object(mx, "device_info", return_value=MAC_DEVICE_INFO),
+        mock.patch.object(mx, "set_wired_limit") as set_wired_limit,
+        mock.patch.object(mx, "set_cache_limit") as set_cache_limit,
+        mock.patch.object(mx, "clear_cache") as clear_cache,
+        mock.patch.object(engine, "_cached_model_dir", return_value=MODEL_DIR),
+        mock.patch.object(engine, "from_pretrained", return_value=model) as from_pretrained,
+        mock.patch.object(engine, "render_primers", return_value={}),
+        mock.patch.object(engine.Engine, "warm_up") as warm_up,
+    ):
+        manager.attach_mock(set_wired_limit, "set_wired_limit")
+        manager.attach_mock(set_cache_limit, "set_cache_limit")
+        manager.attach_mock(from_pretrained, "from_pretrained")
+        manager.attach_mock(warm_up, "warm_up")
+        manager.attach_mock(clear_cache, "clear_cache")
+        yield manager
 
 
 class LoadEngineTest(unittest.TestCase):
     def test_caps_the_cache_before_the_model_loads_and_empties_it_once_the_model_is_warm(
         self,
     ) -> None:
-        # Faked: MLX's two cache calls, the model's directory and loader, the primers, which `say`
-        # would render, and the warm-up. Nothing loads and nothing runs on the GPU. The manager
-        # records, in their order, the calls of the four fakes attached to it.
-        model = SimpleNamespace(preprocessor_config=SimpleNamespace(sample_rate=16_000))
-        manager = mock.Mock()
-        with (
-            mock.patch.object(mx, "set_cache_limit") as set_cache_limit,
-            mock.patch.object(mx, "clear_cache") as clear_cache,
-            mock.patch.object(engine, "_cached_model_dir", return_value=MODEL_DIR),
-            mock.patch.object(engine, "from_pretrained", return_value=model) as from_pretrained,
-            mock.patch.object(engine, "render_primers", return_value={}),
-            mock.patch.object(engine.Engine, "warm_up") as warm_up,
-        ):
-            manager.attach_mock(set_cache_limit, "set_cache_limit")
-            manager.attach_mock(from_pretrained, "from_pretrained")
-            manager.attach_mock(warm_up, "warm_up")
-            manager.attach_mock(clear_cache, "clear_cache")
+        with faked_loading() as manager:
             load_engine()
 
         self.assertEqual(
@@ -44,6 +73,54 @@ class LoadEngineTest(unittest.TestCase):
                 mock.call.warm_up(),
                 mock.call.clear_cache(),
             ],
+        )
+
+    def test_sets_no_wired_limit_unless_it_is_asked_for(self) -> None:
+        for arguments in ({}, {"wired_limit_bytes": 0}):
+            with self.subTest(arguments=arguments), faked_loading() as manager:
+                load_engine(**arguments)
+
+                self.assertNotIn("set_wired_limit", [name for name, _, _ in manager.mock_calls])
+
+    def test_sets_the_wired_limit_before_the_model_loads_when_it_is_asked_for(self) -> None:
+        with faked_loading() as manager:
+            load_engine(WIRED_LIMIT_BYTES)
+
+        self.assertEqual(
+            manager.mock_calls,
+            [
+                mock.call.set_wired_limit(WIRED_LIMIT_BYTES),
+                mock.call.set_cache_limit(CACHE_LIMIT_BYTES),
+                mock.call.from_pretrained(mock.ANY),
+                mock.call.warm_up(),
+                mock.call.clear_cache(),
+            ],
+        )
+
+    def test_sets_a_wired_limit_that_is_all_that_the_mac_allows(self) -> None:
+        with faked_loading() as manager:
+            load_engine(MACS_LIMIT_BYTES)
+
+        self.assertIn(mock.call.set_wired_limit(MACS_LIMIT_BYTES), manager.mock_calls)
+
+    def test_refuses_a_wired_limit_a_byte_above_the_macs_before_it_sets_or_loads_anything(
+        self,
+    ) -> None:
+        with faked_loading() as manager, self.assertRaises(WiredLimitTooHighError):
+            load_engine(MACS_LIMIT_BYTES + 1)
+
+        self.assertEqual(manager.mock_calls, [])
+
+    def test_the_refusal_gives_the_limit_that_the_mac_allows_and_the_one_asked_for(self) -> None:
+        with faked_loading(), self.assertRaises(WiredLimitTooHighError) as refused:
+            load_engine(20 * BYTES_PER_GIB)
+
+        self.assertEqual(refused.exception.asked_bytes, 20 * BYTES_PER_GIB)
+        self.assertEqual(refused.exception.allowed_bytes, MACS_LIMIT_BYTES)
+        self.assertEqual(
+            str(refused.exception),
+            "20.00 GiB (21474836480 bytes) is more than the 17.76 GiB (19069665280 bytes) "
+            "that this Mac lets MLX wire",
         )
 
 
