@@ -31,3 +31,17 @@ def set_residency_refresh(milliseconds: int) -> None:
     """
     if milliseconds > 0:
         os.environ[RESIDENCY_REFRESH_VARIABLE] = str(milliseconds)
+
+
+def describe_residency_refresh(set_milliseconds: int) -> str:
+    """Words for the log what the environment holds for MLX's residency refresh, and who set it.
+
+    set_milliseconds is the interval that the service set, 0 when it set none. MLX read the variable
+    as its device started, and the service changes it only before that, so the environment still
+    holds what MLX read, whoever put it there: the service with the option, or whatever started it.
+    """
+    held = os.environ.get(RESIDENCY_REFRESH_VARIABLE)
+    if held is None:
+        return f"no {RESIDENCY_REFRESH_VARIABLE} in the environment"
+    who = "set by the service" if set_milliseconds > 0 else "not set by the service"
+    return f"{RESIDENCY_REFRESH_VARIABLE}={held} in the environment, {who}"

@@ -17,7 +17,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError
 from parakeet_mlx import AlignedResult, BaseParakeet, from_pretrained
 from parakeet_mlx.audio import get_logmel
 
-from beni_transcription.mlx_settings import BYTES_PER_GIB
+from beni_transcription.mlx_settings import BYTES_PER_GIB, describe_residency_refresh
 from beni_transcription.primer import Primer, render_primers
 
 MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
@@ -134,9 +134,10 @@ def load_engine(wired_limit_bytes: int = 0, residency_refresh_ms: int = 0) -> En
     resident the memory that it allocates for the model; 0 sets none, as MLX does by default.
 
     residency_refresh_ms is the interval that the caller set in the environment for MLX's residency
-    refresh, 0 when it set none. MLX reads it as its device starts, which is as mlx.core is
-    imported, so it is too late to set it here: the log tells it with the wired limit, and that is
-    all that this does with it.
+    refresh, 0 when it set none. MLX reads the variable as its device starts, which is as mlx.core
+    is imported, so it is too late to set it here. The log tells, with the wired limit, what the
+    environment holds for it, whoever put it there, and whether the caller set it: only the caller
+    knows that, and it is all that this does with the argument.
 
     Raises WiredLimitTooHighError, before it sets or loads anything, when this Mac does not allow
     the wired limit.
@@ -167,9 +168,9 @@ def download_model() -> None:
 def _set_wired_limit(wired_limit_bytes: int, residency_refresh_ms: int) -> str:
     """Sets MLX's wired limit when one is asked for, and words it for the log.
 
-    A limit above 0 is checked against what this Mac lets MLX wire, set and logged, with the
-    residency refresh that the caller set, and reads "a wired limit of <size>". 0 sets none and
-    reads "no wired limit".
+    A limit above 0 is checked against what this Mac lets MLX wire, set and logged, with what the
+    environment holds for the residency refresh, and reads "a wired limit of <size>". 0 sets none
+    and reads "no wired limit".
 
     Raises WiredLimitTooHighError, before it sets anything, when this Mac does not allow the limit.
     """
@@ -183,15 +184,9 @@ def _set_wired_limit(wired_limit_bytes: int, residency_refresh_ms: int) -> str:
         "MLX wired limit set to %s, of the %s that this Mac allows, with %s",
         _describe_bytes(wired_limit_bytes),
         _describe_bytes(allowed_bytes),
-        _describe_residency_refresh(residency_refresh_ms),
+        describe_residency_refresh(residency_refresh_ms),
     )
     return f"a wired limit of {_describe_bytes(wired_limit_bytes)}"
-
-
-def _describe_residency_refresh(milliseconds: int) -> str:
-    if milliseconds <= 0:
-        return "no residency refresh set"
-    return f"a residency refresh every {milliseconds} ms"
 
 
 def _largest_wired_limit_bytes() -> int:

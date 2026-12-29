@@ -20,13 +20,10 @@ from typing import Any
 from unittest import mock
 
 import mlx.core as mx
-from fake_mac import MAC_DEVICE_INFO, REFUSAL_OF_20_GIB
+from fake_mac import MAC_DEVICE_INFO, REFUSAL_OF_20_GIB, RESIDENCY_REFRESH_VARIABLE
 
 from beni_transcription import cli, engine, server
 
-# What MLX reads, as its Metal device starts, for how often its refresh thread asks again for
-# residency. It is written out here, and not taken from cli, so that a typo there would not pass.
-RESIDENCY_REFRESH_VARIABLE = "MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS"
 # The engine imports MLX, and the server imports the engine.
 MODULES_THAT_IMPORT_MLX = {"beni_transcription.engine", "beni_transcription.server"}
 
