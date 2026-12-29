@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from beni_transcription.memory import MemoryCounters, read_memory_counters
+
 # A warm period ends with the next transcription request, or after this time limit.
 WARM_PERIOD_SECONDS = 60
 # After a few idle seconds the GPU slows down: on an M4 Pro the next inference takes about 0.8 s
@@ -23,7 +25,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SilentInference:
-    """A silent inference that ran: when it began, how long it lasted, and whether it failed."""
+    """A silent inference that ran: when it began, how long it lasted, whether it failed, and what
+    memory came back while it ran."""
 
     # Seconds since the epoch, on the wall clock: the one reading of time that this process shares
     # with the clients of the service, which run on the same Mac.
@@ -32,6 +35,13 @@ class SilentInference:
     # inference that failed, the time until it did.
     seconds: float
     failed: bool
+    # The pages that came back to the process and to the Mac between its start and its end, or its
+    # failure. The Mac's counters are every process's, so they hold what others swapped in as well.
+    memory: MemoryCounters
+
+    def describe(self) -> str:
+        """The fields of the log line that tells of it: how long it lasted, then what came back."""
+        return " ".join([f"lasted_ms={round(self.seconds * 1000)}", *self.memory.log_fields()])
 
 
 class WarmPeriod:
@@ -48,10 +58,12 @@ class WarmPeriod:
         infer_silence: Callable[[float], None],
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
+        read_memory: Callable[[], MemoryCounters] = read_memory_counters,
     ) -> None:
         self._infer_silence = infer_silence
         self._clock = clock
         self._wall_clock = wall_clock
+        self._read_memory = read_memory
         self._ends_at: float | None = None
         self._last_inference_at: float | None = None
         self._last_inference: SilentInference | None = None
@@ -97,13 +109,25 @@ class WarmPeriod:
             return
         self._last_inference_at = now
         started_at = self._wall_clock()
+        memory_before = self._read_memory()
         try:
             self._infer_silence(SILENCE_SECONDS)
         except Exception:
             # A silent inference only saves time: failing one must not stop the service.
-            logger.exception("silent inference failed")
-            self._last_inference = SilentInference(started_at, self._clock() - now, failed=True)
+            inference = self._make_inference(started_at, now, memory_before, failed=True)
+            self._last_inference = inference
+            logger.exception("silent inference failed %s", inference.describe())
             self.end("a failed silent inference")
             return
-        self._last_inference = SilentInference(started_at, self._clock() - now, failed=False)
+        inference = self._make_inference(started_at, now, memory_before, failed=False)
+        self._last_inference = inference
+        logger.info("silent inference %s", inference.describe())
         self._inferences += 1
+
+    def _make_inference(
+        self, started_at: float, began: float, memory_before: MemoryCounters, *, failed: bool
+    ) -> SilentInference:
+        """The record of the silent inference that has just ended, or failed."""
+        return SilentInference(
+            started_at, self._clock() - began, failed, self._read_memory().since(memory_before)
+        )
