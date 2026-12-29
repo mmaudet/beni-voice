@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from beni_transcription.engine import MODEL_ID, AudioError, Engine, Transcript
 from beni_transcription.form import FormError, parse_multipart_form
-from beni_transcription.warm_period import WARM_PERIOD_SECONDS, WarmPeriod
+from beni_transcription.warm_period import WARM_PERIOD_SECONDS, SilentInference, WarmPeriod
 
 HOST = "127.0.0.1"
 HEALTH_PATH = "/health"
@@ -20,6 +20,22 @@ TRANSCRIPTIONS_PATH = "/v1/audio/transcriptions"
 WARM_PATH = "/warm"
 # How long the server waits for a request before it checks whether a silent inference is due.
 POLL_SECONDS = 0.1
+# What a transcription tells of the silent inference that it may have waited for. The service takes
+# one request at a time and runs its silent inferences between requests, so a request that comes
+# during one is taken only once it is over, and the service cannot see when the request came. The
+# client knows when it sent it. So a response tells the last silent inference of the warm period
+# that the request ended, when it began and how long it lasted, and the client works out how much
+# of it came after the request was sent. A response tells of none when no warm period was open, or
+# when no silent inference ran in it.
+#
+# The start is a time of the wall clock, in milliseconds since the epoch, as the service and its
+# client run on one Mac and share that clock to the millisecond, where the monotonic clocks of two
+# processes have no common origin. The duration is measured on the monotonic clock. Server-Timing
+# is the header for what a server spent on a request, so any other client ignores it, and its
+# grammar leaves room for a parameter of our own, started-at. The body stays what OpenAI's API
+# answers.
+SERVER_TIMING_HEADER = "Server-Timing"
+SILENT_INFERENCE_METRIC = "silent-inference"
 # The upload limit of OpenAI's transcription API, far above any spoken question.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # The 25 languages of parakeet-tdt-0.6b-v3, from its model card. The model detects the spoken
@@ -40,6 +56,14 @@ class RequestError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+def format_silent_inference(inference: SilentInference) -> str:
+    """The Server-Timing metric of a silent inference, in milliseconds to a tenth."""
+    return (
+        f"{SILENT_INFERENCE_METRIC};dur={inference.seconds * 1000:.1f}"
+        f";started-at={inference.started_at * 1000:.1f}"
+    )
 
 
 class TranscriptionHandler(BaseHTTPRequestHandler):
@@ -76,7 +100,7 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             self._send_json_error(HTTPStatus.NOT_FOUND, "not found")
             return
         try:
-            transcript = self._transcribe(self._read_form())
+            transcript, silent_inference = self._transcribe(self._read_form())
         except RequestError as error:
             logger.info("rejected status=%d reason=%s", error.status, error.message)
             self._send_json_error(error.status, error.message)
@@ -91,7 +115,12 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             transcript.decode_ms,
             transcript.inference_ms,
         )
-        self._send_json(HTTPStatus.OK, {"text": transcript.text})
+        timing = (
+            {}
+            if silent_inference is None
+            else {SERVER_TIMING_HEADER: format_silent_inference(silent_inference)}
+        )
+        self._send_json(HTTPStatus.OK, {"text": transcript.text}, timing)
 
     def log_message(self, format: str, *args: object) -> None:
         logger.info("%s %s", self.address_string(), format % args)
@@ -113,7 +142,11 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         except FormError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
 
-    def _transcribe(self, form: Mapping[str, bytes]) -> Transcript:
+    def _transcribe(self, form: Mapping[str, bytes]) -> tuple[Transcript, SilentInference | None]:
+        """Transcribes the audio, and returns with the transcript the silent inference to tell of.
+
+        That is the last one of the warm period that the request ends (see SERVER_TIMING_HEADER).
+        """
         audio = form.get("file")
         if audio is None:
             raise RequestError(HTTPStatus.BAD_REQUEST, "the form needs a file field with the audio")
@@ -129,9 +162,9 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
         response_format = form.get("response_format", b"json").decode("utf-8", "replace")
         if response_format != "json":
             raise RequestError(HTTPStatus.BAD_REQUEST, "only the json response format is supported")
-        self._warm_period.end("a transcription request")
+        silent_inference = self._warm_period.end("a transcription request")
         try:
-            return self._engine.transcribe(audio, primary_language or None)
+            return self._engine.transcribe(audio, primary_language or None), silent_inference
         except AudioError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
 
@@ -141,11 +174,18 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
     def _send_json_error(self, status: HTTPStatus, message: str) -> None:
         self._send_json(status, {"error": {"message": message}})
 
-    def _send_json(self, status: HTTPStatus, payload: Mapping[str, object]) -> None:
+    def _send_json(
+        self,
+        status: HTTPStatus,
+        payload: Mapping[str, object],
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         # The server handles one connection at a time, so an idle kept-alive client would block
         # every other request.
         self.send_header("Connection", "close")
