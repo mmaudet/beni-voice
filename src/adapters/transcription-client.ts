@@ -1,6 +1,7 @@
 import { computeDurationMs } from '../conversation/durations.ts';
 import type { SessionLanguage } from '../conversation/language.ts';
 import type {
+  MemoryBroughtBack,
   SilentInferenceWait,
   Transcriber,
   Transcription,
@@ -13,6 +14,8 @@ import {
   makeServiceUrl,
   readDecimal,
   readServerTiming,
+  readWholeNumber,
+  type ServerTimingMetric,
   type ServiceAnswer,
 } from '../http.ts';
 
@@ -24,11 +27,14 @@ const KEEP_WARM_TIMEOUT_MS = 2_000;
 const TRANSCRIPTION_TIMEOUT_MS = 30_000;
 // What a service without the warm route answers, such as another OpenAI-compatible one.
 const NO_WARM_ROUTE_STATUSES: ReadonlySet<number> = new Set([404, 405]);
-// The metric of the Server-Timing header in which the service tells of the last silent inference
-// that it ran: `dur`, how many milliseconds it lasted, `started-at`, when it began, in milliseconds
-// since the epoch, and `desc="failed"` when it failed (see the transcription service in the
-// README).
+// The metrics of the Server-Timing header in which the service tells of what it ran (see the
+// transcription service in the README). `silent-inference` tells of the last silent inference that
+// it ran: `dur`, how many milliseconds it lasted, `started-at`, when it began, in milliseconds
+// since the epoch, and `desc="failed"` when it failed. `transcription` tells of the request itself.
+// Each of the two may also tell how many pages of memory came back while it ran, in parameters that
+// hold whole numbers, and leaves out a figure that the system gave the service none of.
 const SILENT_INFERENCE_METRIC = 'silent-inference';
+const TRANSCRIPTION_METRIC = 'transcription';
 const FAILED_DESCRIPTION = 'failed';
 
 export interface TranscriptionClientOptions {
@@ -95,11 +101,12 @@ export function makeTranscriptionClient(options: TranscriptionClientOptions): Tr
       if (!hasText(answer.body)) {
         return { ok: false, error: 'the transcription service sent a response without text' };
       }
+      const metrics = readServerTiming(answer.headers);
       return {
         ok: true,
         text: answer.body.text,
-        silentInference: findSilentInferenceWait(answer.headers, sentAtMs),
-        memoryBroughtBack: null,
+        silentInference: findSilentInferenceWait(metrics, sentAtMs),
+        memoryBroughtBack: findMemoryBroughtBack(findParameters(metrics, TRANSCRIPTION_METRIC)),
       };
     },
   };
@@ -154,13 +161,16 @@ function findErrorMessage(body: unknown): string | null {
  * with another request, and what is left of it otherwise. It counts the milliseconds that the
  * client takes to put the request on the wire, and it is that of the last silent inference only.
  */
-function findSilentInferenceWait(headers: Headers, sentAtMs: number): SilentInferenceWait | null {
-  const metric = readServerTiming(headers).find(({ name }) => name === SILENT_INFERENCE_METRIC);
-  if (metric === undefined) {
+function findSilentInferenceWait(
+  metrics: readonly ServerTimingMetric[],
+  sentAtMs: number,
+): SilentInferenceWait | null {
+  const parameters = findParameters(metrics, SILENT_INFERENCE_METRIC);
+  if (parameters === undefined) {
     return null;
   }
-  const lastedMs = readDecimal(metric.parameters.get('dur'));
-  const startedAtMs = readDecimal(metric.parameters.get('started-at'));
+  const lastedMs = readDecimal(parameters.get('dur'));
+  const startedAtMs = readDecimal(parameters.get('started-at'));
   if (lastedMs === null || startedAtMs === null) {
     return null;
   }
@@ -168,7 +178,35 @@ function findSilentInferenceWait(headers: Headers, sentAtMs: number): SilentInfe
   return {
     waitedMs: Math.min(Math.round(lastedMs), Math.max(0, waitedMs)),
     lastedMs: Math.round(lastedMs),
-    failed: metric.parameters.get('desc') === FAILED_DESCRIPTION,
-    memoryBroughtBack: null,
+    failed: parameters.get('desc') === FAILED_DESCRIPTION,
+    memoryBroughtBack: findMemoryBroughtBack(parameters),
   };
+}
+
+/**
+ * Reads the figures of memory that a metric gives, each null when it gives none or it is not a
+ * count, and null for all of them when the metric gives no figure at all, as a service that does
+ * not count memory sends none.
+ */
+function findMemoryBroughtBack(
+  parameters: ReadonlyMap<string, string> | undefined,
+): MemoryBroughtBack | null {
+  if (parameters === undefined) {
+    return null;
+  }
+  const memory: MemoryBroughtBack = {
+    processPageIns: readWholeNumber(parameters.get('process-page-ins')),
+    processMinorFaults: readWholeNumber(parameters.get('process-minor-faults')),
+    hostSwapIns: readWholeNumber(parameters.get('host-swap-ins')),
+    hostDecompressions: readWholeNumber(parameters.get('host-decompressions')),
+  };
+  return Object.values(memory).some((figure) => figure !== null) ? memory : null;
+}
+
+/** The parameters of the first metric of that name, or undefined when the service sent none. */
+function findParameters(
+  metrics: readonly ServerTimingMetric[],
+  name: string,
+): ReadonlyMap<string, string> | undefined {
+  return metrics.find((metric) => metric.name === name)?.parameters;
 }

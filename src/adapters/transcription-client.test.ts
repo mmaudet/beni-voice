@@ -55,12 +55,12 @@ describe('asking the transcription service to stay warm', () => {
   });
 });
 
-describe('learning from a transcription how long it waited for a silent inference', () => {
-  // The time at which the client sends the request, as the milliseconds since the epoch that the
-  // service's header counts in.
-  const SENT_AT_MS = 10_000;
-  const TRANSCRIPT = 'qui es-tu ?';
+// The time at which the client sends a transcription request, as the milliseconds since the epoch
+// that the service's header counts in.
+const SENT_AT_MS = 10_000;
+const TRANSCRIPT = 'qui es-tu ?';
 
+describe('learning from a transcription how long it waited for a silent inference', () => {
   it('works out the wait and the duration of a silent inference that was running as the request came', async () => {
     // It began 29.8 ms before the request and lasted 61.4 ms, so it ended 31.6 ms after it.
     const service = await startServiceTelling('silent-inference;dur=61.4;started-at=9970.2');
@@ -188,28 +188,188 @@ describe('learning from a transcription how long it waited for a silent inferenc
       memoryBroughtBack: null,
     });
   });
-
-  function startServiceTelling(serverTiming: string): Promise<FakeHttpServer> {
-    return startFakeHttpServer({
-      status: 200,
-      body: { text: TRANSCRIPT },
-      headers: { 'Server-Timing': serverTiming },
-    });
-  }
-
-  async function transcribe(url: string): Promise<Transcription> {
-    const session = new AbortController();
-    try {
-      return await makeTranscriptionClient({
-        url,
-        signal: session.signal,
-        now: () => SENT_AT_MS,
-      }).transcribe(new Uint8Array([1, 2, 3]), 'fr');
-    } finally {
-      session.abort();
-    }
-  }
 });
+
+describe('learning from a transcription how much memory came back', () => {
+  // Each figure of each metric differs from the others, so that a figure read from the wrong
+  // parameter, or from the wrong metric, shows.
+  const WHILE_THE_SILENT_INFERENCE_RAN =
+    'process-page-ins=3;process-minor-faults=310;host-swap-ins=1200;host-decompressions=40210';
+  const WHILE_THE_REQUEST_WAS_TAKEN =
+    'process-page-ins=0;process-minor-faults=9;host-swap-ins=14;host-decompressions=380';
+
+  it('gives what came back while the silent inference ran, and while the request was taken', async () => {
+    const service = await startServiceTelling(
+      `silent-inference;dur=61.4;started-at=9970.2;${WHILE_THE_SILENT_INFERENCE_RAN}, ` +
+        `transcription;${WHILE_THE_REQUEST_WAS_TAKEN}`,
+    );
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: {
+        waitedMs: 32,
+        lastedMs: 61,
+        failed: false,
+        memoryBroughtBack: {
+          processPageIns: 3,
+          processMinorFaults: 310,
+          hostSwapIns: 1200,
+          hostDecompressions: 40_210,
+        },
+      },
+      memoryBroughtBack: {
+        processPageIns: 0,
+        processMinorFaults: 9,
+        hostSwapIns: 14,
+        hostDecompressions: 380,
+      },
+    });
+  });
+
+  it('gives what came back until a silent inference failed, with the failure', async () => {
+    const service = await startServiceTelling(
+      `silent-inference;dur=61.4;started-at=9970.2;${WHILE_THE_SILENT_INFERENCE_RAN};desc="failed"`,
+    );
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: {
+        waitedMs: 32,
+        lastedMs: 61,
+        failed: true,
+        memoryBroughtBack: {
+          processPageIns: 3,
+          processMinorFaults: 310,
+          hostSwapIns: 1200,
+          hostDecompressions: 40_210,
+        },
+      },
+      memoryBroughtBack: null,
+    });
+  });
+
+  it('gives what came back while the request was taken when no silent inference came before it', async () => {
+    const service = await startServiceTelling(`transcription;${WHILE_THE_REQUEST_WAS_TAKEN}`);
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: null,
+      memoryBroughtBack: {
+        processPageIns: 0,
+        processMinorFaults: 9,
+        hostSwapIns: 14,
+        hostDecompressions: 380,
+      },
+    });
+  });
+
+  it('leaves out the figures that the service does not give, as it does when the system gives none', async () => {
+    const service = await startServiceTelling(
+      'silent-inference;dur=61.4;started-at=9970.2;process-page-ins=3;process-minor-faults=310, ' +
+        'transcription;process-minor-faults=9',
+    );
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: {
+        waitedMs: 32,
+        lastedMs: 61,
+        failed: false,
+        memoryBroughtBack: {
+          processPageIns: 3,
+          processMinorFaults: 310,
+          hostSwapIns: null,
+          hostDecompressions: null,
+        },
+      },
+      memoryBroughtBack: {
+        processPageIns: null,
+        processMinorFaults: 9,
+        hostSwapIns: null,
+        hostDecompressions: null,
+      },
+    });
+  });
+
+  it('leaves out a figure that is no count, and keeps the others', async () => {
+    const service = await startServiceTelling(
+      'transcription;process-page-ins=many;process-minor-faults=-3;host-swap-ins=1.5;' +
+        'host-decompressions=380',
+    );
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: null,
+      memoryBroughtBack: {
+        processPageIns: null,
+        processMinorFaults: null,
+        hostSwapIns: null,
+        hostDecompressions: 380,
+      },
+    });
+  });
+
+  it.each([
+    ['a transcription metric with no parameter', 'transcription'],
+    ['a transcription metric with a duration only', 'transcription;dur=120.5'],
+    ['a transcription metric with no count', 'transcription;process-page-ins=many'],
+    ['no figure for the memory in the metrics that it gives', 'total;dur=120.5, cache;desc="hit"'],
+  ])('gives no figures for %s', async (_, header) => {
+    const service = await startServiceTelling(header);
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: null,
+      memoryBroughtBack: null,
+    });
+  });
+
+  it('gives no figure for a silent inference whose wait it cannot work out, whatever the metric tells of memory', async () => {
+    const service = await startServiceTelling(
+      `silent-inference;dur=fast;started-at=9970.2;${WHILE_THE_SILENT_INFERENCE_RAN}, ` +
+        `transcription;${WHILE_THE_REQUEST_WAS_TAKEN}`,
+    );
+
+    expect(await transcribe(service.url)).toStrictEqual({
+      ok: true,
+      text: TRANSCRIPT,
+      silentInference: null,
+      memoryBroughtBack: {
+        processPageIns: 0,
+        processMinorFaults: 9,
+        hostSwapIns: 14,
+        hostDecompressions: 380,
+      },
+    });
+  });
+});
+
+function startServiceTelling(serverTiming: string): Promise<FakeHttpServer> {
+  return startFakeHttpServer({
+    status: 200,
+    body: { text: TRANSCRIPT },
+    headers: { 'Server-Timing': serverTiming },
+  });
+}
+
+async function transcribe(url: string): Promise<Transcription> {
+  const session = new AbortController();
+  try {
+    return await makeTranscriptionClient({
+      url,
+      signal: session.signal,
+      now: () => SENT_AT_MS,
+    }).transcribe(new Uint8Array([1, 2, 3]), 'fr');
+  } finally {
+    session.abort();
+  }
+}
 
 async function keepWarm(url: string): Promise<WarmPeriod> {
   const session = new AbortController();

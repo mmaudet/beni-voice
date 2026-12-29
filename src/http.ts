@@ -1,6 +1,7 @@
 import { describeError } from './errors.ts';
 
 const DECIMAL_NUMBER = /^\d+(?:\.\d+)?$/;
+const WHOLE_NUMBER = /^\d+$/;
 
 /** A service's answer, whatever its HTTP status, or why there was none. */
 export type ServiceAnswer =
@@ -86,6 +87,19 @@ export function readServerTiming(headers: Headers): readonly ServerTimingMetric[
 /** A number as Server-Timing writes a duration, whole or with decimals, or null if it is not one. */
 export function readDecimal(text: string | undefined): number | null {
   return text !== undefined && DECIMAL_NUMBER.test(text) ? Number(text) : null;
+}
+
+/**
+ * A count, such as pages of memory, as a service writes it in a parameter of its own: digits only,
+ * and a number that JavaScript holds exactly. Null for anything else, so that a figure is never a
+ * guess.
+ */
+export function readWholeNumber(text: string | undefined): number | null {
+  if (text === undefined || !WHOLE_NUMBER.test(text)) {
+    return null;
+  }
+  const number = Number(text);
+  return Number.isSafeInteger(number) ? number : null;
 }
 
 function readParameters(parameters: readonly string[]): ReadonlyMap<string, string> {

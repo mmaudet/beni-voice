@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { readDecimal, readServerTiming } from './http.ts';
+import { readDecimal, readServerTiming, readWholeNumber } from './http.ts';
 
 describe('reading the Server-Timing header of a response', () => {
   it('gives no metric for a response without the header', () => {
@@ -93,4 +93,37 @@ describe('reading a decimal number', () => {
       expect(readDecimal(text)).toBeNull();
     },
   );
+});
+
+describe('reading a whole number', () => {
+  it.each([
+    ['0', 0],
+    ['7', 7],
+    ['40210', 40_210],
+    ['007', 7],
+    [String(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER],
+  ])('reads %s as %d', (text, number) => {
+    expect(readWholeNumber(text)).toBe(number);
+  });
+
+  it.each([
+    undefined,
+    '',
+    '-5',
+    '+5',
+    '1.5',
+    '5.0',
+    '5.',
+    'many',
+    '1e3',
+    '0x10',
+    '1,500',
+    ' 5',
+    '5 ',
+    // Past what a number holds exactly, or what it holds at all.
+    String(Number.MAX_SAFE_INTEGER + 2),
+    '9'.repeat(400),
+  ])('gives null for %j', (text) => {
+    expect(readWholeNumber(text)).toBeNull();
+  });
 });
