@@ -184,13 +184,20 @@ def _find_host() -> tuple[Callable[..., int], int]:
     if sys.platform != "darwin":
         raise OSError("only a Mac counts the memory that it swaps in")
     library = ctypes.CDLL(SYSTEM_LIBRARY)
-    library.mach_host_self.restype = ctypes.c_uint32
-    library.mach_host_self.argtypes = []
-    library.host_statistics64.restype = ctypes.c_int
-    library.host_statistics64.argtypes = [
+    try:
+        mach_host_self = library.mach_host_self
+        host_statistics64 = library.host_statistics64
+    except AttributeError as error:
+        # ctypes raises AttributeError for a symbol that the library lacks. A reading is asked for
+        # between requests and inside one, so it must give OSError, which its callers expect.
+        raise OSError(f"{SYSTEM_LIBRARY} lacks a call that counts memory: {error}") from error
+    mach_host_self.restype = ctypes.c_uint32
+    mach_host_self.argtypes = []
+    host_statistics64.restype = ctypes.c_int
+    host_statistics64.argtypes = [
         ctypes.c_uint32,
         ctypes.c_int,
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_uint32),
     ]
-    return library.host_statistics64, int(library.mach_host_self())
+    return host_statistics64, int(mach_host_self())

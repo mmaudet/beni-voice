@@ -5,15 +5,17 @@ system, on a Mac, since the faked kernel cannot tell that the structure that it 
 that the real kernel fills.
 """
 
+import contextlib
 import ctypes
 import mmap
 import resource
 import sys
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from unittest import mock
 
+from beni_transcription import memory
 from beni_transcription.memory import (
     KERN_SUCCESS,
     VM_STATISTICS64_REV1_COUNT,
@@ -21,6 +23,7 @@ from beni_transcription.memory import (
     VmStatistics64,
     VmStatisticsReading,
     read_memory_counters,
+    read_vm_statistics,
 )
 
 # KERN_FAILURE of <mach/kern_return.h>.
@@ -28,6 +31,8 @@ KERN_FAILURE = 5
 # HOST_VM_INFO64_REV0_COUNT of <mach/host_info.h>: the integers of revision 0, which ends before the
 # counters of decompressions and swap-ins.
 VM_STATISTICS64_REV0_COUNT = 24
+# The two calls of libSystem that a reading makes.
+LIBSYSTEM_CALLS = ("mach_host_self", "host_statistics64")
 
 
 class MemoryCountersTest(unittest.TestCase):
@@ -157,6 +162,26 @@ class ReadMemoryCountersTest(unittest.TestCase):
 
         self.assert_only_the_process_counters_are_given(counters)
 
+    def test_leaves_out_the_hosts_counters_when_libsystem_lacks_a_call(self) -> None:
+        # The service reads the counters between requests and inside one, so a reading that raised
+        # anything but OSError would end its loop, or leave a request without an answer.
+        for lacking in LIBSYSTEM_CALLS:
+            with self.subTest(lacking=lacking):
+                library = SimpleNamespace(
+                    **{name: mock.Mock() for name in LIBSYSTEM_CALLS if name != lacking}
+                )
+
+                with libsystem_replaced_by(library):
+                    counters = read_memory_counters()
+
+                self.assert_only_the_process_counters_are_given(counters)
+
+    def test_cannot_ask_the_kernel_when_libsystem_lacks_a_call(self) -> None:
+        library = SimpleNamespace(mach_host_self=mock.Mock())
+
+        with libsystem_replaced_by(library), self.assertRaises(OSError):
+            read_vm_statistics()
+
     def assert_only_the_process_counters_are_given(self, counters: MemoryCounters) -> None:
         self.assertIsNone(counters.host_swap_ins)
         self.assertIsNone(counters.host_decompressions)
@@ -196,6 +221,24 @@ class SystemMemoryCountersTest(unittest.TestCase):
         self.assertIsNotNone(brought_back.process_minor_faults)
         assert brought_back.process_minor_faults is not None
         self.assertGreaterEqual(brought_back.process_minor_faults, pages)
+
+
+@contextlib.contextmanager
+def libsystem_replaced_by(library: SimpleNamespace) -> Iterator[None]:
+    """Makes the module look its calls up in the library given, on a Mac that has them.
+
+    ctypes raises AttributeError for a symbol that a library lacks, which a namespace without the
+    attribute does too. The lookup is cached for good, so it starts afresh and leaves afresh.
+    """
+    memory._find_host.cache_clear()
+    try:
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.object(ctypes, "CDLL", return_value=library),
+        ):
+            yield
+    finally:
+        memory._find_host.cache_clear()
 
 
 def make_statistics(**counters: int) -> VmStatistics64:
