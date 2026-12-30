@@ -538,7 +538,8 @@ class ServeStartupTest(OwnEnvironmentTestCase):
 
 
 class ImportingTheCommandLineTest(unittest.TestCase):
-    def test_imports_no_mlx_which_starts_its_device_as_it_is_imported(self) -> None:
+    def imported_by_the_command_line(self, package: str) -> str:
+        """The modules of a package that importing the command line imports, as a list's text."""
         # In a process of its own: this one imported MLX long ago, as the tests in it need it. It
         # looks for the package where this process found it, however the package is installed.
         source = Path(cli.__file__).parent.parent
@@ -546,14 +547,17 @@ class ImportingTheCommandLineTest(unittest.TestCase):
             "import sys\n"
             f"sys.path.insert(0, {str(source)!r})\n"
             "import beni_transcription.cli\n"
-            "print(sorted(name for name in sys.modules if name.split('.')[0] == 'mlx'))\n"
+            f"print(sorted(name for name in sys.modules if name.split('.')[0] == {package!r}))\n"
         )
 
         imported = subprocess.run(
             [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
         )
 
-        self.assertEqual(imported.stdout.strip(), "[]")
+        return imported.stdout.strip()
+
+    def test_imports_no_mlx_which_starts_its_device_as_it_is_imported(self) -> None:
+        self.assertEqual(self.imported_by_the_command_line("mlx"), "[]")
 
 
 if __name__ == "__main__":
