@@ -34,8 +34,8 @@ from fake_mac import MAC_DEVICE_INFO, REFUSAL_OF_20_GIB, RESIDENCY_REFRESH_VARIA
 
 from beni_transcription import cli, engine, server
 
-# The engine imports MLX, and the server imports the engine.
-MODULES_THAT_IMPORT_MLX = {"beni_transcription.engine", "beni_transcription.server"}
+# The engine imports MLX, parakeet-mlx and huggingface_hub, and the server imports the engine.
+MODULES_THAT_IMPORT_THE_ENGINE = {"beni_transcription.engine", "beni_transcription.server"}
 
 # What serve asks for when the command line gives no flag. They are written out here, and not taken
 # from the service, so that a typo there would not pass: 1.20 GiB is 1,288,490,189 bytes once
@@ -331,28 +331,33 @@ class ServeWiredLimitTest(OwnEnvironmentTestCase):
 
 def imports_mlx(module: str) -> bool:
     """Whether importing a module imports MLX: MLX, parakeet-mlx, or what imports them."""
-    return module in MODULES_THAT_IMPORT_MLX or module.split(".")[0] in ("mlx", "parakeet_mlx")
+    return module in MODULES_THAT_IMPORT_THE_ENGINE or module.split(".")[0] in (
+        "mlx",
+        "parakeet_mlx",
+    )
 
 
 @contextlib.contextmanager
-def imports_noted_with_the_refresh_in_the_environment() -> Iterator[list[tuple[str, str | None]]]:
-    """Notes each import that runs: its module, and what the environment holds for MLX's refresh.
+def imports_noted_with_the_variable_in_the_environment(
+    variable: str,
+) -> Iterator[list[tuple[str, str | None]]]:
+    """Notes each import that runs: its module, and what the environment holds for a variable.
 
     It notes the import statements and the calls of importlib.import_module. The tests imported
     MLX long ago, so no import here starts its device. What decides whether a fresh process of the
-    service starts MLX with the refresh is what its environment holds as the first import of MLX,
-    or of what imports it, runs: that is what this notes.
+    service has a library read a variable is what its environment holds as the first import of that
+    library, or of what imports it, runs: that is what this notes.
     """
     noted: list[tuple[str, str | None]] = []
     real_import = builtins.__import__
     real_import_module = importlib.import_module
 
     def note_and_import(name: str, *args: Any, **kwargs: Any) -> ModuleType:
-        noted.append((name, os.environ.get(RESIDENCY_REFRESH_VARIABLE)))
+        noted.append((name, os.environ.get(variable)))
         return real_import(name, *args, **kwargs)
 
     def note_and_import_module(name: str, package: str | None = None) -> ModuleType:
-        noted.append((name, os.environ.get(RESIDENCY_REFRESH_VARIABLE)))
+        noted.append((name, os.environ.get(variable)))
         return real_import_module(name, package)
 
     with (
@@ -423,15 +428,17 @@ class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
             with self.subTest(arguments=arguments):
                 os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
 
-                with imports_noted_with_the_refresh_in_the_environment() as imports:
+                with imports_noted_with_the_variable_in_the_environment(
+                    RESIDENCY_REFRESH_VARIABLE
+                ) as imports:
                     serve_with_nothing_loaded(*arguments)
 
                 mlx_imports = [(name, held) for name, held in imports if imports_mlx(name)]
                 # The engine and the server are what serve imports, and what imports MLX in a
                 # fresh process: a run that did not import them would check nothing.
                 self.assertEqual(
-                    {name for name, _ in mlx_imports} & MODULES_THAT_IMPORT_MLX,
-                    MODULES_THAT_IMPORT_MLX,
+                    {name for name, _ in mlx_imports} & MODULES_THAT_IMPORT_THE_ENGINE,
+                    MODULES_THAT_IMPORT_THE_ENGINE,
                 )
                 before_the_variable = [name for name, held in mlx_imports if held != interval]
                 self.assertEqual(
