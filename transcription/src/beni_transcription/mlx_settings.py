@@ -11,9 +11,9 @@ BYTES_PER_GIB = 1024**3
 
 # What `serve` asks of MLX when the command line says nothing (#226). The size fits the model,
 # mlx-community/parakeet-tdt-0.6b-v3: it is what MLX holds once that model is warm, rounded up to
-# the next hundredth of a GiB. The startup log compares that figure with the limit, so it shows when
-# the size no longer fits. The refresh goes with the limit and is 0 without one, as it would do
-# nothing. The comparison that chose both is on #232.
+# the next hundredth of a GiB. The startup log gives that figure and the limit on one line, so it
+# shows when the size no longer fits. The refresh goes with the limit and is 0 without one, as it
+# would do nothing. The comparison that chose both is on #232.
 DEFAULT_WIRED_LIMIT_GIB = 1.20
 DEFAULT_RESIDENCY_REFRESH_MS = 1000
 

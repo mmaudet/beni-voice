@@ -348,9 +348,9 @@ class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
                     self.assertEqual(os.environ[RESIDENCY_REFRESH_VARIABLE], "0")
 
     def test_sets_the_variable_before_anything_imports_mlx(self) -> None:
-        # The first has no flag: it is how the presenter, the self-test and the end-to-end tests
-        # start the service, and they set the default interval. The last two turn the refresh off,
-        # and write their 0 before the imports too.
+        # The first gives neither option: it is how the presenter, the self-test and the end-to-end
+        # tests start the service, and they set the default interval. The last two turn the
+        # refresh off, and write their 0 before the imports too.
         for arguments, interval in (
             ((), "1000"),
             (("--wired-limit-gib", "4", "--residency-refresh-ms", "250"), "250"),
