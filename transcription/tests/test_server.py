@@ -10,6 +10,7 @@ which says when an idle inference is due, is the test's too: it sets it forward,
 
 import http.client
 import json
+import select
 import threading
 import time
 import unittest
@@ -601,6 +602,46 @@ class IdleInferenceTellingTest(ServerTestCase):
         self.assertEqual(refused.status, 400)
         self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
         self.transcribe.assert_not_called()
+
+
+class IdleInferenceDueWhenARequestWaitsTest(ServerTestCase):
+    """A request that is already waiting in the server's queue when an idle inference is due.
+
+    serve_forever handles a request that is ready before it calls service_actions, which is where
+    the idle inference runs, so the request is taken first. The loop starts only once the request
+    is queued, which makes that order the only one that the loop can take.
+    """
+
+    idle_inference_seconds = IDLE_SECONDS
+    serves_at_once = False
+
+    def test_serves_a_request_that_waits_before_an_idle_inference_that_is_due(self) -> None:
+        order = mock.Mock()
+        order.attach_mock(self.transcribe, "transcribe")
+        order.attach_mock(self.infer_silence, "infer_silence")
+        self.clock.jump(IDLE_SECONDS)
+        connection = self._send_transcription()
+        # The connection is in the queue once the server's socket is readable, which is what the
+        # first poll of the loop will see.
+        readable, _, _ = select.select([self.server], [], [], TIMEOUT_SECONDS)
+        self.assertEqual(readable, [self.server])
+
+        self._start_serving()
+        answer = read_answer(connection)
+
+        self.assertEqual(answer.status, 200)
+        self.assertEqual(answer.body, {"text": "bonjour"})
+        # No idle inference ran before it: it would have been the last that ran, and the response
+        # would tell of it.
+        self.assertIsNone(read_silent_inference(answer.server_timing))
+        # The request touched the model, so the one that was due comes N seconds after the request.
+        time.sleep(THREE_POLLS_SECONDS)
+        self.infer_silence.assert_not_called()
+
+        self.clock.jump(IDLE_SECONDS)
+
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
+        self.assertEqual([call[0] for call in order.mock_calls], ["transcribe", "infer_silence"])
 
 
 class IdleInferenceLogTest(unittest.TestCase):
