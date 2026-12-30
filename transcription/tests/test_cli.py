@@ -29,6 +29,7 @@ from unittest import mock
 import mlx.core as mx
 from fake_loading import (
     CALLS_WITHOUT_A_WIRED_LIMIT,
+    HUB_OFFLINE_VARIABLE,
     OwnEnvironmentTestCase,
     calls_with_a_wired_limit,
     faked_loading,
@@ -45,10 +46,6 @@ MODULES_THAT_IMPORT_THE_ENGINE = {"beni_transcription.engine", "beni_transcripti
 # rounded, and a refresh every 1,000 ms.
 DEFAULT_WIRED_LIMIT_BYTES = 1_288_490_189
 DEFAULT_RESIDENCY_REFRESH_MS = 1000
-
-# What huggingface_hub reads, as it is imported, for whether it may reach the Hub. It is written out
-# here for the same reason.
-HUB_OFFLINE_VARIABLE = "HF_HUB_OFFLINE"
 
 
 @contextlib.contextmanager
