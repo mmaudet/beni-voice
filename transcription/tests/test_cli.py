@@ -1,8 +1,9 @@
 """Tests of the command line: what serve asks for, and what reading the command line starts.
 
-serve asks for a port, a wired limit and a residency refresh, and with no flag for a wired limit of
-1.20 GiB and a refresh every 1,000 ms. Importing the command line starts no MLX, so that serve can
-set what MLX reads before it imports the engine.
+serve asks for a port, a wired limit, a residency refresh and a time after which the model that has
+been left alone gets an idle inference. With no flag, it asks for a wired limit of 1.20 GiB, a
+refresh every 1,000 ms and no idle inference. Importing the command line starts no MLX, so that
+serve can set what MLX reads before it imports the engine.
 """
 
 import argparse
@@ -69,18 +70,25 @@ def ffmpeg_found_and_logging_left_alone() -> Iterator[None]:
         yield
 
 
-def serve_with_nothing_loaded(*arguments: str) -> mock.Mock:
+def run_serve_with_nothing_loaded(*arguments: str) -> tuple[mock.Mock, mock.Mock]:
     """Runs main for `beni-transcription serve <arguments>` with the loader and the server faked.
 
-    Returns the fake of load_engine, as the engine module has it, which main imports from there.
+    Returns the fakes of load_engine and of serve, as the engine and server modules have them,
+    which main imports from there.
     """
     with (
         ffmpeg_found_and_logging_left_alone(),
         mock.patch.object(engine, "load_engine") as load_engine,
-        mock.patch.object(server, "serve"),
+        mock.patch.object(server, "serve") as serve,
         serve_command_line(*arguments),
     ):
         cli.main()
+    return load_engine, serve
+
+
+def serve_with_nothing_loaded(*arguments: str) -> mock.Mock:
+    """Runs main as run_serve_with_nothing_loaded does. Returns the fake of load_engine."""
+    load_engine, _ = run_serve_with_nothing_loaded(*arguments)
     return load_engine
 
 
@@ -214,16 +222,71 @@ class ServeCommandTest(unittest.TestCase):
         self.assertEqual(arguments.wired_limit_bytes, 0)
         self.assertEqual(arguments.residency_refresh_ms, 0)
 
-    def test_gives_the_defaults_in_the_help_of_both_flags(self) -> None:
+    def read_help(self) -> str:
+        """What `serve --help` writes to stdout, with its wrapped lines read as one line."""
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout), self.assertRaises(SystemExit) as helped:
             parse_serve_arguments("--help")
 
         self.assertEqual(helped.exception.code, 0)
-        # The help wraps its lines, so the words are read as one line.
-        help_text = " ".join(stdout.getvalue().split())
+        return " ".join(stdout.getvalue().split())
+
+    def test_gives_the_defaults_in_the_help_of_both_flags(self) -> None:
+        help_text = self.read_help()
+
         self.assertIn("the default is 1.20 GiB", help_text)
         self.assertIn("the default is 1000 ms", help_text)
+
+    def test_runs_no_idle_inference_by_default(self) -> None:
+        self.assertEqual(parse_serve_arguments().idle_inference_every_s, 0)
+
+    def test_takes_the_idle_inference_interval_in_whole_seconds(self) -> None:
+        for text, expected_seconds in (("0", 0), ("1", 1), ("30", 30), ("86400", 86_400)):
+            with self.subTest(text=text):
+                arguments = parse_serve_arguments("--idle-inference-every-s", text)
+
+                self.assertEqual(arguments.idle_inference_every_s, expected_seconds)
+
+    def test_refuses_an_idle_inference_interval_that_is_not_whole_seconds_or_is_below_zero(
+        self,
+    ) -> None:
+        for text in ("-1", "-30", "0.5", "1e3", "many", "", "nan", "inf", "30s"):
+            with self.subTest(text=text):
+                refusal = self.refusal_of("--idle-inference-every-s", text)
+
+                self.assertIn("--idle-inference-every-s", refusal)
+
+    def test_takes_the_idle_inference_interval_whatever_the_wired_limit_and_the_refresh(
+        self,
+    ) -> None:
+        # It asks of the warm period and not of MLX, so it needs neither: with no wired limit, and
+        # so no refresh, it is taken all the same.
+        arguments = parse_serve_arguments(
+            "--wired-limit-gib", "0", "--idle-inference-every-s", "30"
+        )
+
+        self.assertEqual(arguments.idle_inference_every_s, 30)
+        self.assertEqual(arguments.wired_limit_bytes, 0)
+        self.assertEqual(arguments.residency_refresh_ms, 0)
+
+    def test_says_in_the_help_that_it_runs_no_idle_inference_by_default(self) -> None:
+        help_text = self.read_help()
+
+        self.assertIn("--idle-inference-every-s N", help_text)
+        self.assertIn("the default is 0, which runs none", help_text)
+
+
+class ServeIdleInferenceTest(OwnEnvironmentTestCase):
+    def test_gives_the_server_the_interval_and_runs_none_when_none_is_given(self) -> None:
+        for arguments, expected_seconds in (
+            ((), 0),
+            (("--idle-inference-every-s", "0"), 0),
+            (("--idle-inference-every-s", "30"), 30),
+        ):
+            with self.subTest(arguments=arguments):
+                load_engine, serve = run_serve_with_nothing_loaded(*arguments)
+
+                serve.assert_called_once_with(load_engine.return_value, 8775, expected_seconds)
 
 
 class ServeWiredLimitTest(OwnEnvironmentTestCase):
