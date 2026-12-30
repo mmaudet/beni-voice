@@ -144,13 +144,12 @@ def _parse_args() -> argparse.Namespace:
         # The wired limit that counts is the one in whole bytes, which is what the engine gets: a
         # number of GiB that rounds to 0 bytes sets none, and so it is for the refresh below.
         args.wired_limit_bytes = wired_limit_bytes(args.wired_limit_gib)
+        has_wired_limit = args.wired_limit_bytes > 0
         if args.residency_refresh_ms is None:
             # Not given: the default, which goes with the wired limit and drops to 0 with it, as
             # the refresh would do nothing without one. A 0 that was given is not None, and stays.
-            args.residency_refresh_ms = (
-                DEFAULT_RESIDENCY_REFRESH_MS if args.wired_limit_bytes > 0 else 0
-            )
-        elif args.residency_refresh_ms > 0 and args.wired_limit_bytes == 0:
+            args.residency_refresh_ms = DEFAULT_RESIDENCY_REFRESH_MS if has_wired_limit else 0
+        elif args.residency_refresh_ms > 0 and not has_wired_limit:
             serve_command.error(
                 f"--residency-refresh-ms {args.residency_refresh_ms} is refused without a wired "
                 "limit above 0 bytes, which --wired-limit-gib gives: MLX's refresh thread asks "
