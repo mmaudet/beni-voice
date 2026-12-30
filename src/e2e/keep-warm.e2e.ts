@@ -17,11 +17,7 @@ import type {
   Transcriber,
   TurnEvent,
 } from '../conversation/ports.ts';
-import {
-  computeTimeLimitMs,
-  DEFAULT_IDLE_MS,
-  parseKeepWarmSettings,
-} from './keep-warm-settings.ts';
+import { computeTimeLimitMs, parseKeepWarmSettings } from './keep-warm-settings.ts';
 import {
   ALWAYS_SPEAKING,
   computeMedian,
@@ -101,10 +97,8 @@ const QUESTIONS: readonly { text: string; speakingMs: number; keyWords: readonly
 
 const LOADED = parseKeepWarmSettings(process.env, QUESTIONS.length);
 // A setting that the environment gets wrong fails the test, with its message, once it runs. The
-// time limit is read before that, and is then the default's.
-const { idleMs: IDLE_MS, questionCount: QUESTION_COUNT } = LOADED.ok
-  ? LOADED.settings
-  : { idleMs: DEFAULT_IDLE_MS, questionCount: QUESTIONS.length };
+// time limit is read before that, and is then the default's, which such a result carries.
+const { idleMs: IDLE_MS, questionCount: QUESTION_COUNT } = LOADED.settings;
 const ASKED_QUESTIONS = QUESTIONS.slice(0, QUESTION_COUNT);
 const TIME_LIMIT_MS = computeTimeLimitMs(
   IDLE_MS,

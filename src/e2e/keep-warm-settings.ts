@@ -9,7 +9,7 @@ const IDLE_MS_ENV = 'BENI_KEEP_WARM_IDLE_MS';
 const QUESTIONS_ENV = 'BENI_KEEP_WARM_QUESTIONS';
 
 /** The pause before each question when the environment gives none. */
-export const DEFAULT_IDLE_MS = 15_000;
+const DEFAULT_IDLE_MS = 15_000;
 
 /**
  * The longest pause that the test takes: a day. Node runs a timer whose delay does not fit a 32-bit
@@ -32,37 +32,45 @@ export interface KeepWarmSettings {
   readonly questionCount: number;
 }
 
-/** The settings, or what is wrong with each variable that the environment gives. */
+/**
+ * The settings, or what is wrong with each variable that the environment gives, with the default
+ * settings that the test's time limit holds when it cannot have the given ones.
+ */
 export type ParsedKeepWarmSettings =
   | { readonly ok: true; readonly settings: KeepWarmSettings }
-  | { readonly ok: false; readonly errors: readonly string[] };
+  | {
+      readonly ok: false;
+      readonly settings: KeepWarmSettings;
+      readonly errors: readonly string[];
+    };
 
 /**
  * Reads the pause and the number of questions from the environment: BENI_KEEP_WARM_IDLE_MS, in
  * milliseconds, and BENI_KEEP_WARM_QUESTIONS, at most the number that the test has. A variable that
  * is not set keeps its default, 15,000 ms and all the questions. One that is set, empty or not, must
  * be a whole number from 1 to the most that it allows, in digits only, or the error names it, with
- * its value and that most.
+ * its value and that most, and both settings are the defaults.
  */
 export function parseKeepWarmSettings(
   env: NodeJS.ProcessEnv,
   availableQuestions: number,
 ): ParsedKeepWarmSettings {
+  const defaults: KeepWarmSettings = { idleMs: DEFAULT_IDLE_MS, questionCount: availableQuestions };
   const idleMs = parseWholeNumber(env[IDLE_MS_ENV], {
     variable: IDLE_MS_ENV,
-    defaultValue: DEFAULT_IDLE_MS,
+    defaultValue: defaults.idleMs,
     max: MAX_IDLE_MS,
     unit: 'milliseconds',
   });
   const questionCount = parseWholeNumber(env[QUESTIONS_ENV], {
     variable: QUESTIONS_ENV,
-    defaultValue: availableQuestions,
+    defaultValue: defaults.questionCount,
     max: availableQuestions,
     unit: 'questions',
   });
   if (!idleMs.ok || !questionCount.ok) {
     const errors = [idleMs, questionCount].flatMap((parsed) => (parsed.ok ? [] : [parsed.error]));
-    return { ok: false, errors };
+    return { ok: false, settings: defaults, errors };
   }
   return { ok: true, settings: { idleMs: idleMs.value, questionCount: questionCount.value } };
 }

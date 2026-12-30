@@ -6,6 +6,8 @@ const IDLE_MS_REFUSAL =
   'BENI_KEEP_WARM_IDLE_MS must be a whole number of milliseconds from 1 to 86400000, not ';
 const QUESTIONS_REFUSAL =
   'BENI_KEEP_WARM_QUESTIONS must be a whole number of questions from 1 to 3, not ';
+// What a refusal leaves for the time limit, for a test that has three questions.
+const DEFAULT_SETTINGS = { idleMs: 15000, questionCount: 3 };
 
 describe('the settings of the keep-warm test that the environment gives', () => {
   it('keeps a pause of 15 s and all the questions when it gives nothing', () => {
@@ -94,6 +96,7 @@ describe('the settings of the keep-warm test that the environment gives', () => 
   ])('refuses %j as the pause, and names the variable, the value and the most', (value, shown) => {
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_IDLE_MS: value }, 3)).toEqual({
       ok: false,
+      settings: DEFAULT_SETTINGS,
       errors: [`${IDLE_MS_REFUSAL}${shown}`],
     });
   });
@@ -113,6 +116,7 @@ describe('the settings of the keep-warm test that the environment gives', () => 
     (value, shown) => {
       expect(parseKeepWarmSettings({ BENI_KEEP_WARM_QUESTIONS: value }, 3)).toEqual({
         ok: false,
+        settings: DEFAULT_SETTINGS,
         errors: [`${QUESTIONS_REFUSAL}${shown}`],
       });
     },
@@ -121,6 +125,7 @@ describe('the settings of the keep-warm test that the environment gives', () => 
   it('gives the most that the pause allows in a message that is pinned word for word', () => {
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_IDLE_MS: '10 minutes' }, 3)).toEqual({
       ok: false,
+      settings: DEFAULT_SETTINGS,
       errors: [
         'BENI_KEEP_WARM_IDLE_MS must be a whole number of milliseconds from 1 to 86400000, not "10 minutes"',
       ],
@@ -130,6 +135,7 @@ describe('the settings of the keep-warm test that the environment gives', () => 
   it('gives the most that the number of questions allows in a message that is pinned word for word', () => {
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_QUESTIONS: '4' }, 3)).toEqual({
       ok: false,
+      settings: DEFAULT_SETTINGS,
       errors: ['BENI_KEEP_WARM_QUESTIONS must be a whole number of questions from 1 to 3, not "4"'],
     });
   });
@@ -141,6 +147,7 @@ describe('the settings of the keep-warm test that the environment gives', () => 
     });
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_QUESTIONS: '6' }, 5)).toEqual({
       ok: false,
+      settings: { idleMs: 15000, questionCount: 5 },
       errors: ['BENI_KEEP_WARM_QUESTIONS must be a whole number of questions from 1 to 5, not "6"'],
     });
   });
@@ -150,6 +157,7 @@ describe('the settings of the keep-warm test that the environment gives', () => 
 
     expect(parseKeepWarmSettings(env, 3)).toEqual({
       ok: false,
+      settings: DEFAULT_SETTINGS,
       errors: [`${IDLE_MS_REFUSAL}"0"`, `${QUESTIONS_REFUSAL}"7"`],
     });
   });
@@ -159,7 +167,20 @@ describe('the settings of the keep-warm test that the environment gives', () => 
 
     expect(parseKeepWarmSettings(env, 3)).toEqual({
       ok: false,
+      settings: DEFAULT_SETTINGS,
       errors: [`${QUESTIONS_REFUSAL}"7"`],
+    });
+  });
+
+  it('leaves the defaults of both settings when it refuses one, the questions as many as the test has', () => {
+    const env = { BENI_KEEP_WARM_IDLE_MS: 'oops', BENI_KEEP_WARM_QUESTIONS: '2' };
+
+    expect(parseKeepWarmSettings(env, 5)).toEqual({
+      ok: false,
+      settings: { idleMs: 15000, questionCount: 5 },
+      errors: [
+        'BENI_KEEP_WARM_IDLE_MS must be a whole number of milliseconds from 1 to 86400000, not "oops"',
+      ],
     });
   });
 });
