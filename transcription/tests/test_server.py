@@ -154,9 +154,14 @@ class ServerTestCase(unittest.TestCase):
     the server calls are mocks, which the tests can ask what they were called with. A class sets
     how long the model may be left alone before the server runs an idle inference, which is none
     by default, and the tests set the server's clock forward with self.clock.
+
+    The loop that serves requests starts with each test, unless its class says that it does not.
+    The server listens from the moment that it is made, so a test of such a class can queue a
+    request first, and then start the loop with _start_serving.
     """
 
     idle_inference_seconds: float = 0
+    serves_at_once = True
 
     def setUp(self) -> None:
         self.memory = Memory()
@@ -175,11 +180,17 @@ class ServerTestCase(unittest.TestCase):
             clock=self.clock,
         )
         self.port: int = self.server.server_address[1]
-        thread = threading.Thread(
+        self._serving: threading.Thread | None = None
+        self.addCleanup(self._stop_server)
+        if self.serves_at_once:
+            self._start_serving()
+
+    def _start_serving(self) -> None:
+        """Starts the loop that takes the requests that wait in the queue, and the later ones."""
+        self._serving = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": POLL_SECONDS}
         )
-        thread.start()
-        self.addCleanup(self._stop_server, thread)
+        self._serving.start()
 
     def _transcribe(self, audio: bytes, language: str | None) -> Transcript:
         """What the engine does with a request: memory comes back, and the transcript is told."""
@@ -192,10 +203,12 @@ class ServerTestCase(unittest.TestCase):
         self.addCleanup(patch.stop)
         return cast(mock.MagicMock, patch.start())
 
-    def _stop_server(self, thread: threading.Thread) -> None:
+    def _stop_server(self) -> None:
         self.silent_inferences.may_end.set()
-        self.server.shutdown()
-        thread.join()
+        # shutdown waits for the loop to end, and would wait forever for one that never began.
+        if self._serving is not None:
+            self.server.shutdown()
+            self._serving.join()
         self.server.server_close()
 
     def _open_warm_period(self) -> None:
