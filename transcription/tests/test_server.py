@@ -1,10 +1,11 @@
 """The API over HTTP, on an engine that does nothing: what a transcription tells of the silent
-inferences, and of the memory that came back.
+inferences, those of a warm period and the idle ones, and of the memory that came back.
 
 The server runs on a free port of the loopback interface, as the service does, and the tests are
 its clients. They time what they send against the wall clock, which the service shares with them.
 The memory counters are the test's: it moves them by what comes back while a silent inference runs
-and while a request is taken, and by what other processes move meanwhile.
+and while a request is taken, and by what other processes move meanwhile. The server's own clock,
+which says when an idle inference is due, is the test's too: it sets it forward, rather than wait.
 """
 
 import http.client
@@ -19,6 +20,7 @@ from unittest import mock
 
 from parakeet_mlx import BaseParakeet
 
+from beni_transcription import server as server_module
 from beni_transcription import warm_period
 from beni_transcription.engine import AudioError, Engine, Transcript
 from beni_transcription.memory import MemoryCounters
@@ -32,6 +34,7 @@ from beni_transcription.server import (
     TRANSCRIPTIONS_PATH,
     WARM_PATH,
     TranscriptionServer,
+    serve,
 )
 from beni_transcription.warm_period import SilentInference
 
@@ -46,6 +49,10 @@ PAUSE_SECONDS = 0.05
 # A warm period shorter than the interval between two silent inferences, which is 0.5 s: only one
 # runs before the period ends at its time limit.
 SHORT_WARM_PERIOD_SECONDS = 0.4
+# How long the server's model may be left alone before it runs an idle inference, in the tests that
+# ask for them, and how long a test waits to see that the server ran none: three polls.
+IDLE_SECONDS = 30
+THREE_POLLS_SECONDS = 3 * POLL_SECONDS
 TRANSCRIPT = Transcript(text="bonjour", audio_seconds=1.0, decode_ms=1, inference_ms=1)
 # What comes back to the process and to the Mac while a silent inference runs, and while a request
 # is taken and transcribed: figures that differ, so that a figure given for the other stands out.
@@ -120,6 +127,19 @@ class SilentInferences:
             raise self.failure
 
 
+class JumpingClock:
+    """The monotonic clock, which a test can set forward at once rather than wait for it."""
+
+    def __init__(self) -> None:
+        self._offset = 0.0
+
+    def __call__(self) -> float:
+        return time.monotonic() + self._offset
+
+    def jump(self, seconds: float) -> None:
+        self._offset += seconds
+
+
 @dataclass(frozen=True)
 class Answer:
     status: int
@@ -131,18 +151,29 @@ class ServerTestCase(unittest.TestCase):
     """A server on a free port, over an engine that does nothing, and the helpers that ask of it.
 
     It holds no test of its own: the classes below build on it. The two methods of the engine that
-    the server calls are mocks, which the tests can ask what they were called with.
+    the server calls are mocks, which the tests can ask what they were called with. A class sets
+    how long the model may be left alone before the server runs an idle inference, which is none
+    by default, and the tests set the server's clock forward with self.clock.
     """
+
+    idle_inference_seconds: float = 0
 
     def setUp(self) -> None:
         self.memory = Memory()
         self.silent_inferences = SilentInferences(self.memory)
+        self.clock = JumpingClock()
         engine = make_engine()
         self.transcribe = self._patch(engine, "transcribe", side_effect=self._transcribe)
         self.infer_silence = self._patch(
             engine, "infer_silence", side_effect=self.silent_inferences
         )
-        self.server = TranscriptionServer(engine, 0, read_memory=self.memory)
+        self.server = TranscriptionServer(
+            engine,
+            0,
+            read_memory=self.memory,
+            idle_inference_seconds=self.idle_inference_seconds,
+            clock=self.clock,
+        )
         self.port: int = self.server.server_address[1]
         thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": POLL_SECONDS}
@@ -178,13 +209,23 @@ class ServerTestCase(unittest.TestCase):
     def _send_while_a_silent_inference_is_held(
         self,
     ) -> tuple[float, http.client.HTTPConnection]:
+        """Sends a request while the server is busy with a silent inference of a warm period.
+
+        The test opens the warm period and holds its first silent inference, and what
+        _send_once_a_silent_inference_is_held says of the request holds.
+        """
+        self.silent_inferences.hold = True
+        self._open_warm_period()
+        return self._send_once_a_silent_inference_is_held()
+
+    def _send_once_a_silent_inference_is_held(
+        self,
+    ) -> tuple[float, http.client.HTTPConnection]:
         """Sends a request while the server is busy with a silent inference that the test holds.
 
         Returns the time at which the request was sent, and its connection. The silent inference
         began before that time and goes on for a pause after it, and the test lets it end.
         """
-        self.silent_inferences.hold = True
-        self._open_warm_period()
         self.assertTrue(self.silent_inferences.began.wait(TIMEOUT_SECONDS))
         time.sleep(PAUSE_SECONDS)
         # The server is busy with the silent inference, so the request waits to be taken.
@@ -193,13 +234,16 @@ class ServerTestCase(unittest.TestCase):
         time.sleep(PAUSE_SECONDS)
         return sent_at, connection
 
-    def _send_transcription(self) -> http.client.HTTPConnection:
-        """Sends a request and returns its connection, which the answer comes back on."""
+    def _send_transcription(self, form: bytes | None = None) -> http.client.HTTPConnection:
+        """Sends a request with the form of the test, or the usual one, and returns its connection.
+
+        The answer comes back on the connection.
+        """
         connection = http.client.HTTPConnection(HOST, self.port, timeout=TIMEOUT_SECONDS)
         connection.request(
             "POST",
             TRANSCRIPTIONS_PATH,
-            body=make_form(),
+            body=make_form() if form is None else form,
             headers={"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"},
         )
         return connection
@@ -424,6 +468,165 @@ class SilentInferenceTellingTest(ServerTestCase):
             [record.getMessage() for record in logs.records],
         )
 
+    def test_runs_none_outside_a_warm_period_however_long_the_model_idles(self) -> None:
+        # The server runs idle inferences only when it is asked to, and this one was not.
+        self.clock.jump(24 * 60 * 60)
+        time.sleep(THREE_POLLS_SECONDS)
+
+        self.infer_silence.assert_not_called()
+
+
+class IdleInferenceTellingTest(ServerTestCase):
+    """The silent inferences that the server runs outside a warm period when it is asked to."""
+
+    idle_inference_seconds = IDLE_SECONDS
+
+    def test_runs_one_between_requests_once_the_model_has_idled_that_long(self) -> None:
+        self.clock.jump(IDLE_SECONDS / 2)
+        time.sleep(THREE_POLLS_SECONDS)
+        self.infer_silence.assert_not_called()
+
+        self.clock.jump(IDLE_SECONDS / 2)
+
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
+        self.infer_silence.assert_called_once_with(warm_period.SILENCE_SECONDS)
+
+    def test_tells_the_idle_inference_that_a_request_came_during(self) -> None:
+        self.silent_inferences.hold = True
+        self.clock.jump(IDLE_SECONDS)
+        sent_at, connection = self._send_once_a_silent_inference_is_held()
+        self.silent_inferences.may_end.set()
+
+        answer = read_answer(connection)
+
+        inference = read_silent_inference(answer.server_timing)
+        self.assertEqual(answer.status, 200)
+        self.assertEqual(answer.body, {"text": "bonjour"})
+        self.assertIsNotNone(inference)
+        assert inference is not None
+        self.assertFalse(inference.failed)
+        self.assertEqual(inference.memory, DURING_A_SILENT_INFERENCE)
+        self.assertLessEqual(inference.started_at, sent_at)
+        self.assertGreaterEqual(ended_at(inference), sent_at + PAUSE_SECONDS / 2)
+        self.assertGreaterEqual(inference.seconds, 2 * PAUSE_SECONDS - 0.01)
+
+    def test_tells_that_the_idle_inference_that_a_request_came_during_failed(self) -> None:
+        self.silent_inferences.failure = RuntimeError("the GPU failed")
+        self.silent_inferences.hold = True
+        self.clock.jump(IDLE_SECONDS)
+        sent_at, connection = self._send_once_a_silent_inference_is_held()
+
+        # The idle inference fails once the test lets it end, and the service goes on.
+        with self.assertLogs("beni_transcription.warm_period", level="ERROR"):
+            self.silent_inferences.may_end.set()
+            answer = read_answer(connection)
+        next_answer = read_answer(self._send_transcription())
+
+        inference = read_silent_inference(answer.server_timing)
+        self.assertEqual(answer.status, 200)
+        self.assertEqual(answer.body, {"text": "bonjour"})
+        assert answer.server_timing is not None
+        self.assertIn(f'desc="{FAILED_DESCRIPTION}"', answer.server_timing)
+        assert inference is not None
+        self.assertTrue(inference.failed)
+        self.assertEqual(inference.memory, DURING_A_SILENT_INFERENCE)
+        self.assertLessEqual(inference.started_at, sent_at)
+        self.assertGreaterEqual(ended_at(inference), sent_at + PAUSE_SECONDS / 2)
+        self.assertEqual(next_answer.status, 200)
+        self.assertIsNone(read_silent_inference(next_answer.server_timing))
+
+    def test_tells_the_idle_inference_to_a_request_that_came_after(self) -> None:
+        self.clock.jump(IDLE_SECONDS)
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
+        time.sleep(PAUSE_SECONDS)
+        sent_at = time.time()
+
+        answer = read_answer(self._send_transcription())
+
+        inference = read_silent_inference(answer.server_timing)
+        self.assertEqual(answer.status, 200)
+        self.assertEqual(answer.body, {"text": "bonjour"})
+        self.assertIsNotNone(inference)
+        assert inference is not None
+        self.assertEqual(inference.memory, DURING_A_SILENT_INFERENCE)
+        # It was over before the request was sent, which waited for no silent inference.
+        self.assertLessEqual(ended_at(inference), sent_at)
+        self.assertGreaterEqual(inference.seconds, INFERENCE_SECONDS)
+
+    def test_counts_a_request_that_it_served_as_a_touch_of_the_model(self) -> None:
+        self.clock.jump(IDLE_SECONDS / 2)
+        read_answer(self._send_transcription())
+
+        # The model has idled since the server started for as long as it takes, but only for half
+        # of that since the request.
+        self.clock.jump(IDLE_SECONDS / 2)
+        time.sleep(THREE_POLLS_SECONDS)
+        self.infer_silence.assert_not_called()
+
+        self.clock.jump(IDLE_SECONDS / 2)
+
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
+
+    def test_counts_a_request_that_the_engine_refused_as_a_touch_of_the_model(self) -> None:
+        self.transcribe.side_effect = AudioError("not audio")
+        self.clock.jump(IDLE_SECONDS / 2)
+        refused = read_answer(self._send_transcription())
+
+        self.clock.jump(IDLE_SECONDS / 2)
+        time.sleep(THREE_POLLS_SECONDS)
+
+        self.assertEqual(refused.status, 400)
+        self.infer_silence.assert_not_called()
+
+    def test_does_not_count_a_request_that_was_refused_before_it_reached_the_engine(self) -> None:
+        self.clock.jump(IDLE_SECONDS / 2)
+        refused = read_answer(self._send_transcription(make_form_without_a_file()))
+
+        # The model has not been touched since the server started, so it is due at the end.
+        self.clock.jump(IDLE_SECONDS / 2)
+
+        self.assertEqual(refused.status, 400)
+        self.assertTrue(self.silent_inferences.ended.wait(TIMEOUT_SECONDS))
+        self.transcribe.assert_not_called()
+
+
+class IdleInferenceLogTest(unittest.TestCase):
+    """What the server says at its start of the idle inferences that it will run."""
+
+    def test_says_how_often_it_runs_them_when_asked_to(self) -> None:
+        with self.assertLogs("beni_transcription.server", level="INFO") as logs:
+            transcription_server = TranscriptionServer(
+                make_engine(), 0, idle_inference_seconds=IDLE_SECONDS
+            )
+        self.addCleanup(transcription_server.server_close)
+
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            ["idle inference about every 30 s outside a warm period"],
+        )
+
+    def test_says_nothing_of_them_when_not_asked_to(self) -> None:
+        with self.assertNoLogs("beni_transcription.server", level="INFO"):
+            transcription_server = TranscriptionServer(make_engine(), 0)
+        self.addCleanup(transcription_server.server_close)
+
+
+class ServeTest(unittest.TestCase):
+    def test_gives_the_server_the_time_after_which_it_runs_an_idle_inference(self) -> None:
+        engine = make_engine()
+        with (
+            mock.patch.object(server_module, "TranscriptionServer") as transcription_server,
+            self.assertLogs("beni_transcription.server", level="INFO") as logs,
+        ):
+            # The loop is interrupted as it begins, as it is by the presenter's Ctrl-C.
+            serving = transcription_server.return_value.__enter__.return_value
+            serving.serve_forever.side_effect = KeyboardInterrupt
+
+            serve(engine, 0, IDLE_SECONDS)
+
+        transcription_server.assert_called_once_with(engine, 0, idle_inference_seconds=IDLE_SECONDS)
+        self.assertEqual(logs.records[-1].getMessage(), "stopped")
+
 
 def make_engine() -> Engine:
     """A real engine around a stand-in for the model, as test_load_engine.py has one.
@@ -443,6 +646,17 @@ def make_form() -> bytes:
         "Content-Type: audio/wav\r\n"
         "\r\n"
         "not read\r\n"
+        f"--{BOUNDARY}--\r\n"
+    ).encode()
+
+
+def make_form_without_a_file() -> bytes:
+    """A form that the service refuses before it reaches the engine: it has no file."""
+    return (
+        f"--{BOUNDARY}\r\n"
+        'Content-Disposition: form-data; name="language"\r\n'
+        "\r\n"
+        "fr\r\n"
         f"--{BOUNDARY}--\r\n"
     ).encode()
 
