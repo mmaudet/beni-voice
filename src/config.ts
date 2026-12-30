@@ -132,7 +132,7 @@ export type ConfigResult =
 type Env = Readonly<Record<string, string | undefined>>;
 
 /** A setting from the environment when it is set there, otherwise from the config file. */
-interface Setting {
+export interface Setting {
   readonly value: unknown;
   readonly source: string;
 }
@@ -143,7 +143,8 @@ interface Rejection {
 }
 
 /** A setting's checked value, or why it cannot be used. */
-type Parsed<T extends string | number> = { readonly ok: true; readonly value: T } | Rejection;
+export type Parsed<T extends string | number> =
+  { readonly ok: true; readonly value: T } | Rejection;
 
 /** A group of settings' checked values, or why those that cannot be used cannot. */
 type ParsedGroup<T extends object> =
@@ -540,7 +541,7 @@ function parseChoice<Choice extends string>(
 }
 
 /** A whole number in a range: a number in the config file, or digits in the environment. */
-function parseWholeNumber(
+export function parseWholeNumber(
   setting: Setting,
   range: { readonly min: number; readonly max: number; readonly expected: string },
 ): Parsed<number> {
