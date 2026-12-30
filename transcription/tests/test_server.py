@@ -127,7 +127,13 @@ class Answer:
     server_timing: str | None
 
 
-class SilentInferenceTellingTest(unittest.TestCase):
+class ServerTestCase(unittest.TestCase):
+    """A server on a free port, over an engine that does nothing, and the helpers that ask of it.
+
+    It holds no test of its own: the classes below build on it. The two methods of the engine that
+    the server calls are mocks, which the tests can ask what they were called with.
+    """
+
     def setUp(self) -> None:
         self.memory = Memory()
         self.silent_inferences = SilentInferences(self.memory)
@@ -144,6 +150,62 @@ class SilentInferenceTellingTest(unittest.TestCase):
         thread.start()
         self.addCleanup(self._stop_server, thread)
 
+    def _transcribe(self, audio: bytes, language: str | None) -> Transcript:
+        """What the engine does with a request: memory comes back, and the transcript is told."""
+        self.memory.bring_back(DURING_A_REQUEST)
+        return TRANSCRIPT
+
+    def _patch(self, engine: Engine, method: str, **behavior: Any) -> mock.MagicMock:
+        """Replaces a method of the engine until the end of the test, and returns the mock."""
+        patch = mock.patch.object(engine, method, **behavior)
+        self.addCleanup(patch.stop)
+        return cast(mock.MagicMock, patch.start())
+
+    def _stop_server(self, thread: threading.Thread) -> None:
+        self.silent_inferences.may_end.set()
+        self.server.shutdown()
+        thread.join()
+        self.server.server_close()
+
+    def _open_warm_period(self) -> None:
+        connection = http.client.HTTPConnection(HOST, self.port, timeout=TIMEOUT_SECONDS)
+        connection.request("POST", WARM_PATH)
+        response = connection.getresponse()
+        response.read()
+        connection.close()
+        self.assertEqual(response.status, 200)
+
+    def _send_while_a_silent_inference_is_held(
+        self,
+    ) -> tuple[float, http.client.HTTPConnection]:
+        """Sends a request while the server is busy with a silent inference that the test holds.
+
+        Returns the time at which the request was sent, and its connection. The silent inference
+        began before that time and goes on for a pause after it, and the test lets it end.
+        """
+        self.silent_inferences.hold = True
+        self._open_warm_period()
+        self.assertTrue(self.silent_inferences.began.wait(TIMEOUT_SECONDS))
+        time.sleep(PAUSE_SECONDS)
+        # The server is busy with the silent inference, so the request waits to be taken.
+        sent_at = time.time()
+        connection = self._send_transcription()
+        time.sleep(PAUSE_SECONDS)
+        return sent_at, connection
+
+    def _send_transcription(self) -> http.client.HTTPConnection:
+        """Sends a request and returns its connection, which the answer comes back on."""
+        connection = http.client.HTTPConnection(HOST, self.port, timeout=TIMEOUT_SECONDS)
+        connection.request(
+            "POST",
+            TRANSCRIPTIONS_PATH,
+            body=make_form(),
+            headers={"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"},
+        )
+        return connection
+
+
+class SilentInferenceTellingTest(ServerTestCase):
     def test_tells_of_no_silent_inference_to_a_request_that_none_preceded(self) -> None:
         answer = read_answer(self._send_transcription())
 
@@ -361,60 +423,6 @@ class SilentInferenceTellingTest(unittest.TestCase):
             " process_minor_faults=11 host_swap_ins=0 host_decompressions=9",
             [record.getMessage() for record in logs.records],
         )
-
-    def _transcribe(self, audio: bytes, language: str | None) -> Transcript:
-        """What the engine does with a request: memory comes back, and the transcript is told."""
-        self.memory.bring_back(DURING_A_REQUEST)
-        return TRANSCRIPT
-
-    def _patch(self, engine: Engine, method: str, **behavior: Any) -> mock.MagicMock:
-        """Replaces a method of the engine until the end of the test, and returns the mock."""
-        patch = mock.patch.object(engine, method, **behavior)
-        self.addCleanup(patch.stop)
-        return cast(mock.MagicMock, patch.start())
-
-    def _stop_server(self, thread: threading.Thread) -> None:
-        self.silent_inferences.may_end.set()
-        self.server.shutdown()
-        thread.join()
-        self.server.server_close()
-
-    def _open_warm_period(self) -> None:
-        connection = http.client.HTTPConnection(HOST, self.port, timeout=TIMEOUT_SECONDS)
-        connection.request("POST", WARM_PATH)
-        response = connection.getresponse()
-        response.read()
-        connection.close()
-        self.assertEqual(response.status, 200)
-
-    def _send_while_a_silent_inference_is_held(
-        self,
-    ) -> tuple[float, http.client.HTTPConnection]:
-        """Sends a request while the server is busy with a silent inference that the test holds.
-
-        Returns the time at which the request was sent, and its connection. The silent inference
-        began before that time and goes on for a pause after it, and the test lets it end.
-        """
-        self.silent_inferences.hold = True
-        self._open_warm_period()
-        self.assertTrue(self.silent_inferences.began.wait(TIMEOUT_SECONDS))
-        time.sleep(PAUSE_SECONDS)
-        # The server is busy with the silent inference, so the request waits to be taken.
-        sent_at = time.time()
-        connection = self._send_transcription()
-        time.sleep(PAUSE_SECONDS)
-        return sent_at, connection
-
-    def _send_transcription(self) -> http.client.HTTPConnection:
-        """Sends a request and returns its connection, which the answer comes back on."""
-        connection = http.client.HTTPConnection(HOST, self.port, timeout=TIMEOUT_SECONDS)
-        connection.request(
-            "POST",
-            TRANSCRIPTIONS_PATH,
-            body=make_form(),
-            headers={"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"},
-        )
-        return connection
 
 
 def make_engine() -> Engine:
