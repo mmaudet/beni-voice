@@ -5,6 +5,8 @@
  * a long silence, with the same audio as every other run of the test.
  */
 
+import { type Parsed, parseWholeNumber } from '../config.ts';
+
 const IDLE_MS_ENV = 'BENI_KEEP_WARM_IDLE_MS';
 const QUESTIONS_ENV = 'BENI_KEEP_WARM_QUESTIONS';
 
@@ -56,14 +58,12 @@ export function parseKeepWarmSettings(
   availableQuestions: number,
 ): ParsedKeepWarmSettings {
   const defaults: KeepWarmSettings = { idleMs: DEFAULT_IDLE_MS, questionCount: availableQuestions };
-  const idleMs = parseWholeNumber(env[IDLE_MS_ENV], {
-    variable: IDLE_MS_ENV,
+  const idleMs = parseVariable(env, IDLE_MS_ENV, {
     defaultValue: defaults.idleMs,
     max: MAX_IDLE_MS,
     unit: 'milliseconds',
   });
-  const questionCount = parseWholeNumber(env[QUESTIONS_ENV], {
-    variable: QUESTIONS_ENV,
+  const questionCount = parseVariable(env, QUESTIONS_ENV, {
     defaultValue: defaults.questionCount,
     max: availableQuestions,
     unit: 'questions',
@@ -85,7 +85,6 @@ export function computeTimeLimitMs(idleMs: number, speakingMs: readonly number[]
 }
 
 interface WholeNumberRule {
-  readonly variable: string;
   /** What the test takes when the environment does not give the variable. */
   readonly defaultValue: number;
   readonly max: number;
@@ -93,22 +92,25 @@ interface WholeNumberRule {
   readonly unit: string;
 }
 
-type ParsedWholeNumber =
-  { readonly ok: true; readonly value: number } | { readonly ok: false; readonly error: string };
-
-/** A whole number from 1 to the most, written in digits only, or the default of a variable not set. */
-function parseWholeNumber(value: string | undefined, rule: WholeNumberRule): ParsedWholeNumber {
+/**
+ * The whole number that a variable gives, from 1 to the most, written in digits only, as the config
+ * reads one, or the default of a variable that is not set.
+ */
+function parseVariable(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  rule: WholeNumberRule,
+): Parsed<number> {
+  const value = env[name];
   if (value === undefined) {
     return { ok: true, value: rule.defaultValue };
   }
-  const number = /^\d+$/.test(value) ? Number(value) : Number.NaN;
-  if (!Number.isInteger(number) || number < 1 || number > rule.max) {
-    return {
-      ok: false,
-      error:
-        `${rule.variable} must be a whole number of ${rule.unit} from 1 to ${String(rule.max)}, ` +
-        `not ${JSON.stringify(value)}`,
-    };
-  }
-  return { ok: true, value: number };
+  return parseWholeNumber(
+    { value, source: name },
+    {
+      min: 1,
+      max: rule.max,
+      expected: `a whole number of ${rule.unit} from 1 to ${String(rule.max)}`,
+    },
+  );
 }
