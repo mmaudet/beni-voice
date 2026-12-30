@@ -18,6 +18,11 @@ import type {
   TurnEvent,
 } from '../conversation/ports.ts';
 import {
+  computeTimeLimitMs,
+  DEFAULT_IDLE_MS,
+  parseKeepWarmSettings,
+} from './keep-warm-settings.ts';
+import {
   ALWAYS_SPEAKING,
   computeMedian,
   describeLoad,
@@ -56,8 +61,13 @@ import {
 // still fails only on the median of the slowdowns. Each turn's line is also written to stderr as
 // soon as the turn is measured, so that a run that exceeds the test's time limit, and so gives no
 // notice, still shows the turns that it measured.
+//
+// By default the pause before each question is 15 s and the test asks all its questions, as the
+// self-test runs it. BENI_KEEP_WARM_IDLE_MS and BENI_KEEP_WARM_QUESTIONS give another pause, in
+// milliseconds, and how many of the questions it asks, the first ones (see keep-warm-settings.ts),
+// so that one question after 10 minutes of idle can be measured against a service of its own, with
+// the same audio as any other run of the test (#226). Its time limit follows from both.
 
-const IDLE_MS = 15_000;
 /**
  * The most that the median of the turns' slowdowns may be: how much longer a question asked after
  * a pause takes than the same audio transcribed again at once. The load slows a turn after the
@@ -67,7 +77,10 @@ const IDLE_MS = 15_000;
  * when requests follow each other.
  */
 const AFTER_PAUSE_MARGIN_MS = 200;
-/** Questions of 2 to 5 s, one per turn, with how long Thomas takes to say each. */
+/**
+ * Questions of 2 to 5 s, one per turn, with how long Thomas takes to say each. The test asks the
+ * first ones of them when the environment says how many.
+ */
 const QUESTIONS: readonly { text: string; speakingMs: number; keyWords: readonly string[] }[] = [
   {
     text: "Qu'est-ce que j'ai à l'agenda demain matin ?",
@@ -85,7 +98,18 @@ const QUESTIONS: readonly { text: string; speakingMs: number; keyWords: readonly
     keyWords: ['messages', 'mentionn'],
   },
 ];
-const SPEAKING_MS = QUESTIONS.reduce((total, question) => total + question.speakingMs, 0);
+
+const SETTINGS = parseKeepWarmSettings(process.env, QUESTIONS.length);
+// A setting that the environment gets wrong fails the test, with its message, once it runs. The
+// time limit is read before that, and is then the default's.
+const { idleMs: IDLE_MS, questions: QUESTION_COUNT } = SETTINGS.ok
+  ? SETTINGS.settings
+  : { idleMs: DEFAULT_IDLE_MS, questions: QUESTIONS.length };
+const ASKED_QUESTIONS = QUESTIONS.slice(0, QUESTION_COUNT);
+const TIME_LIMIT_MS = computeTimeLimitMs(
+  IDLE_MS,
+  ASKED_QUESTIONS.map(({ speakingMs }) => speakingMs),
+);
 
 /** A request to the transcription service, as the conversation sent it, and what it came to. */
 interface TranscriptionRequest {
@@ -139,14 +163,17 @@ interface Turn {
 describe('questions asked after a pause', () => {
   it(
     `are transcribed with a median slowdown of at most ${String(AFTER_PAUSE_MARGIN_MS)} ms against the same audio again at once`,
-    { timeout: QUESTIONS.length * IDLE_MS + SPEAKING_MS + 30_000 },
+    { timeout: TIME_LIMIT_MS },
     async ({ annotate }) => {
+      if (!SETTINGS.ok) {
+        throw new Error(SETTINGS.errors.join('; '));
+      }
       const config = await fetchTestConfig();
       const session = new AbortController();
       const tempDir = makeTestTempDir();
       try {
         const questions: Uint8Array[] = [];
-        for (const question of QUESTIONS) {
+        for (const question of ASKED_QUESTIONS) {
           questions.push(
             await fetchSpokenQuestion(question.text, config.voices.say.fr, tempDir, session.signal),
           );
@@ -212,7 +239,7 @@ describe('questions asked after a pause', () => {
         // for a warm period may come after its turn's transcription (see makeKeepWarmObserver).
         let turnDescriptions: string[];
         try {
-          for (const [index, question] of QUESTIONS.entries()) {
+          for (const [index, question] of ASKED_QUESTIONS.entries()) {
             const shownBefore = shown.length;
             const sentBefore = sent.length;
             await sleep(IDLE_MS);
@@ -253,8 +280,8 @@ describe('questions asked after a pause', () => {
         }
         expect(shown.filter((event) => event.type === 'problem')).toEqual([]);
         const heard = shown.flatMap((event) => (event.type === 'heard' ? [event.text] : []));
-        expect(heard).toHaveLength(QUESTIONS.length);
-        QUESTIONS.forEach((question, turn) => {
+        expect(heard).toHaveLength(ASKED_QUESTIONS.length);
+        ASKED_QUESTIONS.forEach((question, turn) => {
           for (const word of question.keyWords) {
             expect(heard[turn]?.toLowerCase()).toContain(word);
           }
