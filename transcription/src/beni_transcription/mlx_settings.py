@@ -9,6 +9,14 @@ import os
 
 BYTES_PER_GIB = 1024**3
 
+# What `serve` asks of MLX when the command line says nothing (#226). The size fits the model,
+# mlx-community/parakeet-tdt-0.6b-v3: it is what MLX holds once that model is warm, rounded up to
+# the next hundredth of a GiB. The startup log gives that figure and the limit on one line, so it
+# shows when the size no longer fits. The refresh goes with the limit and is 0 without one, as it
+# would do nothing. The comparison that chose both is on #232.
+DEFAULT_WIRED_LIMIT_GIB = 1.20
+DEFAULT_RESIDENCY_REFRESH_MS = 1000
+
 # The variable that MLX reads, as its Metal device starts, for how often its refresh thread asks the
 # Mac again to keep resident what MLX wired. MLX reads it with atoi into an int (get_env in
 # mlx/config.cpp at v0.32.5), so its largest value is that of a 32-bit int: on macOS 27.3, on
@@ -24,24 +32,25 @@ def wired_limit_bytes(gibibytes: float) -> int:
 
 
 def set_residency_refresh(milliseconds: int) -> None:
-    """Sets how often MLX's refresh thread asks again for residency, when a refresh is asked for.
+    """Writes how often MLX's refresh thread asks again for residency into the environment.
 
-    0 sets nothing and leaves the environment as it is. MLX reads the interval once, as its Metal
-    device starts, which is as mlx.core is imported, so this must run before anything imports it.
+    The command line alone decides, so the interval goes in whatever it is, 0 included, over
+    whatever the environment holds: a variable that the shell exports cannot start the thread when
+    the command line turned the refresh off. MLX starts the thread only above 0, so 0 is the refresh
+    off, and writing it does not rely on what MLX does with a variable that is not set. MLX reads
+    the interval once, as its Metal device starts, which is as mlx.core is imported, so this must
+    run before anything imports it.
     """
-    if milliseconds > 0:
-        os.environ[RESIDENCY_REFRESH_VARIABLE] = str(milliseconds)
+    os.environ[RESIDENCY_REFRESH_VARIABLE] = str(milliseconds)
 
 
-def describe_residency_refresh(set_milliseconds: int) -> str:
-    """What the environment holds for MLX's residency refresh, and who set it, in words for the log.
+def describe_residency_refresh() -> str:
+    """What the environment holds for MLX's residency refresh, in words for the log.
 
-    set_milliseconds is the interval that the service set, 0 when it set none. MLX read the variable
-    as its device started, and the service changes it only before that, so the environment still
-    holds what MLX read, whoever put it there: the service, with the option, or what started it.
+    The command line writes the interval, 0 included, before anything imports MLX, and MLX reads
+    it as its device starts, so the environment still holds what MLX read.
     """
     held = os.environ.get(RESIDENCY_REFRESH_VARIABLE)
     if held is None:
         return f"no {RESIDENCY_REFRESH_VARIABLE} in the environment"
-    who = "set by the service" if set_milliseconds > 0 else "not set by the service"
-    return f"{RESIDENCY_REFRESH_VARIABLE}={held} in the environment, {who}"
+    return f"{RESIDENCY_REFRESH_VARIABLE}={held} in the environment"

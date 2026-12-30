@@ -1,5 +1,8 @@
 """The Mac that the tests of the engine and of the command line fake, and what MLX reads there.
 
+It holds facts, and imports neither MLX nor the engine. fake_loading.py fakes the loading of the
+model around this Mac.
+
 The tests import this module by its plain name. That works when they run as the README says,
 with `python -m unittest discover -s tests`, which puts this directory on the path. It does not
 work with `python -m unittest tests.test_cli`.

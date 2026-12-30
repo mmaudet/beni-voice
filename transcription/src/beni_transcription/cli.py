@@ -8,6 +8,8 @@ import sys
 import time
 
 from beni_transcription.mlx_settings import (
+    DEFAULT_RESIDENCY_REFRESH_MS,
+    DEFAULT_WIRED_LIMIT_GIB,
     MAX_RESIDENCY_REFRESH_MS,
     set_residency_refresh,
     wired_limit_bytes,
@@ -58,7 +60,7 @@ def _serve(args: argparse.Namespace) -> None:
 
     started = time.perf_counter()
     try:
-        engine = load_engine(args.wired_limit_bytes, residency_refresh_ms=args.residency_refresh_ms)
+        engine = load_engine(args.wired_limit_bytes)
     except ModelNotDownloadedError:
         sys.exit(
             f"The model {MODEL_ID} is not in the local cache. "
@@ -107,25 +109,33 @@ def _parse_args() -> argparse.Namespace:
     serve_command.add_argument(
         "--wired-limit-gib",
         type=_parse_gibibytes,
-        default=0.0,
+        default=DEFAULT_WIRED_LIMIT_GIB,
         metavar="N",
         help=(
             "set MLX's wired limit to N GiB before the model loads, so that MLX keeps up to that "
             "much of the memory that it allocates resident, which the Mac then can neither "
             "compress nor swap out; the Mac's own limit is the most that it allows; "
-            "the default, 0, sets none"
+            f"the default is {DEFAULT_WIRED_LIMIT_GIB:.2f} GiB, which fits the model and costs "
+            "about 1 GiB of wired memory for each running service; "
+            "0 sets none, and the residency refresh, which would do nothing without one, is off too"
         ),
     )
     serve_command.add_argument(
         "--residency-refresh-ms",
         type=_parse_residency_refresh_ms,
-        default=0,
+        # None, so that a refresh that was not given can be told from one that was: it takes the
+        # default after parsing, below.
+        default=None,
         metavar="N",
         help=(
-            "needs a wired limit above 0 bytes from --wired-limit-gib: set MLX's residency refresh "
-            "to N ms before MLX starts its device, so that a thread of MLX asks the Mac again, "
-            "every N ms, to keep resident the memory that MLX wired, at the cost of waking that "
-            "thread that often; the default, 0, sets none"
+            "set MLX's residency refresh to N ms before MLX starts its device, so that a thread of "
+            "MLX asks the Mac again, every N ms, to keep resident the memory that MLX wired, at "
+            "the cost of waking that thread that often; "
+            f"the default is {DEFAULT_RESIDENCY_REFRESH_MS} ms, and 0 when --wired-limit-gib "
+            "gives no wired limit above 0 bytes, since the refresh would do nothing without one, "
+            "and an N above 0 is refused then; 0 turns the refresh off and keeps the wired limit; "
+            "the command line decides, whatever MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS the shell "
+            "holds"
         ),
     )
     commands.add_parser(
@@ -134,9 +144,14 @@ def _parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.command == "serve":
         # The wired limit that counts is the one in whole bytes, which is what the engine gets: a
-        # number of GiB that rounds to 0 bytes sets none, and so it is for the refusal below.
+        # number of GiB that rounds to 0 bytes sets none, and so it is for the refresh below.
         args.wired_limit_bytes = wired_limit_bytes(args.wired_limit_gib)
-        if args.residency_refresh_ms > 0 and args.wired_limit_bytes == 0:
+        has_wired_limit = args.wired_limit_bytes > 0
+        if args.residency_refresh_ms is None:
+            # Not given: the default, which goes with the wired limit and drops to 0 with it, as
+            # the refresh would do nothing without one. A 0 that was given is not None, and stays.
+            args.residency_refresh_ms = DEFAULT_RESIDENCY_REFRESH_MS if has_wired_limit else 0
+        elif args.residency_refresh_ms > 0 and not has_wired_limit:
             serve_command.error(
                 f"--residency-refresh-ms {args.residency_refresh_ms} is refused without a wired "
                 "limit above 0 bytes, which --wired-limit-gib gives: MLX's refresh thread asks "
