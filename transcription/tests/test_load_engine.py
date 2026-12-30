@@ -7,13 +7,13 @@ import os
 import unittest
 from unittest import mock
 
-from fake_mac import (
+from fake_loading import (
     CALLS_WITHOUT_A_WIRED_LIMIT,
-    MACS_LIMIT_BYTES,
-    REFUSAL_OF_20_GIB,
-    RESIDENCY_REFRESH_VARIABLE,
+    OwnEnvironmentTestCase,
+    calls_with_a_wired_limit,
     faked_loading,
 )
+from fake_mac import MACS_LIMIT_BYTES, REFUSAL_OF_20_GIB, RESIDENCY_REFRESH_VARIABLE
 
 from beni_transcription import engine
 from beni_transcription.engine import WiredLimitTooHighError, load_engine
@@ -22,15 +22,7 @@ from beni_transcription.mlx_settings import BYTES_PER_GIB
 WIRED_LIMIT_BYTES = 4 * BYTES_PER_GIB
 
 
-class LoadEngineTest(unittest.TestCase):
-    def setUp(self) -> None:
-        # The log tells what the environment holds for MLX's residency refresh. Each test starts
-        # with none, whatever the shell that runs the tests exports, and puts the environment back.
-        environment = mock.patch.dict(os.environ)
-        environment.start()
-        self.addCleanup(environment.stop)
-        os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
-
+class LoadEngineTest(OwnEnvironmentTestCase):
     def test_caps_the_cache_before_the_model_loads_and_empties_it_once_the_model_is_warm(
         self,
     ) -> None:
@@ -50,10 +42,7 @@ class LoadEngineTest(unittest.TestCase):
         with faked_loading() as manager:
             load_engine(WIRED_LIMIT_BYTES)
 
-        self.assertEqual(
-            manager.mock_calls,
-            [mock.call.set_wired_limit(WIRED_LIMIT_BYTES), *CALLS_WITHOUT_A_WIRED_LIMIT],
-        )
+        self.assertEqual(manager.mock_calls, calls_with_a_wired_limit(WIRED_LIMIT_BYTES))
 
     def test_sets_a_wired_limit_that_is_all_that_the_mac_allows(self) -> None:
         with faked_loading() as manager:
@@ -111,10 +100,7 @@ class LoadEngineTest(unittest.TestCase):
             load_engine(WIRED_LIMIT_BYTES, residency_refresh_ms=1000)
 
         self.assertNotIn(RESIDENCY_REFRESH_VARIABLE, os.environ)
-        self.assertEqual(
-            manager.mock_calls,
-            [mock.call.set_wired_limit(WIRED_LIMIT_BYTES), *CALLS_WITHOUT_A_WIRED_LIMIT],
-        )
+        self.assertEqual(manager.mock_calls, calls_with_a_wired_limit(WIRED_LIMIT_BYTES))
 
     def test_logs_the_memory_that_mlx_holds_once_warm_and_that_it_set_no_wired_limit(self) -> None:
         with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:

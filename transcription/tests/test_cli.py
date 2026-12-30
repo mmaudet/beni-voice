@@ -23,13 +23,13 @@ from typing import Any
 from unittest import mock
 
 import mlx.core as mx
-from fake_mac import (
+from fake_loading import (
     CALLS_WITHOUT_A_WIRED_LIMIT,
-    MAC_DEVICE_INFO,
-    REFUSAL_OF_20_GIB,
-    RESIDENCY_REFRESH_VARIABLE,
+    OwnEnvironmentTestCase,
+    calls_with_a_wired_limit,
     faked_loading,
 )
+from fake_mac import MAC_DEVICE_INFO, REFUSAL_OF_20_GIB, RESIDENCY_REFRESH_VARIABLE
 
 from beni_transcription import cli, engine, server
 
@@ -226,21 +226,7 @@ class ServeCommandTest(unittest.TestCase):
         self.assertIn("the default is 1000 ms", help_text)
 
 
-class RunsServeTestCase(unittest.TestCase):
-    """A test that runs main for serve, which sets MLX's refresh variable in this process.
-
-    Each test starts with none in the environment, whatever the shell that runs the tests exports,
-    and the environment is put back as it was.
-    """
-
-    def setUp(self) -> None:
-        environment = mock.patch.dict(os.environ)
-        environment.start()
-        self.addCleanup(environment.stop)
-        os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
-
-
-class ServeWiredLimitTest(RunsServeTestCase):
+class ServeWiredLimitTest(OwnEnvironmentTestCase):
     def test_gives_the_engine_the_wired_limit_in_bytes_and_the_refresh_that_goes_with_it(
         self,
     ) -> None:
@@ -312,7 +298,7 @@ def imports_noted_with_the_refresh_in_the_environment() -> Iterator[list[tuple[s
         yield noted
 
 
-class ServeResidencyRefreshTest(RunsServeTestCase):
+class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
     def test_tells_the_engine_the_interval_that_it_set(self) -> None:
         # An interval that is not the default, so that the default would not pass for it.
         load_engine = serve_with_nothing_loaded(
@@ -420,7 +406,7 @@ class ServeResidencyRefreshTest(RunsServeTestCase):
             serve.assert_not_called()
 
 
-class ServeStartupTest(RunsServeTestCase):
+class ServeStartupTest(OwnEnvironmentTestCase):
     """What serve asks of MLX, and what its startup log says, with the real engine on a faked Mac.
 
     Only what the Mac says, MLX's calls, the model's loader and the server are faked.
@@ -443,10 +429,7 @@ class ServeStartupTest(RunsServeTestCase):
     ) -> None:
         calls, log = self.serve_with_the_mac_faked()
 
-        self.assertEqual(
-            calls.mock_calls,
-            [mock.call.set_wired_limit(DEFAULT_WIRED_LIMIT_BYTES), *CALLS_WITHOUT_A_WIRED_LIMIT],
-        )
+        self.assertEqual(calls.mock_calls, calls_with_a_wired_limit(DEFAULT_WIRED_LIMIT_BYTES))
         self.assertEqual(
             log,
             [
@@ -474,10 +457,7 @@ class ServeStartupTest(RunsServeTestCase):
     def test_keeps_the_wired_limit_and_sets_no_refresh_with_a_refresh_of_0(self) -> None:
         calls, log = self.serve_with_the_mac_faked("--residency-refresh-ms", "0")
 
-        self.assertEqual(
-            calls.mock_calls,
-            [mock.call.set_wired_limit(DEFAULT_WIRED_LIMIT_BYTES), *CALLS_WITHOUT_A_WIRED_LIMIT],
-        )
+        self.assertEqual(calls.mock_calls, calls_with_a_wired_limit(DEFAULT_WIRED_LIMIT_BYTES))
         self.assertNotIn(RESIDENCY_REFRESH_VARIABLE, os.environ)
         self.assertEqual(
             log[0],
