@@ -11,14 +11,14 @@ describe('the settings of the keep-warm test that the environment gives', () => 
   it('keeps a pause of 15 s and all the questions when it gives nothing', () => {
     expect(parseKeepWarmSettings({}, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 15000, questions: 3 },
+      settings: { idleMs: 15000, questionCount: 3 },
     });
   });
 
   it('keeps as many questions as the test has, whatever that number is', () => {
     expect(parseKeepWarmSettings({}, 5)).toEqual({
       ok: true,
-      settings: { idleMs: 15000, questions: 5 },
+      settings: { idleMs: 15000, questionCount: 5 },
     });
   });
 
@@ -27,40 +27,40 @@ describe('the settings of the keep-warm test that the environment gives', () => 
 
     expect(parseKeepWarmSettings(env, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 600000, questions: 1 },
+      settings: { idleMs: 600000, questionCount: 1 },
     });
   });
 
   it('takes the pause alone and keeps all the questions', () => {
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_IDLE_MS: '90000' }, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 90000, questions: 3 },
+      settings: { idleMs: 90000, questionCount: 3 },
     });
   });
 
   it('takes the number of questions alone and keeps the pause of 15 s', () => {
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_QUESTIONS: '2' }, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 15000, questions: 2 },
+      settings: { idleMs: 15000, questionCount: 2 },
     });
   });
 
   it('takes a pause of 1 ms and of a day, and 1 question and all of them', () => {
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_IDLE_MS: '1' }, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 1, questions: 3 },
+      settings: { idleMs: 1, questionCount: 3 },
     });
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_IDLE_MS: '86400000' }, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 86400000, questions: 3 },
+      settings: { idleMs: 86400000, questionCount: 3 },
     });
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_QUESTIONS: '1' }, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 15000, questions: 1 },
+      settings: { idleMs: 15000, questionCount: 1 },
     });
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_QUESTIONS: '3' }, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 15000, questions: 3 },
+      settings: { idleMs: 15000, questionCount: 3 },
     });
   });
 
@@ -73,7 +73,7 @@ describe('the settings of the keep-warm test that the environment gives', () => 
 
     expect(parseKeepWarmSettings(env, 3)).toEqual({
       ok: true,
-      settings: { idleMs: 15000, questions: 3 },
+      settings: { idleMs: 15000, questionCount: 3 },
     });
   });
 
@@ -137,7 +137,7 @@ describe('the settings of the keep-warm test that the environment gives', () => 
   it('allows as many questions as the test has, and no more', () => {
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_QUESTIONS: '5' }, 5)).toEqual({
       ok: true,
-      settings: { idleMs: 15000, questions: 5 },
+      settings: { idleMs: 15000, questionCount: 5 },
     });
     expect(parseKeepWarmSettings({ BENI_KEEP_WARM_QUESTIONS: '6' }, 5)).toEqual({
       ok: false,

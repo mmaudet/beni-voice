@@ -99,12 +99,12 @@ const QUESTIONS: readonly { text: string; speakingMs: number; keyWords: readonly
   },
 ];
 
-const SETTINGS = parseKeepWarmSettings(process.env, QUESTIONS.length);
+const LOADED = parseKeepWarmSettings(process.env, QUESTIONS.length);
 // A setting that the environment gets wrong fails the test, with its message, once it runs. The
 // time limit is read before that, and is then the default's.
-const { idleMs: IDLE_MS, questions: QUESTION_COUNT } = SETTINGS.ok
-  ? SETTINGS.settings
-  : { idleMs: DEFAULT_IDLE_MS, questions: QUESTIONS.length };
+const { idleMs: IDLE_MS, questionCount: QUESTION_COUNT } = LOADED.ok
+  ? LOADED.settings
+  : { idleMs: DEFAULT_IDLE_MS, questionCount: QUESTIONS.length };
 const ASKED_QUESTIONS = QUESTIONS.slice(0, QUESTION_COUNT);
 const TIME_LIMIT_MS = computeTimeLimitMs(
   IDLE_MS,
@@ -165,8 +165,8 @@ describe('questions asked after a pause', () => {
     `are transcribed with a median slowdown of at most ${String(AFTER_PAUSE_MARGIN_MS)} ms against the same audio again at once`,
     { timeout: TIME_LIMIT_MS },
     async ({ annotate }) => {
-      if (!SETTINGS.ok) {
-        throw new Error(SETTINGS.errors.join('; '));
+      if (!LOADED.ok) {
+        throw new Error(LOADED.errors.join('; '));
       }
       const config = await fetchTestConfig();
       const session = new AbortController();

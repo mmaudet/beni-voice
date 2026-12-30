@@ -5,8 +5,8 @@
  * a long silence, with the same audio as every other run of the test.
  */
 
-const IDLE_VARIABLE = 'BENI_KEEP_WARM_IDLE_MS';
-const QUESTIONS_VARIABLE = 'BENI_KEEP_WARM_QUESTIONS';
+const IDLE_MS_ENV = 'BENI_KEEP_WARM_IDLE_MS';
+const QUESTIONS_ENV = 'BENI_KEEP_WARM_QUESTIONS';
 
 /** The pause before each question when the environment gives none. */
 export const DEFAULT_IDLE_MS = 15_000;
@@ -29,7 +29,7 @@ export interface KeepWarmSettings {
   /** How long the test idles before each question, in milliseconds. */
   readonly idleMs: number;
   /** How many of its questions the test asks, the first ones in their order. */
-  readonly questions: number;
+  readonly questionCount: number;
 }
 
 /** The settings, or what is wrong with each variable that the environment gives. */
@@ -48,23 +48,23 @@ export function parseKeepWarmSettings(
   env: NodeJS.ProcessEnv,
   availableQuestions: number,
 ): ParsedKeepWarmSettings {
-  const idleMs = parseWholeNumber(env[IDLE_VARIABLE], {
-    variable: IDLE_VARIABLE,
-    byDefault: DEFAULT_IDLE_MS,
+  const idleMs = parseWholeNumber(env[IDLE_MS_ENV], {
+    variable: IDLE_MS_ENV,
+    defaultValue: DEFAULT_IDLE_MS,
     max: MAX_IDLE_MS,
     unit: 'milliseconds',
   });
-  const questions = parseWholeNumber(env[QUESTIONS_VARIABLE], {
-    variable: QUESTIONS_VARIABLE,
-    byDefault: availableQuestions,
+  const questionCount = parseWholeNumber(env[QUESTIONS_ENV], {
+    variable: QUESTIONS_ENV,
+    defaultValue: availableQuestions,
     max: availableQuestions,
     unit: 'questions',
   });
-  if (!idleMs.ok || !questions.ok) {
-    const errors = [idleMs, questions].flatMap((parsed) => (parsed.ok ? [] : [parsed.error]));
+  if (!idleMs.ok || !questionCount.ok) {
+    const errors = [idleMs, questionCount].flatMap((parsed) => (parsed.ok ? [] : [parsed.error]));
     return { ok: false, errors };
   }
-  return { ok: true, settings: { idleMs: idleMs.value, questions: questions.value } };
+  return { ok: true, settings: { idleMs: idleMs.value, questionCount: questionCount.value } };
 }
 
 /**
@@ -79,7 +79,7 @@ export function computeTimeLimitMs(idleMs: number, speakingMs: readonly number[]
 interface WholeNumberRule {
   readonly variable: string;
   /** What the test takes when the environment does not give the variable. */
-  readonly byDefault: number;
+  readonly defaultValue: number;
   readonly max: number;
   /** What the number counts, as the error says it. */
   readonly unit: string;
@@ -91,7 +91,7 @@ type ParsedWholeNumber =
 /** A whole number from 1 to the most, written in digits only, or the default of a variable not set. */
 function parseWholeNumber(value: string | undefined, rule: WholeNumberRule): ParsedWholeNumber {
   if (value === undefined) {
-    return { ok: true, value: rule.byDefault };
+    return { ok: true, value: rule.defaultValue };
   }
   const number = /^\d+$/.test(value) ? Number(value) : Number.NaN;
   if (!Number.isInteger(number) || number < 1 || number > rule.max) {
