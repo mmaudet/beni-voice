@@ -65,39 +65,29 @@ class LoadEngineTest(OwnEnvironmentTestCase):
             ],
         )
 
-    def test_logs_the_residency_refresh_that_the_service_set_with_the_wired_limit(self) -> None:
-        # As the command line leaves the environment before it loads the engine.
-        os.environ[RESIDENCY_REFRESH_VARIABLE] = "1000"
-
-        with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:
-            load_engine(WIRED_LIMIT_BYTES, residency_refresh_ms=1000)
-
-        self.assertEqual(
-            logs.records[0].getMessage(),
-            "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
-            "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
-            f"with {RESIDENCY_REFRESH_VARIABLE}=1000 in the environment, set by the service",
-        )
-
-    def test_logs_a_residency_refresh_that_the_environment_holds_and_the_service_did_not_set(
+    def test_logs_the_residency_refresh_that_the_environment_holds_with_the_wired_limit(
         self,
     ) -> None:
-        # MLX's thread runs every 500 ms with this variable, whoever put it there.
-        os.environ[RESIDENCY_REFRESH_VARIABLE] = "500"
+        # MLX read what the environment holds as its device started, as the command line left it
+        # before it loaded the engine: a 0 is a refresh that is off, and MLX's thread runs every
+        # 500 ms with a 500, whoever put it there.
+        for held in ("1000", "0", "500"):
+            with self.subTest(held=held):
+                os.environ[RESIDENCY_REFRESH_VARIABLE] = held
 
-        with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:
-            load_engine(WIRED_LIMIT_BYTES)
+                with faked_loading(), self.assertLogs(engine.logger, level="INFO") as logs:
+                    load_engine(WIRED_LIMIT_BYTES)
 
-        self.assertEqual(
-            logs.records[0].getMessage(),
-            "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
-            "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
-            f"with {RESIDENCY_REFRESH_VARIABLE}=500 in the environment, not set by the service",
-        )
+                self.assertEqual(
+                    logs.records[0].getMessage(),
+                    "MLX wired limit set to 4.00 GiB (4294967296 bytes), "
+                    "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
+                    f"with {RESIDENCY_REFRESH_VARIABLE}={held} in the environment",
+                )
 
     def test_leaves_the_environment_alone_and_calls_mlx_as_it_does_without_a_refresh(self) -> None:
         with faked_loading() as manager:
-            load_engine(WIRED_LIMIT_BYTES, residency_refresh_ms=1000)
+            load_engine(WIRED_LIMIT_BYTES)
 
         self.assertNotIn(RESIDENCY_REFRESH_VARIABLE, os.environ)
         self.assertEqual(manager.mock_calls, calls_with_a_wired_limit(WIRED_LIMIT_BYTES))

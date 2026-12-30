@@ -227,7 +227,7 @@ class ServeCommandTest(unittest.TestCase):
 
 
 class ServeWiredLimitTest(OwnEnvironmentTestCase):
-    def test_gives_the_engine_the_wired_limit_in_bytes_and_the_refresh_that_goes_with_it(
+    def test_gives_the_engine_the_wired_limit_in_bytes_and_writes_the_refresh_that_goes_with_it(
         self,
     ) -> None:
         for arguments, expected_bytes, expected_refresh_ms in (
@@ -239,11 +239,12 @@ class ServeWiredLimitTest(OwnEnvironmentTestCase):
             (("--residency-refresh-ms", "0"), DEFAULT_WIRED_LIMIT_BYTES, 0),
         ):
             with self.subTest(arguments=arguments):
+                os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
+
                 load_engine = serve_with_nothing_loaded(*arguments)
 
-                load_engine.assert_called_once_with(
-                    expected_bytes, residency_refresh_ms=expected_refresh_ms
-                )
+                load_engine.assert_called_once_with(expected_bytes)
+                self.assertEqual(os.environ[RESIDENCY_REFRESH_VARIABLE], str(expected_refresh_ms))
 
     def test_exits_with_the_macs_limit_before_it_loads_the_model_when_the_mac_refuses(self) -> None:
         # The engine is the real one, up to the refusal: only what the Mac says, the model's
@@ -299,22 +300,8 @@ def imports_noted_with_the_refresh_in_the_environment() -> Iterator[list[tuple[s
 
 
 class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
-    def test_tells_the_engine_the_interval_that_it_set(self) -> None:
-        # An interval that is not the default, so that the default would not pass for it.
-        load_engine = serve_with_nothing_loaded(
-            "--wired-limit-gib", "4", "--residency-refresh-ms", "250"
-        )
-
-        load_engine.assert_called_once_with(4 * 1024**3, residency_refresh_ms=250)
-
-    def test_tells_the_engine_the_default_interval_when_the_command_line_gives_none(self) -> None:
-        load_engine = serve_with_nothing_loaded()
-
-        load_engine.assert_called_once_with(
-            DEFAULT_WIRED_LIMIT_BYTES, residency_refresh_ms=DEFAULT_RESIDENCY_REFRESH_MS
-        )
-
     def test_sets_the_variable_that_mlx_reads_to_the_interval(self) -> None:
+        # An interval that is not the default, so that the default would not pass for it.
         serve_with_nothing_loaded("--wired-limit-gib", "4", "--residency-refresh-ms", "250")
 
         self.assertEqual(os.environ[RESIDENCY_REFRESH_VARIABLE], "250")
@@ -338,10 +325,11 @@ class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
 
                 self.assertEqual(os.environ[RESIDENCY_REFRESH_VARIABLE], expected)
 
-    def test_sets_none_and_leaves_the_environment_as_it_is_when_the_refresh_is_turned_off(
-        self,
-    ) -> None:
+    def test_writes_0_over_what_the_environment_holds_when_the_refresh_is_turned_off(self) -> None:
         # The refresh is off with a refresh of 0, and by a wired limit of 0 bytes, which it follows.
+        # It is a 0 that is written, so that the command line alone decides: left alone, a 250 that
+        # the shell exports would start MLX's thread, and a variable that is not set would leave it
+        # to MLX's own default.
         for arguments in (
             ("--residency-refresh-ms", "0"),
             ("--wired-limit-gib", "4", "--residency-refresh-ms", "0"),
@@ -349,7 +337,7 @@ class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
             ("--wired-limit-gib", "1e-10"),
             ("--wired-limit-gib", "0", "--residency-refresh-ms", "0"),
         ):
-            for held in (None, "250", "0"):
+            for held in (None, "250"):
                 with self.subTest(arguments=arguments, held=held):
                     os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
                     if held is not None:
@@ -357,14 +345,17 @@ class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
 
                     serve_with_nothing_loaded(*arguments)
 
-                    self.assertEqual(os.environ.get(RESIDENCY_REFRESH_VARIABLE), held)
+                    self.assertEqual(os.environ[RESIDENCY_REFRESH_VARIABLE], "0")
 
     def test_sets_the_variable_before_anything_imports_mlx(self) -> None:
         # The first has no flag: it is how the presenter, the self-test and the end-to-end tests
-        # start the service, and they set the default interval.
+        # start the service, and they set the default interval. The last two turn the refresh off,
+        # and write their 0 before the imports too.
         for arguments, interval in (
             ((), "1000"),
             (("--wired-limit-gib", "4", "--residency-refresh-ms", "250"), "250"),
+            (("--residency-refresh-ms", "0"), "0"),
+            (("--wired-limit-gib", "0"), "0"),
         ):
             with self.subTest(arguments=arguments):
                 os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
@@ -435,17 +426,17 @@ class ServeStartupTest(OwnEnvironmentTestCase):
             [
                 "MLX wired limit set to 1.20 GiB (1288490189 bytes), "
                 "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
-                f"with {RESIDENCY_REFRESH_VARIABLE}=1000 in the environment, set by the service",
+                f"with {RESIDENCY_REFRESH_VARIABLE}=1000 in the environment",
                 "MLX holds 1.30 GiB (1400000000 bytes) of active memory once the model is warm, "
                 "with a wired limit of 1.20 GiB (1288490189 bytes)",
             ],
         )
 
-    def test_sets_no_wired_limit_and_no_refresh_with_a_wired_limit_of_0(self) -> None:
+    def test_sets_no_wired_limit_and_writes_a_refresh_of_0_with_a_wired_limit_of_0(self) -> None:
         calls, log = self.serve_with_the_mac_faked("--wired-limit-gib", "0")
 
         self.assertEqual(calls.mock_calls, CALLS_WITHOUT_A_WIRED_LIMIT)
-        self.assertNotIn(RESIDENCY_REFRESH_VARIABLE, os.environ)
+        self.assertEqual(os.environ[RESIDENCY_REFRESH_VARIABLE], "0")
         self.assertEqual(
             log,
             [
@@ -454,17 +445,26 @@ class ServeStartupTest(OwnEnvironmentTestCase):
             ],
         )
 
-    def test_keeps_the_wired_limit_and_sets_no_refresh_with_a_refresh_of_0(self) -> None:
-        calls, log = self.serve_with_the_mac_faked("--residency-refresh-ms", "0")
+    def test_keeps_the_wired_limit_and_turns_the_refresh_off_with_a_refresh_of_0(self) -> None:
+        # Over a variable that the shell exports as well as over none: the log says what MLX read.
+        for held in (None, "250"):
+            with self.subTest(held=held):
+                os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
+                if held is not None:
+                    os.environ[RESIDENCY_REFRESH_VARIABLE] = held
 
-        self.assertEqual(calls.mock_calls, calls_with_a_wired_limit(DEFAULT_WIRED_LIMIT_BYTES))
-        self.assertNotIn(RESIDENCY_REFRESH_VARIABLE, os.environ)
-        self.assertEqual(
-            log[0],
-            "MLX wired limit set to 1.20 GiB (1288490189 bytes), "
-            "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
-            f"with no {RESIDENCY_REFRESH_VARIABLE} in the environment",
-        )
+                calls, log = self.serve_with_the_mac_faked("--residency-refresh-ms", "0")
+
+                self.assertEqual(
+                    calls.mock_calls, calls_with_a_wired_limit(DEFAULT_WIRED_LIMIT_BYTES)
+                )
+                self.assertEqual(os.environ[RESIDENCY_REFRESH_VARIABLE], "0")
+                self.assertEqual(
+                    log[0],
+                    "MLX wired limit set to 1.20 GiB (1288490189 bytes), "
+                    "of the 17.76 GiB (19069665280 bytes) that this Mac allows, "
+                    f"with {RESIDENCY_REFRESH_VARIABLE}=0 in the environment",
+                )
 
 
 class ImportingTheCommandLineTest(unittest.TestCase):

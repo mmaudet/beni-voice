@@ -60,7 +60,7 @@ def _serve(args: argparse.Namespace) -> None:
 
     started = time.perf_counter()
     try:
-        engine = load_engine(args.wired_limit_bytes, residency_refresh_ms=args.residency_refresh_ms)
+        engine = load_engine(args.wired_limit_bytes)
     except ModelNotDownloadedError:
         sys.exit(
             f"The model {MODEL_ID} is not in the local cache. "
@@ -133,7 +133,9 @@ def _parse_args() -> argparse.Namespace:
             "the cost of waking that thread that often; "
             f"the default is {DEFAULT_RESIDENCY_REFRESH_MS} ms, and 0 when --wired-limit-gib "
             "gives no wired limit above 0 bytes, since the refresh would do nothing without one, "
-            "and an N above 0 is refused then; 0 sets none and keeps the wired limit"
+            "and an N above 0 is refused then; 0 turns the refresh off and keeps the wired limit; "
+            "the command line decides, whatever MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS the shell "
+            "holds"
         ),
     )
     commands.add_parser(
