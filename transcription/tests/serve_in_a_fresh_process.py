@@ -7,6 +7,8 @@ constants module is imported, so no test in that process can tell what a run of 
 Here the import of the engine that serve makes is the library's first, as in the service. Once
 serve has imported the engine and the server, the loading is faked as the tests of the command line
 fake it (fake_loading.py), and the server's serve is a stand-in: nothing loads, nothing listens.
+The test gives the process an empty Hugging Face home and model cache, so that if the fakes did not
+go in, serve would end at once on the model that it does not find, and not load it and listen.
 
 It prints one line of JSON: what huggingface_hub.constants.HF_HUB_OFFLINE held each time that the
 model's loader was called, which was once.

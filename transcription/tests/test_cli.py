@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
@@ -670,7 +671,10 @@ class ServeInAFreshProcessTest(unittest.TestCase):
     """What a run of serve leaves huggingface_hub, which reads its variable once, as it is imported.
 
     This process imported the library long ago, so the run is a process of its own: see
-    serve_in_a_fresh_process.py.
+    serve_in_a_fresh_process.py. The run has an empty Hugging Face home and model cache, made for
+    it. The script fakes the loading, and if it ever did not, a run with the cache of whoever runs
+    the tests would load the model and start the service. With an empty cache, it ends at once, on
+    the model that it does not find, and the test fails.
     """
 
     def test_has_huggingface_hub_offline_as_the_model_loads_over_what_the_shell_holds(self) -> None:
@@ -678,6 +682,7 @@ class ServeInAFreshProcessTest(unittest.TestCase):
         script = Path(__file__).with_name("serve_in_a_fresh_process.py")
         for held in (None, "0"):
             with self.subTest(held=held):
+                home = Path(self.enterContext(tempfile.TemporaryDirectory()))
                 # Neither the variable nor the one that transformers reads in its place, which the
                 # shell that runs the tests may export, may stand in for what serve writes.
                 environment = {
@@ -686,6 +691,11 @@ class ServeInAFreshProcessTest(unittest.TestCase):
                     if name not in (HUB_OFFLINE_VARIABLE, "TRANSFORMERS_OFFLINE")
                 }
                 environment["PYTHONPATH"] = str(source)
+                # The library takes its model cache from HF_HUB_CACHE when that is set, and from
+                # HF_HOME when it is not. Both are set, so that the shell that runs the tests has no
+                # say in where the run looks for the model.
+                environment["HF_HOME"] = str(home)
+                environment["HF_HUB_CACHE"] = str(home / "hub")
                 if held is not None:
                     environment[HUB_OFFLINE_VARIABLE] = held
 
