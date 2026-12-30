@@ -217,7 +217,8 @@ export interface MemoryBroughtBack {
  * How long a transcription request waited for the silent inference that the service was running as
  * the request came, how long that silent inference lasted, whether it failed, and what memory came
  * back while it ran. The service runs one between requests, about every half second, while a warm
- * period is open (see the transcription service in the README).
+ * period is open, and, when it is started to, an idle one while none is (see the transcription
+ * service in the README).
  */
 export interface SilentInferenceWait {
   /** In milliseconds. 0 when the request came after the silent inference was over. */
@@ -227,7 +228,7 @@ export interface SilentInferenceWait {
    * from its start to its end, or to the failure when it failed.
    */
   readonly lastedMs: number;
-  /** True when that silent inference failed, which ended the service's warm period. */
+  /** True when that silent inference failed, which ended the warm period that it ran in. */
   readonly failed: boolean;
   /** Null when the service gives none of the figures, as an older one does not. */
   readonly memoryBroughtBack: MemoryBroughtBack | null;
