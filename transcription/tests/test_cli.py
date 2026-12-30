@@ -38,8 +38,9 @@ from fake_mac import MAC_DEVICE_INFO, REFUSAL_OF_20_GIB, RESIDENCY_REFRESH_VARIA
 
 from beni_transcription import cli, engine, server
 
-# The engine imports MLX, parakeet-mlx and huggingface_hub, and the server imports the engine.
-MODULES_THAT_IMPORT_THE_ENGINE = {"beni_transcription.engine", "beni_transcription.server"}
+# What serve imports: the engine, which imports MLX, parakeet-mlx and huggingface_hub, and the
+# server, which imports the engine.
+MODULES_IMPORTED_BY_SERVE = {"beni_transcription.engine", "beni_transcription.server"}
 
 # What serve asks for when the command line gives no flag. They are written out here, and not taken
 # from the service, so that a typo there would not pass: 1.20 GiB is 1,288,490,189 bytes once
@@ -346,7 +347,7 @@ class ServeWiredLimitTest(OwnEnvironmentTestCase):
 
 def imports_mlx(module: str) -> bool:
     """Whether importing a module imports MLX: MLX, parakeet-mlx, or what imports them."""
-    return module in MODULES_THAT_IMPORT_THE_ENGINE or module.split(".")[0] in (
+    return module in MODULES_IMPORTED_BY_SERVE or module.split(".")[0] in (
         "mlx",
         "parakeet_mlx",
     )
@@ -354,7 +355,7 @@ def imports_mlx(module: str) -> bool:
 
 def imports_huggingface_hub(module: str) -> bool:
     """Whether importing a module imports huggingface_hub: it, parakeet-mlx or what imports them."""
-    return module in MODULES_THAT_IMPORT_THE_ENGINE or module.split(".")[0] in (
+    return module in MODULES_IMPORTED_BY_SERVE or module.split(".")[0] in (
         "huggingface_hub",
         "parakeet_mlx",
     )
@@ -460,8 +461,8 @@ class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
                 # The engine and the server are what serve imports, and what imports MLX in a
                 # fresh process: a run that did not import them would check nothing.
                 self.assertEqual(
-                    {name for name, _ in mlx_imports} & MODULES_THAT_IMPORT_THE_ENGINE,
-                    MODULES_THAT_IMPORT_THE_ENGINE,
+                    {name for name, _ in mlx_imports} & MODULES_IMPORTED_BY_SERVE,
+                    MODULES_IMPORTED_BY_SERVE,
                 )
                 before_the_variable = [name for name, held in mlx_imports if held != interval]
                 self.assertEqual(
@@ -540,8 +541,8 @@ class ServeHubOfflineTest(OwnEnvironmentTestCase):
                     # huggingface_hub in a fresh process: a run that did not import them would
                     # check nothing.
                     self.assertEqual(
-                        {name for name, _ in hub_imports} & MODULES_THAT_IMPORT_THE_ENGINE,
-                        MODULES_THAT_IMPORT_THE_ENGINE,
+                        {name for name, _ in hub_imports} & MODULES_IMPORTED_BY_SERVE,
+                        MODULES_IMPORTED_BY_SERVE,
                     )
                     before_the_variable = [name for name, value in hub_imports if value != "1"]
                     self.assertEqual(
