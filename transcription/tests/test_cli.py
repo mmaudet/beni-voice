@@ -2,8 +2,9 @@
 
 serve asks for a port, a wired limit, a residency refresh and a time after which the model that has
 been left alone gets an idle inference. With no flag, it asks for a wired limit of 1.20 GiB, a
-refresh every 1,000 ms and no idle inference. Importing the command line starts no MLX, so that
-serve can set what MLX reads before it imports the engine.
+refresh every 1,000 ms and no idle inference. It also has huggingface_hub keep off the Hub, which
+download does not. Importing the command line starts no MLX and imports no huggingface_hub, so that
+serve can set what they read before it imports the engine.
 """
 
 import argparse
@@ -43,6 +44,10 @@ MODULES_THAT_IMPORT_THE_ENGINE = {"beni_transcription.engine", "beni_transcripti
 DEFAULT_WIRED_LIMIT_BYTES = 1_288_490_189
 DEFAULT_RESIDENCY_REFRESH_MS = 1000
 
+# What huggingface_hub reads, as it is imported, for whether it may reach the Hub. It is written out
+# here for the same reason.
+HUB_OFFLINE_VARIABLE = "HF_HUB_OFFLINE"
+
 
 @contextlib.contextmanager
 def serve_command_line(*arguments: str) -> Iterator[None]:
@@ -68,6 +73,17 @@ def ffmpeg_found_and_logging_left_alone() -> Iterator[None]:
         mock.patch.object(logging, "basicConfig"),
     ):
         yield
+
+
+def run_download_with_nothing_downloaded() -> mock.Mock:
+    """Runs main for `beni-transcription download` with the download faked. Returns that fake."""
+    with (
+        mock.patch.object(logging, "basicConfig"),
+        mock.patch.object(engine, "download_model") as download_model,
+        mock.patch.object(sys, "argv", ["beni-transcription", "download"]),
+    ):
+        cli.main()
+    return download_model
 
 
 def run_serve_with_nothing_loaded(*arguments: str) -> tuple[mock.Mock, mock.Mock]:
@@ -337,6 +353,14 @@ def imports_mlx(module: str) -> bool:
     )
 
 
+def imports_huggingface_hub(module: str) -> bool:
+    """Whether importing a module imports huggingface_hub: it, parakeet-mlx or what imports them."""
+    return module in MODULES_THAT_IMPORT_THE_ENGINE or module.split(".")[0] in (
+        "huggingface_hub",
+        "parakeet_mlx",
+    )
+
+
 @contextlib.contextmanager
 def imports_noted_with_the_variable_in_the_environment(
     variable: str,
@@ -467,6 +491,83 @@ class ServeResidencyRefreshTest(OwnEnvironmentTestCase):
             serve.assert_not_called()
 
 
+class ServeHubOfflineTest(OwnEnvironmentTestCase):
+    def test_sets_the_variable_to_1_whatever_the_options(self) -> None:
+        # The options that turn MLX's settings off do not turn this one off: in none of them has
+        # the service any use for the network.
+        for arguments in (
+            (),
+            ("--wired-limit-gib", "0"),
+            ("--residency-refresh-ms", "0"),
+            ("--idle-inference-every-s", "30"),
+        ):
+            with self.subTest(arguments=arguments):
+                os.environ.pop(HUB_OFFLINE_VARIABLE, None)
+
+                serve_with_nothing_loaded(*arguments)
+
+                self.assertEqual(os.environ[HUB_OFFLINE_VARIABLE], "1")
+
+    def test_sets_the_variable_over_what_the_environment_already_holds(self) -> None:
+        # What a shell may export. huggingface_hub reads 0 and false as not offline, and an empty
+        # value as none; 1 is what the service writes.
+        for held in ("0", "false", "", "1"):
+            with self.subTest(held=held):
+                os.environ[HUB_OFFLINE_VARIABLE] = held
+
+                serve_with_nothing_loaded()
+
+                self.assertEqual(os.environ[HUB_OFFLINE_VARIABLE], "1")
+
+    def test_sets_the_variable_before_anything_imports_huggingface_hub(self) -> None:
+        # The first gives no option: it is how the presenter, the self-test and the end-to-end
+        # tests start the service. The shell may hold a 0, which the 1 has to be written over.
+        for arguments in ((), ("--wired-limit-gib", "0")):
+            for held in (None, "0"):
+                with self.subTest(arguments=arguments, held=held):
+                    os.environ.pop(HUB_OFFLINE_VARIABLE, None)
+                    if held is not None:
+                        os.environ[HUB_OFFLINE_VARIABLE] = held
+
+                    with imports_noted_with_the_variable_in_the_environment(
+                        HUB_OFFLINE_VARIABLE
+                    ) as imports:
+                        serve_with_nothing_loaded(*arguments)
+
+                    hub_imports = [
+                        (name, value) for name, value in imports if imports_huggingface_hub(name)
+                    ]
+                    # The engine and the server are what serve imports, and what imports
+                    # huggingface_hub in a fresh process: a run that did not import them would
+                    # check nothing.
+                    self.assertEqual(
+                        {name for name, _ in hub_imports} & MODULES_THAT_IMPORT_THE_ENGINE,
+                        MODULES_THAT_IMPORT_THE_ENGINE,
+                    )
+                    before_the_variable = [name for name, value in hub_imports if value != "1"]
+                    self.assertEqual(
+                        before_the_variable,
+                        [],
+                        "imports of huggingface_hub that ran before it was set",
+                    )
+
+
+class DownloadHubOfflineTest(OwnEnvironmentTestCase):
+    def test_leaves_the_variable_alone_as_it_is_the_one_command_that_needs_the_network(
+        self,
+    ) -> None:
+        for held in (None, "0", "1"):
+            with self.subTest(held=held):
+                os.environ.pop(HUB_OFFLINE_VARIABLE, None)
+                if held is not None:
+                    os.environ[HUB_OFFLINE_VARIABLE] = held
+
+                download_model = run_download_with_nothing_downloaded()
+
+                download_model.assert_called_once_with()
+                self.assertEqual(os.environ.get(HUB_OFFLINE_VARIABLE), held)
+
+
 class ServeStartupTest(OwnEnvironmentTestCase):
     """What serve asks of MLX, and what its startup log says, with the real engine on a faked Mac.
 
@@ -540,8 +641,9 @@ class ServeStartupTest(OwnEnvironmentTestCase):
 class ImportingTheCommandLineTest(unittest.TestCase):
     def imported_by_the_command_line(self, package: str) -> str:
         """The modules of a package that importing the command line imports, as a list's text."""
-        # In a process of its own: this one imported MLX long ago, as the tests in it need it. It
-        # looks for the package where this process found it, however the package is installed.
+        # In a process of its own: this one imported MLX and huggingface_hub long ago, as the tests
+        # in it need them. It looks for the package where this process found it, however the
+        # package is installed.
         source = Path(cli.__file__).parent.parent
         code = (
             "import sys\n"
@@ -558,6 +660,9 @@ class ImportingTheCommandLineTest(unittest.TestCase):
 
     def test_imports_no_mlx_which_starts_its_device_as_it_is_imported(self) -> None:
         self.assertEqual(self.imported_by_the_command_line("mlx"), "[]")
+
+    def test_imports_no_huggingface_hub_which_reads_its_variable_as_it_is_imported(self) -> None:
+        self.assertEqual(self.imported_by_the_command_line("huggingface_hub"), "[]")
 
 
 if __name__ == "__main__":

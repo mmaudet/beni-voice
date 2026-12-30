@@ -7,6 +7,7 @@ import shutil
 import sys
 import time
 
+from beni_transcription.hub_settings import set_hub_offline
 from beni_transcription.mlx_settings import (
     DEFAULT_RESIDENCY_REFRESH_MS,
     DEFAULT_WIRED_LIMIT_GIB,
@@ -38,7 +39,8 @@ def main() -> None:
 
 def _download_model() -> None:
     # Imported here and not at the top, for the reason that _serve gives: so that reading the
-    # command line imports no MLX, which the engine imports.
+    # command line imports no MLX and no huggingface_hub, which the engine imports. Unlike _serve,
+    # this leaves HF_HUB_OFFLINE alone: download is the one command that needs the network.
     from beni_transcription.engine import MODEL_ID, download_model
 
     download_model()
@@ -50,9 +52,14 @@ def _serve(args: argparse.Namespace) -> None:
         sys.exit("ffmpeg is required to decode audio; install it with: brew install ffmpeg")
     # Before the imports below, which import MLX: it reads the interval as its device starts.
     set_residency_refresh(args.residency_refresh_ms)
+    # Before the imports below too, which import huggingface_hub: it reads the variable once, as it
+    # is imported. The service has no use for the network, and loading the model from the cache
+    # would still reach the Hub, for the library's registry of agent harnesses (hub_settings.py).
+    set_hub_offline()
     # The engine and the server are imported here and not at the top of this module, because the
-    # engine imports MLX, and MLX starts its Metal device as mlx.core is imported. Reading the
-    # command line, as --help does, then starts nothing, and the line above runs before the device.
+    # engine imports MLX, which starts its Metal device as mlx.core is imported, and
+    # huggingface_hub, which reads its settings as it is imported. Reading the command line, as
+    # --help does, then starts nothing, and the two lines above run before either.
     from beni_transcription.engine import (
         MODEL_ID,
         ModelNotDownloadedError,
