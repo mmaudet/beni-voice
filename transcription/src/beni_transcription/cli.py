@@ -19,9 +19,10 @@ from beni_transcription.mlx_settings import (
 # Off the 8765 that nebi's CLI daemon takes by default, which `nebi up`, `nebi say` and
 # `nebi eyes` start, and off the 8790 of mcp-twake-ai's gateway, through which Beni reads Twake.
 DEFAULT_PORT = 8775
-# Off unless the command line asks for it: an idle inference costs processor time while nobody
-# speaks, and a request that comes during one waits for it (see the README's Idle inference).
-DEFAULT_IDLE_INFERENCE_EVERY_S = 0
+# On unless the command line gives 0: an idle inference every 30 s keeps the model's memory touched
+# through a long pause, at the cost of processor time while nobody speaks, and a request that comes
+# during one waits for it (see the README's Idle inference).
+DEFAULT_IDLE_INFERENCE_EVERY_S = 30
 
 logger = logging.getLogger(__name__)
 
@@ -168,9 +169,10 @@ def _parse_args() -> argparse.Namespace:
         metavar="N",
         help=(
             "run a silent inference, between requests, when no warm period is open and N seconds "
-            "have passed since the model's last silent inference or transcription, at the cost "
-            f"of one short inference each time; the default is {DEFAULT_IDLE_INFERENCE_EVERY_S}, "
-            "which runs none"
+            "have passed since the model's last silent inference or transcription, so that the "
+            "model's memory stays touched through a long pause, at the cost of one short "
+            "inference each time, which a request that comes meanwhile waits for; "
+            f"the default is {DEFAULT_IDLE_INFERENCE_EVERY_S}, and 0 runs none"
         ),
     )
     commands.add_parser(
