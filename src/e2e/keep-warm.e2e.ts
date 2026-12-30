@@ -160,7 +160,7 @@ describe('questions asked after a pause', () => {
     { timeout: TIME_LIMIT_MS },
     async ({ annotate }) => {
       if (!LOADED.ok) {
-        throw new Error(LOADED.errors.join('; '));
+        throw new Error(LOADED.errors.join('\n'));
       }
       const config = await fetchTestConfig();
       const session = new AbortController();
