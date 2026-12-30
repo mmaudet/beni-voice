@@ -217,8 +217,8 @@ export interface MemoryBroughtBack {
  * How long a transcription request waited for the silent inference that the service was running as
  * the request came, how long that silent inference lasted, whether it failed, and what memory came
  * back while it ran. The service runs one between requests, about every half second, while a warm
- * period is open, and, when it is started to, an idle one while none is (see the transcription
- * service in the README).
+ * period is open, and, unless it is started with idle inferences off, an idle one about every 30 s
+ * while none is (see the transcription service in the README).
  */
 export interface SilentInferenceWait {
   /** In milliseconds. 0 when the request came after the silent inference was over. */
