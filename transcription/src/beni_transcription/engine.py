@@ -137,6 +137,9 @@ def load_engine(wired_limit_bytes: int = 0) -> Engine:
     is imported, so it is too late to set it here: the caller does, before it imports this module.
     The log tells, with the wired limit, what the environment holds for it.
 
+    HF_HUB_OFFLINE is the caller's to set in the same way, as huggingface_hub reads it as it is
+    imported: with it set, loading sends no request to the Hub (hub_settings.py).
+
     Raises WiredLimitTooHighError, before it sets or loads anything, when this Mac does not allow
     the wired limit.
     """
@@ -197,6 +200,9 @@ def _describe_bytes(size: int) -> str:
 
 
 def _cached_model_dir() -> Path:
+    # local_files_only keeps the model's files local, and no more: hf_hub_download builds its
+    # request headers before it looks at it, and that may fetch the Hub's registry of agent
+    # harnesses. The caller of load_engine sets HF_HUB_OFFLINE to stop that (hub_settings.py).
     try:
         paths = [
             Path(hf_hub_download(MODEL_ID, name, revision=MODEL_REVISION, local_files_only=True))

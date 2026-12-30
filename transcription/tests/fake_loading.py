@@ -3,7 +3,8 @@
 The tests of the engine and of the command line run the real engine with what it calls faked: MLX's
 limits, the model's directory and loader, the primers and the warm-up. Nothing loads and nothing
 runs on the GPU. This module also gives the base of the tests that check what the command line
-writes, and what the engine logs, for the variable that MLX reads for its residency refresh.
+writes into the environment, for MLX's residency refresh and for huggingface_hub, and what the
+engine logs of the refresh.
 
 The tests import this module by its plain name, as they import fake_mac. That works when they run
 as the README says, with `python -m unittest discover -s tests`, which puts this directory on the
@@ -25,6 +26,9 @@ from beni_transcription import engine
 from beni_transcription.engine import CACHE_LIMIT_BYTES
 
 MODEL_DIR = Path("/models/parakeet")
+# What huggingface_hub reads from the environment, as it is imported, for whether it may reach the
+# Hub. It is written out here, and not taken from the service, so that a typo there would not pass.
+HUB_OFFLINE_VARIABLE = "HF_HUB_OFFLINE"
 # Made up for the tests, not a measurement: what the fake of mx.get_active_memory reports once the
 # model is warm, which the log words as 1.30 GiB.
 ACTIVE_MEMORY_BYTES = 1_400_000_000
@@ -48,18 +52,20 @@ def calls_with_a_wired_limit(wired_limit_bytes: int) -> list[mock._Call]:
 
 
 class OwnEnvironmentTestCase(unittest.TestCase):
-    """A test with an environment of its own, which holds no residency refresh at the start.
+    """A test with an environment of its own, which holds neither variable that serve writes.
 
-    The shell that runs the tests may export the variable that MLX reads for the refresh, and the
-    command line writes it as it runs. Each test starts with none, whatever the shell exports, and
-    the environment is put back as it was when the test ends.
+    The command line writes two as it runs: the one that MLX reads for the residency refresh, and
+    HF_HUB_OFFLINE, which huggingface_hub reads to stay off the Hub. The shell that runs the tests
+    may export either. Each test starts with neither, whatever the shell exports, and the
+    environment is put back as it was when the test ends.
     """
 
     def setUp(self) -> None:
         environment = mock.patch.dict(os.environ)
         environment.start()
         self.addCleanup(environment.stop)
-        os.environ.pop(RESIDENCY_REFRESH_VARIABLE, None)
+        for variable in (RESIDENCY_REFRESH_VARIABLE, HUB_OFFLINE_VARIABLE):
+            os.environ.pop(variable, None)
 
 
 @contextlib.contextmanager
