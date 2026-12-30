@@ -12,6 +12,7 @@ import builtins
 import contextlib
 import importlib
 import io
+import json
 import logging
 import os
 import shutil
@@ -663,6 +664,42 @@ class ImportingTheCommandLineTest(unittest.TestCase):
 
     def test_imports_no_huggingface_hub_which_reads_its_variable_as_it_is_imported(self) -> None:
         self.assertEqual(self.imported_by_the_command_line("huggingface_hub"), "[]")
+
+
+class ServeInAFreshProcessTest(unittest.TestCase):
+    """What a run of serve leaves huggingface_hub, which reads its variable once, as it is imported.
+
+    This process imported the library long ago, so the run is a process of its own: see
+    serve_in_a_fresh_process.py.
+    """
+
+    def test_has_huggingface_hub_offline_as_the_model_loads_over_what_the_shell_holds(self) -> None:
+        source = Path(cli.__file__).parent.parent
+        script = Path(__file__).with_name("serve_in_a_fresh_process.py")
+        for held in (None, "0"):
+            with self.subTest(held=held):
+                # Neither the variable nor the one that transformers reads in its place, which the
+                # shell that runs the tests may export, may stand in for what serve writes.
+                environment = {
+                    name: value
+                    for name, value in os.environ.items()
+                    if name not in (HUB_OFFLINE_VARIABLE, "TRANSFORMERS_OFFLINE")
+                }
+                environment["PYTHONPATH"] = str(source)
+                if held is not None:
+                    environment[HUB_OFFLINE_VARIABLE] = held
+
+                run = subprocess.run(
+                    [sys.executable, str(script)],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(run.stdout), [True])
 
 
 if __name__ == "__main__":
