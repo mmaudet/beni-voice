@@ -54,7 +54,8 @@ class WarmPeriod:
     Its owner calls run_due_inference between requests, on the thread that serves them, so that a
     silent inference never runs at the same time as a transcription, and a request that comes
     during one is taken once it is over. The last silent inference that ran, of either kind, waits
-    for the next request to take it, with take_last_inference, whichever way its period ended.
+    for the next request to take it, with take_last_inference, whether it ran in a warm period,
+    however that ended, or outside one.
     """
 
     def __init__(

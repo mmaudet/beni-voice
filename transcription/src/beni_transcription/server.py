@@ -29,11 +29,13 @@ POLL_SECONDS = 0.1
 # the request, when it began and how long it lasted, and the client works out how much of it came
 # after the request was sent. That is the whole of it when the request waited for it, and none of it
 # when it was over before the request was sent, as it is for one that ran in a warm period that
-# ended at its time limit, and for an idle one, so the figures need no case for that.
+# ended at its time limit, and for an idle one that ended before the request came, so the figures
+# need no case for that.
 #
-# A silent inference that failed is told of too, with desc="failed", whichever way its period ended:
-# it is the slow ones that matter, and a silent inference that is slow may well fail in the end. A
-# response tells of each silent inference once, and of none when none ran since the last one told.
+# A silent inference that failed is told of too, with desc="failed", whether it ran in a warm
+# period, however that ended, or outside one, as an idle inference does: it is the slow ones that
+# matter, and a silent inference that is slow may well fail in the end. A response tells of each
+# silent inference once, and of none when none ran since the last one told.
 #
 # The start is a time of the wall clock, in milliseconds since the epoch, as the service and its
 # client run on one Mac and share that clock to the millisecond, where the monotonic clocks of two
