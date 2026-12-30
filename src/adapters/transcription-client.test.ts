@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Transcription, WarmPeriod } from '../conversation/ports.ts';
 import {
@@ -6,7 +6,7 @@ import {
   type FakeHttpServer,
   startFakeHttpServer,
 } from './fake-http-server.ts';
-import { makeTranscriptionClient } from './transcription-client.ts';
+import { fetchTranscriptionHealth, makeTranscriptionClient } from './transcription-client.ts';
 
 afterEach(closeFakeHttpServers);
 
@@ -52,6 +52,91 @@ describe('asking the transcription service to stay warm', () => {
     expect(!warmPeriod.ok && warmPeriod.error).toContain(
       `the transcription service at ${service.url} did not answer`,
     );
+  });
+});
+
+// What the platform's own time limit says when it runs out.
+const TIME_RAN_OUT = 'The operation was aborted due to timeout';
+
+// The service takes one request at a time, so a health check or a request for a warm period that
+// comes while it runs an idle inference waits for it, as long as the README says that one lasts.
+// AbortSignal.timeout counts on the platform's own timers, which the fake clock does not move, so
+// these tests read the limit that the client asks for, end it themselves, and wait for none.
+describe('the time that the client gives the transcription service to answer', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('gives GET /health 10 s', async () => {
+    const service = await startFakeHttpServer({ status: 200, body: { status: 'ok' } });
+    const limits = makeControlledTimeLimits();
+
+    expect(await fetchTranscriptionHealth(service.url)).toEqual({ ok: true });
+    expect(limits.requestedMs).toEqual([10_000]);
+  });
+
+  it('reports a health check that gets no answer once its time has run out', async () => {
+    const service = await startFakeHttpServer('no answer');
+    const limits = makeControlledTimeLimits();
+
+    const health = fetchTranscriptionHealth(service.url);
+    await vi.waitFor(() => {
+      expect(service.requests).toHaveLength(1);
+    });
+    limits.runOut();
+
+    expect(await health).toEqual({ ok: false, error: TIME_RAN_OUT });
+  });
+
+  it('refuses a health check at once when no service is listening', async () => {
+    const service = await startFakeHttpServer({ status: 200, body: { status: 'ok' } });
+    await service.close();
+    // No limit runs out in this test, so the answer comes from the refused connection.
+    makeControlledTimeLimits();
+
+    const health = await fetchTranscriptionHealth(service.url);
+
+    expect(health.ok).toBe(false);
+    expect(!health.ok && health.error).toContain('ECONNREFUSED');
+  });
+
+  it('gives POST /warm 10 s', async () => {
+    const service = await startFakeHttpServer({
+      status: 200,
+      body: { status: 'warm', seconds: 60 },
+    });
+    const limits = makeControlledTimeLimits();
+
+    expect(await keepWarm(service.url)).toEqual({ ok: true, opened: true });
+    expect(limits.requestedMs).toEqual([10_000]);
+  });
+
+  it('reports a request for a warm period that gets no answer once its time has run out', async () => {
+    const service = await startFakeHttpServer('no answer');
+    const limits = makeControlledTimeLimits();
+
+    const warmPeriod = keepWarm(service.url);
+    await vi.waitFor(() => {
+      expect(service.requests).toHaveLength(1);
+    });
+    limits.runOut();
+
+    expect(await warmPeriod).toEqual({
+      ok: false,
+      error: `the transcription service at ${service.url} did not answer: ${TIME_RAN_OUT}`,
+    });
+  });
+
+  it('refuses a request for a warm period at once when no service is listening', async () => {
+    const service = await startFakeHttpServer({ status: 200, body: {} });
+    await service.close();
+    // No limit runs out in this test, so the answer comes from the refused connection.
+    makeControlledTimeLimits();
+
+    const warmPeriod = await keepWarm(service.url);
+
+    expect(warmPeriod.ok).toBe(false);
+    expect(!warmPeriod.ok && warmPeriod.error).toContain('ECONNREFUSED');
   });
 });
 
@@ -349,6 +434,32 @@ describe('learning from a transcription how much memory came back', () => {
     });
   });
 });
+
+/**
+ * Replaces AbortSignal.timeout, which the client calls to limit a request, with limits that run out
+ * when the test says so, and notes how many milliseconds each call asked for.
+ */
+function makeControlledTimeLimits(): {
+  readonly requestedMs: readonly number[];
+  runOut: () => void;
+} {
+  const requestedMs: number[] = [];
+  const limits: AbortController[] = [];
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) => {
+    requestedMs.push(milliseconds);
+    const limit = new AbortController();
+    limits.push(limit);
+    return limit.signal;
+  });
+  return {
+    requestedMs,
+    runOut: () => {
+      for (const limit of limits) {
+        limit.abort(new DOMException(TIME_RAN_OUT, 'TimeoutError'));
+      }
+    },
+  };
+}
 
 function startServiceTelling(serverTiming: string): Promise<FakeHttpServer> {
   return startFakeHttpServer({
