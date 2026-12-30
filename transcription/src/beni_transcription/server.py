@@ -3,6 +3,7 @@
 import json
 import logging
 import socket
+import time
 from collections.abc import Callable, Mapping
 from functools import partial
 from http import HTTPStatus
@@ -28,11 +29,13 @@ POLL_SECONDS = 0.1
 # the request, when it began and how long it lasted, and the client works out how much of it came
 # after the request was sent. That is the whole of it when the request waited for it, and none of it
 # when it was over before the request was sent, as it is for one that ran in a warm period that
-# ended at its time limit, so the figures need no case for that.
+# ended at its time limit, and for an idle one that ended before the request came, so the figures
+# need no case for that.
 #
-# A silent inference that failed is told of too, with desc="failed", whichever way its period ended:
-# it is the slow ones that matter, and a silent inference that is slow may well fail in the end. A
-# response tells of each silent inference once, and of none when none ran since the last one told.
+# A silent inference that failed is told of too, with desc="failed", whether it ran in a warm
+# period, however that ended, or outside one, as an idle inference does: it is the slow ones that
+# matter, and a silent inference that is slow may well fail in the end. A response tells of each
+# silent inference once, and of none when none ran since the last one told.
 #
 # The start is a time of the wall clock, in milliseconds since the epoch, as the service and its
 # client run on one Mac and share that clock to the millisecond, where the monotonic clocks of two
@@ -215,6 +218,10 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
             return self._engine.transcribe(audio, primary_language or None)
         except AudioError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, str(error)) from error
+        finally:
+            # The request touched the model until now, which the idle inferences count from. One
+            # that the engine refuses may not have touched it, and then it only delays the next.
+            self._warm_period.note_transcription()
 
     def _route(self) -> str:
         return urlsplit(self.path).path
@@ -243,15 +250,28 @@ class TranscriptionHandler(BaseHTTPRequestHandler):
 
 
 class TranscriptionServer(HTTPServer):
-    """Serves the API one request at a time, and runs the silent inferences between requests."""
+    """Serves the API one request at a time, and runs the silent inferences between requests.
+
+    A warm period has its silent inferences about every half second. An idle_inference_seconds
+    above 0 also has the server run one outside a warm period, once the model has been left alone
+    for that many seconds. The clock is the monotonic one that the warm period reads, which a test
+    may replace.
+    """
 
     def __init__(
         self,
         engine: Engine,
         port: int,
         read_memory: Callable[[], MemoryCounters] = read_memory_counters,
+        idle_inference_seconds: float = 0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._warm_period = WarmPeriod(engine.infer_silence, read_memory=read_memory)
+        self._warm_period = WarmPeriod(
+            engine.infer_silence,
+            clock=clock,
+            read_memory=read_memory,
+            idle_inference_seconds=idle_inference_seconds,
+        )
         handler = partial(
             TranscriptionHandler,
             engine=engine,
@@ -259,15 +279,22 @@ class TranscriptionServer(HTTPServer):
             read_memory=read_memory,
         )
         super().__init__((HOST, port), handler)
+        if idle_inference_seconds > 0:
+            logger.info(
+                "idle inference about every %g s outside a warm period", idle_inference_seconds
+            )
 
     def service_actions(self) -> None:
         # serve_forever calls this after each request, and every POLL_SECONDS without one.
         self._warm_period.run_due_inference()
 
 
-def serve(engine: Engine, port: int) -> None:
-    """Serves the API on 127.0.0.1 until interrupted, one request at a time."""
-    with TranscriptionServer(engine, port) as server:
+def serve(engine: Engine, port: int, idle_inference_seconds: float) -> None:
+    """Serves the API on 127.0.0.1 until interrupted, one request at a time.
+
+    An idle_inference_seconds above 0 has it run idle inferences, as TranscriptionServer says.
+    """
+    with TranscriptionServer(engine, port, idle_inference_seconds=idle_inference_seconds) as server:
         logger.info("listening on http://%s:%d", HOST, port)
         try:
             server.serve_forever(poll_interval=POLL_SECONDS)

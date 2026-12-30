@@ -20,7 +20,8 @@ import {
 } from '../http.ts';
 
 const HEALTH_TIMEOUT_MS = 2_000;
-// The service opens its warm period and answers at once.
+// The service opens its warm period and answers at once, unless it is running an idle inference,
+// which the request waits for (see Idle inference in the README).
 const KEEP_WARM_TIMEOUT_MS = 2_000;
 // Transcribing two minutes of audio, the service's limit, takes a few seconds; a service that
 // takes longer is stuck.

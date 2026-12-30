@@ -18,6 +18,9 @@ from beni_transcription.mlx_settings import (
 # Off the 8765 that nebi's CLI daemon takes by default, which `nebi up`, `nebi say` and
 # `nebi eyes` start, and off the 8790 of mcp-twake-ai's gateway, through which Beni reads Twake.
 DEFAULT_PORT = 8775
+# Off unless the command line asks for it: an idle inference costs processor time while nobody
+# speaks, and a request that comes during one waits for it (see the README's Idle inference).
+DEFAULT_IDLE_INFERENCE_EVERY_S = 0
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +73,7 @@ def _serve(args: argparse.Namespace) -> None:
         sys.exit(f"--wired-limit-gib {args.wired_limit_gib:g} is refused: {error}.")
     logger.info("model %s loaded and warmed up in %.1f s", MODEL_ID, time.perf_counter() - started)
     try:
-        serve(engine, args.port)
+        serve(engine, args.port, args.idle_inference_every_s)
     except OSError as error:
         sys.exit(f"Cannot listen on {HOST}:{args.port}: {error.strerror}")
 
@@ -86,15 +89,28 @@ def _parse_gibibytes(text: str) -> float:
     return gibibytes
 
 
+def _parse_whole_number(text: str, unit: str) -> int:
+    """A whole number, as the command line gives it, which the refusal names the unit of."""
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of {unit}") from None
+
+
 def _parse_residency_refresh_ms(text: str) -> int:
     """A residency refresh in whole milliseconds, from 0 to what MLX can read, as given."""
-    try:
-        milliseconds = int(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of ms") from None
+    milliseconds = _parse_whole_number(text, "ms")
     if not 0 <= milliseconds <= MAX_RESIDENCY_REFRESH_MS:
         raise argparse.ArgumentTypeError(f"{text!r} is not from 0 to {MAX_RESIDENCY_REFRESH_MS} ms")
     return milliseconds
+
+
+def _parse_idle_inference_every_s(text: str) -> int:
+    """A number of seconds that is whole and 0 or more, as the command line gives it."""
+    seconds = _parse_whole_number(text, "seconds")
+    if seconds < 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not 0 or more seconds")
+    return seconds
 
 
 def _parse_args() -> argparse.Namespace:
@@ -136,6 +152,18 @@ def _parse_args() -> argparse.Namespace:
             "and an N above 0 is refused then; 0 turns the refresh off and keeps the wired limit; "
             "the command line decides, whatever MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS the shell "
             "holds"
+        ),
+    )
+    serve_command.add_argument(
+        "--idle-inference-every-s",
+        type=_parse_idle_inference_every_s,
+        default=DEFAULT_IDLE_INFERENCE_EVERY_S,
+        metavar="N",
+        help=(
+            "run a silent inference, between requests, when no warm period is open and N seconds "
+            "have passed since the model's last silent inference or transcription, at the cost "
+            f"of one short inference each time; the default is {DEFAULT_IDLE_INFERENCE_EVERY_S}, "
+            "which runs none"
         ),
     )
     commands.add_parser(
