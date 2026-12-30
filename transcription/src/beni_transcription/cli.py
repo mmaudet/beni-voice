@@ -86,12 +86,17 @@ def _parse_gibibytes(text: str) -> float:
     return gibibytes
 
 
+def _parse_whole_number(text: str, unit: str) -> int:
+    """A whole number, as the command line gives it, which the refusal names the unit of."""
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of {unit}") from None
+
+
 def _parse_residency_refresh_ms(text: str) -> int:
     """A residency refresh in whole milliseconds, from 0 to what MLX can read, as given."""
-    try:
-        milliseconds = int(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of ms") from None
+    milliseconds = _parse_whole_number(text, "ms")
     if not 0 <= milliseconds <= MAX_RESIDENCY_REFRESH_MS:
         raise argparse.ArgumentTypeError(f"{text!r} is not from 0 to {MAX_RESIDENCY_REFRESH_MS} ms")
     return milliseconds
