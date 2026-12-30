@@ -289,7 +289,7 @@ class TranscriptionServer(HTTPServer):
         self._warm_period.run_due_inference()
 
 
-def serve(engine: Engine, port: int, idle_inference_seconds: float = 0) -> None:
+def serve(engine: Engine, port: int, idle_inference_seconds: float) -> None:
     """Serves the API on 127.0.0.1 until interrupted, one request at a time.
 
     An idle_inference_seconds above 0 has it run idle inferences, as TranscriptionServer says.
