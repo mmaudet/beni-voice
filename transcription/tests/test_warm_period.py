@@ -59,7 +59,13 @@ class FakeMemory:
         )
 
 
-class WarmPeriodTest(unittest.TestCase):
+class WarmPeriodTestCase(unittest.TestCase):
+    """A warm period on a fake clock, with a fake silent inference and fake memory counters.
+
+    It holds no test of its own: the classes below build on it, and poll the warm period as the
+    server does between requests.
+    """
+
     def setUp(self) -> None:
         self.clock = FakeClock()
         self.memory = FakeMemory()
@@ -76,6 +82,32 @@ class WarmPeriodTest(unittest.TestCase):
             read_memory=self.memory,
         )
 
+    def _read_wall_clock(self) -> float:
+        return WALL_CLOCK_OFFSET + self.clock.now
+
+    def _infer_silence(self, seconds: float) -> None:
+        self.attempts += 1
+        self.wall_clock_starts.append(self._read_wall_clock())
+        self.clock.now += self.inference_seconds
+        self.memory.bring_back(COMES_BACK)
+        if self.failure is not None:
+            raise self.failure
+        self.silences.append(seconds)
+
+    def _poll_for(self, seconds: float) -> int:
+        """Polls as the server does between requests; returns how many silent inferences ran."""
+        before = len(self.silences)
+        for _ in range(round(seconds / POLL_STEP_SECONDS)):
+            self.clock.now += POLL_STEP_SECONDS
+            # Other processes swap pages in, in every step, with or without a silent inference.
+            self.memory.bring_back(
+                MemoryCounters(OTHERS_MOVE, OTHERS_MOVE, OTHERS_MOVE, OTHERS_MOVE)
+            )
+            self.warm_period.run_due_inference()
+        return len(self.silences) - before
+
+
+class WarmPeriodTest(WarmPeriodTestCase):
     def test_runs_no_silent_inference_outside_a_warm_period(self) -> None:
         self.assertEqual(self._poll_for(5), 0)
 
@@ -275,30 +307,6 @@ class WarmPeriodTest(unittest.TestCase):
                 " process_minor_faults=300 host_swap_ins=5 host_decompressions=40"
             ],
         )
-
-    def _read_wall_clock(self) -> float:
-        return WALL_CLOCK_OFFSET + self.clock.now
-
-    def _infer_silence(self, seconds: float) -> None:
-        self.attempts += 1
-        self.wall_clock_starts.append(self._read_wall_clock())
-        self.clock.now += self.inference_seconds
-        self.memory.bring_back(COMES_BACK)
-        if self.failure is not None:
-            raise self.failure
-        self.silences.append(seconds)
-
-    def _poll_for(self, seconds: float) -> int:
-        """Polls as the server does between requests; returns how many silent inferences ran."""
-        before = len(self.silences)
-        for _ in range(round(seconds / POLL_STEP_SECONDS)):
-            self.clock.now += POLL_STEP_SECONDS
-            # Other processes swap pages in, in every step, with or without a silent inference.
-            self.memory.bring_back(
-                MemoryCounters(OTHERS_MOVE, OTHERS_MOVE, OTHERS_MOVE, OTHERS_MOVE)
-            )
-            self.warm_period.run_due_inference()
-        return len(self.silences) - before
 
 
 if __name__ == "__main__":
