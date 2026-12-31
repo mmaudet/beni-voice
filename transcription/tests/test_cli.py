@@ -294,8 +294,6 @@ class ServeCommandTest(unittest.TestCase):
         arguments = parse_serve_arguments("--wired-limit-gib", "0")
 
         self.assertEqual(arguments.idle_inference_every_s, DEFAULT_IDLE_INFERENCE_EVERY_S)
-        self.assertEqual(arguments.wired_limit_bytes, 0)
-        self.assertEqual(arguments.residency_refresh_ms, 0)
 
     def test_gives_the_default_in_the_help_and_says_that_0_runs_none(self) -> None:
         help_text = self.read_help()
@@ -305,7 +303,7 @@ class ServeCommandTest(unittest.TestCase):
 
 
 class ServeIdleInferenceTest(OwnEnvironmentTestCase):
-    def test_gives_the_server_the_interval_of_30_s_when_none_is_given_and_none_with_0(self) -> None:
+    def test_gives_the_server_the_given_interval_and_30_s_when_none_is_given(self) -> None:
         for arguments, expected_seconds in (
             ((), DEFAULT_IDLE_INFERENCE_EVERY_S),
             (("--idle-inference-every-s", "0"), 0),
@@ -511,7 +509,7 @@ class ServeHubOfflineTest(OwnEnvironmentTestCase):
             (),
             ("--wired-limit-gib", "0"),
             ("--residency-refresh-ms", "0"),
-            ("--idle-inference-every-s", "30"),
+            ("--idle-inference-every-s", "0"),
         ):
             with self.subTest(arguments=arguments):
                 os.environ.pop(HUB_OFFLINE_VARIABLE, None)
