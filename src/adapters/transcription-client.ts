@@ -21,10 +21,12 @@ import {
 
 // The service answers a health check and opens a warm period at once, unless it is running an idle
 // inference, which it runs by default every 30 s outside a warm period, and which the request
-// waits for, as it takes one request at a time. The idle inferences that were measured lasted from
-// 0.15 s to 8.26 s, and 14.57 s once, in a pause that the stop rule ended at memory pressure level
-// 4 (see Idle inference in the README), so 10 s covers all but that one. A service that is not
-// listening still refuses the connection at once: only one that does not answer waits the 10 s.
+// waits for, as it takes one request at a time. 10 s is longer than every idle inference that was
+// measured but one: they lasted from 0.15 s to 8.26 s, and one lasted 14.57 s, in a pause that the
+// measurement stopped when memory pressure level 4 lasted 5 s (see Idle inference in the README).
+// A request that comes in the first D - 10 s of an idle inference of D seconds waits more than 10 s
+// and times out. A service that is not listening still refuses the connection at once: only one
+// that does not answer waits the 10 s.
 const HEALTH_TIMEOUT_MS = 10_000;
 const KEEP_WARM_TIMEOUT_MS = 10_000;
 // Transcribing two minutes of audio, the service's limit, takes a few seconds; a service that
