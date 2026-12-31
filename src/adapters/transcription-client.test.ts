@@ -3,10 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Transcription, WarmPeriod } from '../conversation/ports.ts';
 import {
   closeFakeHttpServers,
+  type FakeAnswer,
   type FakeHttpServer,
   startFakeHttpServer,
 } from './fake-http-server.ts';
-import { fetchTranscriptionHealth, makeTranscriptionClient } from './transcription-client.ts';
+import {
+  fetchTranscriptionHealth,
+  makeTranscriptionClient,
+  type ServiceHealth,
+} from './transcription-client.ts';
 
 afterEach(closeFakeHttpServers);
 
@@ -55,8 +60,38 @@ describe('asking the transcription service to stay warm', () => {
   });
 });
 
-// What the platform's own time limit says when it runs out.
-const TIME_RAN_OUT = 'The operation was aborted due to timeout';
+// The message of the error that the platform's time limit gives when it runs out.
+const TIMEOUT_ERROR_MESSAGE = 'The operation was aborted due to timeout';
+
+// What the client's health check and its request for a warm period have in common: each is given
+// 10 s to be answered, and reports a service that does not answer in its own words.
+interface LimitedRequest {
+  readonly name: string;
+  readonly send: (url: string) => Promise<ServiceHealth | WarmPeriod>;
+  readonly answer: FakeAnswer;
+  readonly reportedWithAnAnswer: ServiceHealth | WarmPeriod;
+  readonly reportedWithNone: (url: string) => ServiceHealth | WarmPeriod;
+}
+
+const LIMITED_REQUESTS: readonly LimitedRequest[] = [
+  {
+    name: 'GET /health',
+    send: fetchTranscriptionHealth,
+    answer: { status: 200, body: { status: 'ok' } },
+    reportedWithAnAnswer: { ok: true },
+    reportedWithNone: () => ({ ok: false, error: TIMEOUT_ERROR_MESSAGE }),
+  },
+  {
+    name: 'POST /warm',
+    send: keepWarm,
+    answer: { status: 200, body: { status: 'warm', seconds: 60 } },
+    reportedWithAnAnswer: { ok: true, opened: true },
+    reportedWithNone: (url) => ({
+      ok: false,
+      error: `the transcription service at ${url} did not answer: ${TIMEOUT_ERROR_MESSAGE}`,
+    }),
+  },
+];
 
 // The service takes one request at a time, so a health check or a request for a warm period that
 // comes while it runs an idle inference waits for it, as long as the README says that one lasts.
@@ -67,77 +102,44 @@ describe('the time that the client gives the transcription service to answer', (
     vi.restoreAllMocks();
   });
 
-  it('gives GET /health 10 s', async () => {
-    const service = await startFakeHttpServer({ status: 200, body: { status: 'ok' } });
+  it.each(LIMITED_REQUESTS)('gives $name 10 s', async ({ send, answer, reportedWithAnAnswer }) => {
+    const service = await startFakeHttpServer(answer);
     const limits = makeControlledTimeLimits();
 
-    expect(await fetchTranscriptionHealth(service.url)).toEqual({ ok: true });
+    expect(await send(service.url)).toEqual(reportedWithAnAnswer);
     expect(limits.requestedMs).toEqual([10_000]);
   });
 
-  it('reports a health check that gets no answer once its time has run out', async () => {
-    const service = await startFakeHttpServer('no answer');
-    const limits = makeControlledTimeLimits();
+  it.each(LIMITED_REQUESTS)(
+    'reports $name as failed when no answer comes before its time has run out',
+    async ({ send, reportedWithNone }) => {
+      const service = await startFakeHttpServer('no answer');
+      const limits = makeControlledTimeLimits();
 
-    const health = fetchTranscriptionHealth(service.url);
-    await vi.waitFor(() => {
-      expect(service.requests).toHaveLength(1);
-    });
-    limits.runOut();
+      const reported = send(service.url);
+      await vi.waitFor(() => {
+        expect(service.requests).toHaveLength(1);
+      });
+      limits.runOut();
 
-    expect(await health).toEqual({ ok: false, error: TIME_RAN_OUT });
-  });
+      expect(await reported).toEqual(reportedWithNone(service.url));
+    },
+  );
 
-  it('refuses a health check at once when no service is listening', async () => {
-    const service = await startFakeHttpServer({ status: 200, body: { status: 'ok' } });
-    await service.close();
-    // No limit runs out in this test, so the answer comes from the refused connection.
-    makeControlledTimeLimits();
+  it.each(LIMITED_REQUESTS)(
+    'refuses $name at once when no service is listening',
+    async ({ send, answer }) => {
+      const service = await startFakeHttpServer(answer);
+      await service.close();
+      // No limit runs out in this test, so the answer comes from the refused connection.
+      makeControlledTimeLimits();
 
-    const health = await fetchTranscriptionHealth(service.url);
+      const reported = await send(service.url);
 
-    expect(health.ok).toBe(false);
-    expect(!health.ok && health.error).toContain('ECONNREFUSED');
-  });
-
-  it('gives POST /warm 10 s', async () => {
-    const service = await startFakeHttpServer({
-      status: 200,
-      body: { status: 'warm', seconds: 60 },
-    });
-    const limits = makeControlledTimeLimits();
-
-    expect(await keepWarm(service.url)).toEqual({ ok: true, opened: true });
-    expect(limits.requestedMs).toEqual([10_000]);
-  });
-
-  it('reports a request for a warm period that gets no answer once its time has run out', async () => {
-    const service = await startFakeHttpServer('no answer');
-    const limits = makeControlledTimeLimits();
-
-    const warmPeriod = keepWarm(service.url);
-    await vi.waitFor(() => {
-      expect(service.requests).toHaveLength(1);
-    });
-    limits.runOut();
-
-    expect(await warmPeriod).toEqual({
-      ok: false,
-      error: `the transcription service at ${service.url} did not answer: ${TIME_RAN_OUT}`,
-    });
-  });
-
-  it('refuses a request for a warm period at once when no service is listening', async () => {
-    const service = await startFakeHttpServer({ status: 200, body: {} });
-    await service.close();
-    // No limit runs out in this test, so the answer comes from the refused connection.
-    makeControlledTimeLimits();
-
-    const warmPeriod = await keepWarm(service.url);
-
-    expect(warmPeriod.ok).toBe(false);
-    expect(!warmPeriod.ok && warmPeriod.error).toContain('ECONNREFUSED');
-  });
+      expect(reported.ok).toBe(false);
+      expect(!reported.ok && reported.error).toContain('ECONNREFUSED');
+    },
+  );
 });
 
 // The time at which the client sends a transcription request, as the milliseconds since the epoch
@@ -455,7 +457,7 @@ function makeControlledTimeLimits(): {
     requestedMs,
     runOut: () => {
       for (const limit of limits) {
-        limit.abort(new DOMException(TIME_RAN_OUT, 'TimeoutError'));
+        limit.abort(new DOMException(TIMEOUT_ERROR_MESSAGE, 'TimeoutError'));
       }
     },
   };
