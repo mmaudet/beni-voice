@@ -43,11 +43,14 @@ const HELD_COLOR_REFRESH_HZ = 25;
 // is faulted (a fatal HMS alert) or paused (an emergency stop, is_paused): its own light shows the
 // stop. Its other alerts, such as a low battery or its charging cable, last long and leave it
 // running, so they leave the LEDs to Beni, and so does is_locked, which only says that the robot is
-// not standing: it sits to rest and to charge (#164). nebi names each alert's severity from its
-// fault table, and from the commit that robot/ takes on, it reports is_paused when the robot's
-// telemetry holds it, which the simulator's emergency stop sets. Next to the real robot on
-// 2026-12-21, nebi-cockpit's status reported is_paused true at an emergency stop and false at
-// Resume (#77); a fatal alert has not been seen there yet.
+// not standing: it sits to rest and to charge (#164). Of the alerts, only one that nebi calls Fatal
+// makes the body FAULT, and is_paused makes it PAUSED. nebi calls an alert by the severity that the
+// robot sends with it, and by its fault table's only when the robot sends none (mmaudet/nebi#115).
+// A Fatal alert lasts until a "cleared" event or a ready snapshot without it, and Beni's LED
+// changes stay skipped meanwhile. From the commit that robot/ takes on, nebi reports is_paused when
+// the robot's telemetry holds it, which the simulator's emergency stop sets. Next to the real robot
+// on 2026-12-21, nebi-cockpit's status reported is_paused true at an emergency stop and false at
+// Resume (#77); a fatal alert has not been seen there yet. See Through nebi-cockpit in the README.
 const FATAL_SEVERITY = 'Fatal';
 const FAULT_MODE = 'FAULT';
 const PAUSED_MODE = 'PAUSED';
