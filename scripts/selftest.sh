@@ -13,6 +13,10 @@
 #   - it then holds at most 3.5 GiB of memory;
 #   - it rejects unusable requests with a clear error;
 #   - its log carries no transcript text.
+# The service runs with its defaults, so it runs an idle inference about every 30 s outside a warm
+# period. These checks leave it no 30 s without a request, so none of them meets one, but the
+# end-to-end tests may. A line near the end of the output says how many idle inferences the service
+# ran and how long the longest lasted. It is a line to read and not a check.
 # Checks on scripts/robot-cockpit.sh, which runs nebi-cockpit, here with its simulator:
 #   - it starts nebi-cockpit, which listens on 127.0.0.1 only;
 #   - no key of the shell reaches nebi-cockpit;
@@ -444,6 +448,31 @@ check_log_has_no_transcript() {
   pass "the service log carries no transcript text"
 }
 
+# Says how many idle inferences the service ran and how long the longest lasted, as its log tells
+# (`idle inference lasted_ms=194 ...`, or `idle inference failed lasted_ms=...`). The service runs
+# one about every 30 s outside a warm period, and a request that comes while one runs waits for it.
+# Neither the self-test nor beni-voice keeps what each request waited, but for the keep-warm
+# end-to-end test's turns, so the count and the longest are what the output says of it. This is a
+# line to read and not a check: it never fails the self-test. It runs before cleanup removes the log.
+report_idle_inferences() {
+  local summary
+  summary="$(awk '
+    /idle inference (failed )?lasted_ms=/ {
+      count++
+      if ($0 ~ /idle inference failed/) { failed++ }
+      match($0, /lasted_ms=[0-9]+/)
+      lasted = substr($0, RSTART + 10, RLENGTH - 10) + 0
+      if (lasted > longest) { longest = lasted }
+    }
+    END {
+      if (count == 0) { print "the service log shows no idle inference"; exit }
+      printf "the service log shows %d idle %s, %d failed, the longest lasted %d ms\n",
+        count, (count == 1 ? "inference" : "inferences"), failed, longest
+    }
+  ' "$WORK/transcription.log" 2>/dev/null || true)"
+  log "${summary:-the service log could not be read for idle inferences}"
+}
+
 main() {
   require uv curl jq say ffmpeg ffplay lsof npm mcp-twake-ai docker
   make_question_audio
@@ -462,6 +491,7 @@ main() {
   check_phonon_script
   check_assistant_end_to_end
   check_log_has_no_transcript
+  report_idle_inferences
   report_probes
   if [ "$FAILURES" -gt 0 ]; then
     log "$FAILURES check(s) failed"

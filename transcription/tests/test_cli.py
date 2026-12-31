@@ -2,9 +2,9 @@
 
 serve asks for a port, a wired limit, a residency refresh and a time after which the model that has
 been left alone gets an idle inference. With no flag, it asks for a wired limit of 1.20 GiB, a
-refresh every 1,000 ms and no idle inference. It also has huggingface_hub keep off the Hub, which
-download does not. Importing the command line starts no MLX and imports no huggingface_hub, so that
-serve can set what they read before it imports the engine.
+refresh every 1,000 ms and an idle inference every 30 s. It also has huggingface_hub keep off the
+Hub, which download does not. Importing the command line starts no MLX and imports no
+huggingface_hub, so that serve can set what they read before it imports the engine.
 """
 
 import argparse
@@ -44,9 +44,10 @@ MODULES_IMPORTED_BY_SERVE = {"beni_transcription.engine", "beni_transcription.se
 
 # What serve asks for when the command line gives no flag. They are written out here, and not taken
 # from the service, so that a typo there would not pass: 1.20 GiB is 1,288,490,189 bytes once
-# rounded, and a refresh every 1,000 ms.
+# rounded, a refresh every 1,000 ms, and an idle inference every 30 s.
 DEFAULT_WIRED_LIMIT_BYTES = 1_288_490_189
 DEFAULT_RESIDENCY_REFRESH_MS = 1000
+DEFAULT_IDLE_INFERENCE_EVERY_S = 30
 
 
 @contextlib.contextmanager
@@ -253,8 +254,10 @@ class ServeCommandTest(unittest.TestCase):
         self.assertIn("the default is 1.20 GiB", help_text)
         self.assertIn("the default is 1000 ms", help_text)
 
-    def test_runs_no_idle_inference_by_default(self) -> None:
-        self.assertEqual(parse_serve_arguments().idle_inference_every_s, 0)
+    def test_runs_an_idle_inference_every_30_seconds_by_default(self) -> None:
+        self.assertEqual(
+            parse_serve_arguments().idle_inference_every_s, DEFAULT_IDLE_INFERENCE_EVERY_S
+        )
 
     def test_takes_the_idle_inference_interval_in_whole_seconds(self) -> None:
         for text, expected_seconds in (("0", 0), ("1", 1), ("30", 30), ("86400", 86_400)):
@@ -276,28 +279,35 @@ class ServeCommandTest(unittest.TestCase):
         self,
     ) -> None:
         # It asks of the warm period and not of MLX, so it needs neither: with no wired limit, and
-        # so no refresh, it is taken all the same.
+        # so no refresh, it is taken all the same. The 45 is not the default, so it is the one
+        # given.
         arguments = parse_serve_arguments(
-            "--wired-limit-gib", "0", "--idle-inference-every-s", "30"
+            "--wired-limit-gib", "0", "--idle-inference-every-s", "45"
         )
 
-        self.assertEqual(arguments.idle_inference_every_s, 30)
+        self.assertEqual(arguments.idle_inference_every_s, 45)
         self.assertEqual(arguments.wired_limit_bytes, 0)
         self.assertEqual(arguments.residency_refresh_ms, 0)
 
-    def test_says_in_the_help_that_it_runs_no_idle_inference_by_default(self) -> None:
+    def test_keeps_the_default_idle_inference_with_no_wired_limit(self) -> None:
+        # --wired-limit-gib 0 turns off the wired limit and the refresh, not the idle inferences.
+        arguments = parse_serve_arguments("--wired-limit-gib", "0")
+
+        self.assertEqual(arguments.idle_inference_every_s, DEFAULT_IDLE_INFERENCE_EVERY_S)
+
+    def test_gives_the_default_in_the_help_and_says_that_0_runs_none(self) -> None:
         help_text = self.read_help()
 
         self.assertIn("--idle-inference-every-s N", help_text)
-        self.assertIn("the default is 0, which runs none", help_text)
+        self.assertIn("the default is 30, and 0 runs none", help_text)
 
 
 class ServeIdleInferenceTest(OwnEnvironmentTestCase):
-    def test_gives_the_server_the_interval_and_runs_none_when_none_is_given(self) -> None:
+    def test_gives_the_server_the_given_interval_and_30_s_when_none_is_given(self) -> None:
         for arguments, expected_seconds in (
-            ((), 0),
+            ((), DEFAULT_IDLE_INFERENCE_EVERY_S),
             (("--idle-inference-every-s", "0"), 0),
-            (("--idle-inference-every-s", "30"), 30),
+            (("--idle-inference-every-s", "45"), 45),
         ):
             with self.subTest(arguments=arguments):
                 load_engine, serve = run_serve_with_nothing_loaded(*arguments)
@@ -499,7 +509,7 @@ class ServeHubOfflineTest(OwnEnvironmentTestCase):
             (),
             ("--wired-limit-gib", "0"),
             ("--residency-refresh-ms", "0"),
-            ("--idle-inference-every-s", "30"),
+            ("--idle-inference-every-s", "0"),
         ):
             with self.subTest(arguments=arguments):
                 os.environ.pop(HUB_OFFLINE_VARIABLE, None)
